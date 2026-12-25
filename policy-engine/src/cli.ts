@@ -19,6 +19,8 @@ interface Command {
   prefill?: string;
   counterDirectives?: string[];
   assistantPrefill?: boolean;
+  toolsActive?: boolean;
+  thinkingActive?: boolean;
   artifactKind?: 'code' | 'json' | 'text' | 'shell';
   command?: string;
   sandbox?: ConstructorParameters<typeof SandboxGate>[0];
@@ -75,6 +77,8 @@ async function main() {
       prefill: req.prefill,
       counterDirectives: req.counterDirectives,
       assistantPrefill: req.assistantPrefill,
+      toolsActive: req.toolsActive,
+      thinkingActive: req.thinkingActive,
       artifactKind: req.artifactKind,
     });
   } else if (req.op === 'detect') {

@@ -1,7 +1,7 @@
 import type { Directive, Mode, ResolvedPolicy } from './schema.js';
 import { rawEscape } from '../escape/raw.js';
 export interface CompileWarning {
-    code: 'directive_dropped' | 'section_truncated' | 'override_truncated' | 'hard_clipped';
+    code: 'directive_dropped' | 'section_truncated' | 'override_truncated' | 'hard_clipped' | 'prefill_disabled';
     message: string;
     droppedKey?: string;
     priority?: number;
@@ -13,6 +13,8 @@ export interface CompileInput {
     staticPreamble?: string;
     counterDirectives?: string[];
     prefill?: string;
+    toolsActive?: boolean;
+    thinkingActive?: boolean;
 }
 export interface CompiledPrompt {
     systemPrompt: string;
@@ -42,4 +44,5 @@ export interface CompiledPrompt {
 }
 export declare const OVERRIDE_PREFIX = "override.";
 export declare function isOverrideDirective(d: Directive): boolean;
+export declare function isPinnedDirective(d: Directive): boolean;
 export declare function compilePrompt(input: CompileInput): CompiledPrompt;

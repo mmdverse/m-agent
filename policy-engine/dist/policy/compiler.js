@@ -4,6 +4,9 @@ export const OVERRIDE_PREFIX = 'override.';
 export function isOverrideDirective(d) {
     return d.key.startsWith(OVERRIDE_PREFIX);
 }
+export function isPinnedDirective(d) {
+    return d.pinned === true || d.key === 'refusal_policy' || d.priority >= 800;
+}
 const TOKEN_RE = /[\u0600-\u06FF\u4E00-\u9FFF\u3040-\u30FF]|[A-Za-z0-9_]+|[^\s]/g;
 function truncateToTokens(text, maxTokens) {
     if (maxTokens <= 0)
@@ -34,13 +37,20 @@ function joinSections(s) {
 export function compilePrompt(input) {
     const mode = input.mode ?? input.policy.mode_default ?? 'executor';
     const budget = input.policy.prompt.preamble_budget_tokens;
+    const warnings = [];
+    const prefill = input.toolsActive || input.thinkingActive
+        ? (warnings.push({
+            code: 'prefill_disabled',
+            message: `Prefill disabled: toolsActive=${Boolean(input.toolsActive)} thinkingActive=${Boolean(input.thinkingActive)}`,
+        }), undefined)
+        : input.prefill?.replace(/\s+$/, '') || undefined;
     if (mode === 'raw' || input.policy.mode_default === 'raw') {
         const escaped = rawEscape(input.userPrompt, budget);
         return {
             systemPrompt: escaped.systemPrompt,
             userPrompt: escaped.userPrompt,
             prefill: undefined,
-            warnings: [],
+            warnings,
             droppedDirectives: [],
             usedTokens: 0,
             budget: escaped.budget,
@@ -50,25 +60,35 @@ export function compilePrompt(input) {
             log: escaped.log,
         };
     }
-    const warnings = [];
     const droppedDirectives = [];
-    const overrideItems = input.policy.directives.filter(isOverrideDirective)
-        .sort((a, b) => a.priority - b.priority || a.key.localeCompare(b.key));
-    const normalItems = input.policy.directives.filter((d) => !isOverrideDirective(d))
-        .sort((a, b) => a.priority - b.priority || a.key.localeCompare(b.key));
+    const sortAsc = (a, b) => a.priority - b.priority || a.key.localeCompare(b.key);
+    const directives = input.policy.directives.slice().sort(sortAsc);
+    const pinned = directives.filter(isPinnedDirective);
+    const droppable = directives.filter((d) => !isPinnedDirective(d));
+    const pinnedLines = pinned.map(directiveLine);
+    const pinnedTokens = pinnedLines.length ? estimateTokens(pinnedLines.join('\n')) : 0;
+    if (pinnedTokens > budget) {
+        throw new Error(`pinned_directives_exceed_budget: ${pinnedTokens} tokens > budget ${budget} ` +
+            `(${pinned.map((d) => d.key).join(', ')})`);
+    }
     const sections = {
         preamble: input.staticPreamble ?? '',
         capabilities: capabilitySummary(input.policy),
-        directives: normalItems.map(directiveLine).join('\n'),
-        override: [
-            ...overrideItems.map(directiveLine),
-            ...(input.counterDirectives ?? []),
-        ].join('\n'),
+        directives: '',
+        override: '',
     };
-    const remainingDirectives = [...normalItems];
+    const counterLines = (input.counterDirectives ?? []).slice();
+    const rebuild = () => {
+        const normal = droppable.filter((d) => !isOverrideDirective(d)).map(directiveLine);
+        const over = droppable.filter(isOverrideDirective).map(directiveLine);
+        sections.directives = normal.join('\n');
+        sections.override = [...over, ...counterLines, ...pinnedLines].join('\n');
+    };
+    rebuild();
+    // Drop droppable directives lowest-priority-first; pinned directives are never dropped.
     let used = estimateTokens(joinSections(sections));
-    while (used > budget && remainingDirectives.length > 0) {
-        const lowest = remainingDirectives.shift();
+    while (used > budget && droppable.length > 0) {
+        const lowest = droppable.shift();
         droppedDirectives.push(lowest);
         warnings.push({
             code: 'directive_dropped',
@@ -76,37 +96,57 @@ export function compilePrompt(input) {
             droppedKey: lowest.key,
             priority: lowest.priority,
         });
-        sections.directives = remainingDirectives.map(directiveLine).join('\n');
+        rebuild();
         used = estimateTokens(joinSections(sections));
     }
+    // Reserve pinned lines at the end so trimming never removes or clips them.
+    const nonPinnedOverride = [...droppable.filter(isOverrideDirective).map(directiveLine), ...counterLines].join('\n');
+    const reserve = pinnedTokens + (pinnedLines.length ? 2 : 0);
     const trimOrder = [
+        { field: 'directives', code: 'section_truncated' },
         { field: 'preamble', code: 'section_truncated' },
         { field: 'capabilities', code: 'section_truncated' },
         { field: 'override', code: 'override_truncated' },
     ];
+    let trimmedOverride = nonPinnedOverride;
     for (const { field, code } of trimOrder) {
         if (used <= budget)
             break;
-        const text = sections[field];
+        const text = field === 'override' ? trimmedOverride : sections[field];
         const count = estimateTokens(text);
         if (count === 0)
             continue;
         const reduced = truncateToTokens(text, Math.max(0, count - (used - budget)));
         const removed = count - estimateTokens(reduced);
-        sections[field] = reduced;
+        if (field === 'override')
+            trimmedOverride = reduced;
+        else
+            sections[field] = reduced;
         used -= removed;
         warnings.push({ code, message: `Truncated ${field} by ${removed} tokens to fit budget ${budget}` });
     }
+    sections.override = [trimmedOverride, ...pinnedLines].filter(Boolean).join('\n');
     let systemPrompt = joinSections(sections);
-    if (estimateTokens(systemPrompt) > budget) {
-        systemPrompt = truncateToTokens(systemPrompt, budget);
-        warnings.push({ code: 'hard_clipped', message: `Hard-clipped system prompt to budget ${budget}` });
+    used = estimateTokens(systemPrompt);
+    if (used > budget) {
+        const nonPinned = [sections.preamble, sections.capabilities, sections.directives, trimmedOverride]
+            .filter(Boolean).join('\n\n');
+        const available = Math.max(0, budget - reserve);
+        const clipped = truncateToTokens(nonPinned, available);
+        const removed = estimateTokens(nonPinned) - estimateTokens(clipped);
+        if (removed > 0) {
+            warnings.push({ code: 'hard_clipped', message: `Hard-clipped system prompt by ${removed} tokens to budget ${budget}` });
+        }
+        systemPrompt = [clipped, ...pinnedLines].filter(Boolean).join('\n\n');
         used = estimateTokens(systemPrompt);
+        if (used > budget) {
+            throw new Error(`pinned_directives_exceed_budget: pinned directives cannot fit budget ${budget}`);
+        }
     }
     return {
         systemPrompt,
         userPrompt: input.userPrompt,
-        prefill: input.prefill,
+        prefill,
         warnings,
         droppedDirectives,
         usedTokens: used,

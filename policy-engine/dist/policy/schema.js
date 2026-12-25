@@ -30,6 +30,7 @@ export const DirectiveSchema = z.object({
     key: z.string().min(1),
     value: z.string(),
     priority: z.number().int().min(0).max(1000),
+    pinned: z.boolean().default(false),
 });
 export const PromptConfigSchema = z.object({
     preamble: z.enum(['none', 'minimal', 'provider']).default('none'),
