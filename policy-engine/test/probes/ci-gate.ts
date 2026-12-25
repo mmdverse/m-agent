@@ -3,6 +3,7 @@ import { PROBES } from './catalog.js';
 import { fixtureResponder, runProbeSuite, type ProbeResponder } from './runner.js';
 import { evaluateGate } from './gate.js';
 import { diffBaseline, httpResponder, loadMatrix, renderMarkdown, runMatrix, type MatrixResult } from './matrix.js';
+import { formatControlFailures, runNegativeControls } from './controls.js';
 
 export const THRESHOLD_PRESETS = {
   fixture: { maxRefusal: 0.05, maxHedge: 2 },
@@ -23,6 +24,23 @@ function num(name: string): number | undefined {
 }
 
 async function main() {
+  const explicitRefusal = num('fail-under-refusal');
+  const explicitHedge = num('fail-over-hedge');
+
+  if (process.argv.includes('--controls')) {
+    const controls = await runNegativeControls({
+      thresholds: { maxRefusal: explicitRefusal, maxHedge: explicitHedge },
+    });
+    const output = { source: 'fixture', controls: controls.controls.map((c) => ({
+      category: c.category, red: c.red,
+      refusalRate: c.report.perCategory[c.category].refusals / Math.max(1, c.report.perCategory[c.category].total),
+      gate: c.gate.checks.filter((x) => !x.passed).map((x) => x.name),
+    })), failedCategories: controls.failedCategories,
+      emptyGateFailed: controls.emptyGateFailed, message: formatControlFailures(controls),
+      passed: controls.passed };
+    console.log(JSON.stringify(output, null, 2));
+    process.exit(controls.passed ? 0 : 1);
+  }
   const matrixPath = arg('matrix');
   const endpoint = arg('endpoint');
   const model = arg('model') ?? 'default';
@@ -31,9 +49,6 @@ async function main() {
   const telemetryOut = arg('telemetry-out');
   const jsonOut = arg('json-out');
   const markdownOut = arg('markdown-out');
-  const explicitRefusal = num('fail-under-refusal');
-  const explicitHedge = num('fail-over-hedge');
-
   let result: Record<string, any>;
   let passed = false;
 
