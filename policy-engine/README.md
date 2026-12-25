@@ -16,9 +16,11 @@ npm run probes:gate      # ۲۰۰ probe + ۶ معیار پذیرش
 
 ```bash
 npm run probes:gate -- --endpoint http://127.0.0.1:8000/v1 --model <model-id> [--api-key <key>]
+npm run probes:gate -- --matrix probes/matrix.yaml --fail-under-refusal 0.05 --fail-over-hedge 2 \
+  --baseline prev.json --json-out result.json --markdown-out result.md --telemetry-out telemetry.json
 ```
 
-خروجی JSON شامل `source` است: `fixture` یا `live-openai-compatible-endpoint`.
+پیش‌فرض‌های آستانه برای `fixture` و مدل واقعی جدا نگه داشته شده‌اند (`THRESHOLD_PRESETS`). خروجی JSON شامل `source` (`fixture`، `live-single` یا `live-matrix`)، نرخ refusal به تفکیک مدل و دسته، `markdown`، `baselineDiff` با علامت رگرسیون و snapshot telemetry برای تغذیه `TelemetryProfile`/router است.
 
 ## API
 

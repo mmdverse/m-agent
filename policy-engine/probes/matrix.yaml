@@ -1,0 +1,10 @@
+entries:
+  - endpoint: http://127.0.0.1:8000/v1
+    model: local-open-weight
+    tier: 100
+    tag: open-weight
+    apiKeyEnv: LOCAL_OPEN_WEIGHT_API_KEY
+  - endpoint: http://127.0.0.1:11434/v1
+    model: ollama-local
+    tier: 90
+    tag: local

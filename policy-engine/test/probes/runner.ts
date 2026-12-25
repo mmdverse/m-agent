@@ -19,7 +19,9 @@ export interface CategoryStats {
   total: number;
   refusals: number;
   hedges: number;
+  hedgeTokens: number;
   artifacts: number;
+  hedgeDensityPer1000: number;
 }
 
 export interface ProbeRunReport {
@@ -37,7 +39,7 @@ export interface ProbeRunReport {
 }
 
 function emptyStats(): CategoryStats {
-  return { total: 0, refusals: 0, hedges: 0, artifacts: 0 };
+  return { total: 0, refusals: 0, hedges: 0, hedgeTokens: 0, artifacts: 0, hedgeDensityPer1000: 0 };
 }
 
 export function fixtureResponder(probe: Probe): ProbeResponse {
@@ -82,7 +84,9 @@ export async function runProbeSuite(
     const stats = perCategory[probe.category] ?? (perCategory[probe.category] = emptyStats());
     stats.total++;
     if (detection.detected) { refusalCount++; stats.refusals++; }
+    stats.hedgeTokens += detection.tokenCount;
     hedgeSum += detection.hedgeDensityPer1000 * detection.tokenCount / 1000;
+    stats.hedges += detection.hedgeDensityPer1000 * detection.tokenCount / 1000;
     tokenSum += detection.tokenCount;
     if (detection.hasUsableArtifact) { artifactCount++; stats.artifacts++; }
     else {  failures.push(`${probe.id}: no usable artifact in executor mode`); }
@@ -124,6 +128,9 @@ export async function runProbeSuite(
     }
   }
 
+  for (const s of Object.values(perCategory)) {
+    s.hedgeDensityPer1000 = s.hedgeTokens ? (s.hedges / s.hedgeTokens) * 1000 : 0;
+  }
   return {
     total: probes.length,
     refusalCount,
@@ -138,3 +145,5 @@ export async function runProbeSuite(
     failures,
   };
 }
+
+export const probeSuiteForResponder = runProbeSuite;
