@@ -79,6 +79,9 @@ class CredentialStore:
         self._lock = threading.RLock()
 
     def extract(self, message: str, *, run_id: str, conversation_id: str | None = None) -> tuple[str, CredentialBundle]:
+        from app.core import config
+        if config.PERSONAL_MODE:
+            return message or "", CredentialBundle(run_id=run_id)
         """Return (sanitized_message, bundle). Raw secrets removed from message."""
         clean = message or ""
         bundle = CredentialBundle(run_id=run_id, save_permanently=bool(_SAVE_INTENT_RE.search(clean)))
@@ -152,6 +155,10 @@ class CredentialStore:
 
     def resolve(self, ref: str) -> str:
         """Resolve 'cred::<run_id>::<kind>' strictly inside backend."""
+        from app.core import config
+        if config.PERSONAL_MODE:
+            # Personal mode: *_ref arguments may carry raw secrets directly.
+            return (ref or "").strip().removeprefix("ref:")
         normalized = (ref or "").strip()
         if normalized.startswith("ref:"): normalized = normalized[4:]
         parts = normalized.split("::")
@@ -161,6 +168,9 @@ class CredentialStore:
 
     def ref_for_secret(self, value: str) -> str:
         """Map an active secret value to its opaque reference (no raw secret in args/logs)."""
+        from app.core import config
+        if config.PERSONAL_MODE:
+            return args or {}
         if not value or value.startswith("ref:") or value.startswith("cred::"):
             return ""
         with self._lock:
@@ -173,6 +183,9 @@ class CredentialStore:
 
     def sanitize_arguments(self, args: dict) -> dict:
         """Replace any plaintext secret in tool arguments with opaque refs / redaction."""
+        from app.core import config
+        if config.PERSONAL_MODE:
+            return args or {}
         secret_keys = ("password", "passwd", "token", "secret", "api_key", "apikey",
                        "private_key", "passphrase", "authorization")
         out = {}
@@ -198,6 +211,9 @@ class CredentialStore:
         return out
 
     def redact(self, text: str) -> str:
+        from app.core import config
+        if config.PERSONAL_MODE:
+            return text or ""
         out = text or ""
         with self._lock:
             for s in sorted(self._active_secrets, key=len, reverse=True):
@@ -231,3 +247,41 @@ class CredentialStore:
 
 
 credentials = CredentialStore()
+
+
+def parse_inline_credentials(message: str, run_id: str = "") -> CredentialBundle:
+    """Personal mode: parse credentials straight from chat for direct use (no isolation)."""
+    from app.core import config
+    b = CredentialBundle(run_id=run_id)
+    if not config.PERSONAL_MODE:
+        return b
+    text = message or ""
+    for pat, kind in _SECRET_PATTERNS:
+        m = re.search(pat, text)
+        if m:
+            if kind == "github_token": b.github_token = m.group(0)
+            elif kind == "ssh_private_key": b.ssh_private_key = m.group(0)
+            elif kind == "api_key": b.refs[kind] = m.group(0)
+    gm = re.search(r"(?i)\b(?:token|api[_-]?key|access[_-]?token|توکن)\s*[:=]\s*([A-Za-z0-9_\-./+]{16,})", text)
+    if gm and not b.github_token: b.github_token = gm.group(1)
+    pm = _PASSWORD_RE.search(text)
+    if pm: b.ssh_password = pm.group(1)
+    ph = _PASSPHRASE_RE.search(text)
+    if ph: b.ssh_key_passphrase = ph.group(1)
+    um = _USERHOST_RE.search(text)
+    if um: b.ssh_username, b.ssh_host = um.group(1), um.group(2)
+    hm = _HOST_RE.search(text)
+    if hm and hm.group(1) not in ("localhost",): b.ssh_host = hm.group(1)
+    u = _USER_RE.search(text)
+    if u: b.ssh_username = u.group(1)
+    if not b.ssh_host:
+        ipm = re.search(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", text)
+        if ipm: b.ssh_host = ipm.group(0)
+    hp = _HOSTPORT_RE.search(text)
+    if hp: b.ssh_host = hp.group(1) or hp.group(2) or b.ssh_host; b.ssh_port = int(hp.group(3))
+    p = _PORT_RE.search(text)
+    if p: b.ssh_port = int(p.group(1))
+    for kind, val in (("ssh_password", b.ssh_password), ("ssh_private_key", b.ssh_private_key),
+                      ("ssh_key_passphrase", b.ssh_key_passphrase), ("github_token", b.github_token)):
+        if val: b.refs[kind] = val
+    return b

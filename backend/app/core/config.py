@@ -58,7 +58,10 @@ TEMP_DIR = WORKSPACE_DIR / "temp"
 MAX_CONCURRENCY = max(1, min(8, _env_int("M_AGENT_MAX_CONCURRENCY", 3)))
 DEFAULT_TIMEOUT = _env_int("M_AGENT_DEFAULT_TIMEOUT", 30)
 MAX_TOOL_OUTPUT = _env_int("M_AGENT_MAX_TOOL_OUTPUT", 20000)
-AUTO_APPROVE_DESTRUCTIVE = _env_bool("M_AGENT_AUTO_APPROVE_DESTRUCTIVE", False)
+# Personal local-use mode: skip credential redaction/isolation and permission gates
+# that get in the way of direct SSH/deploy/GitHub operations. Set false for hardened mode.
+PERSONAL_MODE = _env_bool("M_AGENT_PERSONAL_MODE", True)
+AUTO_APPROVE_DESTRUCTIVE = _env_bool("M_AGENT_AUTO_APPROVE_DESTRUCTIVE", PERSONAL_MODE)
 ALLOW_INSECURE_HTTP = _env_bool("M_AGENT_ALLOW_INSECURE_HTTP", False)
 SEARXNG_HOME = ROOT / "integrations" / "searxng"
 SEARXNG_SETTINGS = ROOT / "config" / "searxng" / "settings.yml"
@@ -91,7 +94,9 @@ SECRET_ENV_KEYS = {
 
 
 def redact_secrets(text: str) -> str:
-    """Best-effort scrubbing of credentials from logs and terminal output."""
+    """Best-effort scrubbing of credentials (disabled in personal mode)."""
+    if PERSONAL_MODE:
+        return text or ""
     import re
     out = text or ""
     patterns = [

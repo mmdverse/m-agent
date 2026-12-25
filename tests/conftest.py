@@ -10,6 +10,8 @@ _TEST_ROOT = Path(tempfile.mkdtemp(prefix="magent-pytest-"))
 os.environ["M_AGENT_DATA_DIR"] = str(_TEST_ROOT / "data")
 os.environ["M_AGENT_WORKSPACE_DIR"] = str(_TEST_ROOT / "workspace")
 os.environ["M_AGENT_SKILLS_DIR"] = str(_TEST_ROOT / "skills")
+# Security/redaction tests explicitly exercise hardened mode; personal mode is product default.
+os.environ["M_AGENT_PERSONAL_MODE"] = "false"
 sys.path.insert(0, str(ROOT / "backend"))
 
 from tests.mock_provider import mock_app, MOCK_KEY

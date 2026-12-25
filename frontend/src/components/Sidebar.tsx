@@ -34,7 +34,7 @@ export const Sidebar: React.FC<{ active: NavKey; onSelect: (k: NavKey) => void }
   const brand = (
     <div className="px-4 py-5 flex items-center gap-3">
       <div className="relative w-10 h-10 rounded-full flex items-center justify-center shrink-0"
-        style={{ background: 'radial-gradient(circle at 30% 25%, #FFF8EE, #E2A66E 45%, #8A4C27 90%)',
+        style={{ background: 'linear-gradient(145deg, #F0FAFF 0%, #9BD8FF 40%, #38A1E8 78%, #1873B5 100%)',
                  boxShadow: '0 6px 20px -8px rgba(201,123,75,.65), inset 0 1px 2px rgba(255,255,255,.6)' }}>
         <div className="w-3 h-3 rounded-full bg-white/80 blur-[.5px]" />
       </div>
@@ -57,9 +57,9 @@ export const Sidebar: React.FC<{ active: NavKey; onSelect: (k: NavKey) => void }
           return <button key={k} onClick={() => choose(k)}
             className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm transition-all relative ${
               isAct ? 'text-white dark:text-[#221A14] font-medium shadow-warm'
-                    : 'hover:bg-copper-soft/45 dark:hover:bg-copper/10 muted hover:text-ink dark:hover:text-ivory'}`}>
+                    : 'hover:bg-copper-soft/60 dark:hover:bg-copper/15 muted hover:text-ink dark:hover:text-ivory'}`}>
             {isAct && <motion.span layoutId="nav-active" transition={{ type: 'spring', stiffness: 380, damping: 32 }}
-              className="absolute inset-0 rounded-xl bg-gradient-to-br from-copper to-[#B46438] dark:from-[#E9B27C] dark:to-[#D18D54]" />}
+              className="absolute inset-0 rounded-xl bg-gradient-to-br from-[#38A1E8] to-[#1B7FC4] dark:from-[#6CCBFF] dark:to-[#2E96DC]" />}
             <Icon size={17} className="relative z-10 shrink-0"/>
             <span className="relative z-10 truncate">{t(lang, k)}</span>
             {k === 'providers' && (health?.providers ?? 0) > 0 &&
@@ -106,7 +106,7 @@ export const Sidebar: React.FC<{ active: NavKey; onSelect: (k: NavKey) => void }
     <div className="md:hidden flex items-center justify-between px-3 safe-top min-h-14 shrink-0 border-b hairline glass z-30">
       <button onClick={() => setOpen(true)} className="p-2.5 rounded-xl surface active:scale-95 transition" aria-label="Menu"><Menu size={19}/></button>
       <button onClick={() => choose('chat')} className="flex items-center gap-2">
-        <span className="w-6 h-6 rounded-full" style={{ background: 'radial-gradient(circle at 30% 25%, #FFF8EE, #E2A66E 45%, #8A4C27 90%)' }}/>
+        <span className="w-6 h-6 rounded-full" style={{ background: 'linear-gradient(145deg, #F0FAFF 0%, #9BD8FF 40%, #38A1E8 78%, #1873B5 100%)' }}/>
         <span className="font-semibold tracking-tight">m-agent</span>
         {health?.status === 'ok' && <ShieldCheck size={13} style={{ color: 'var(--ok)' }}/>}
       </button>

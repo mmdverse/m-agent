@@ -284,6 +284,21 @@ async def create_plan(request: str, *, selection, task_type: str = "",
         steps = heuristic_plan(request, task_type or infer_task_type(request), budget, project_id,
                                cred=credential_summary, attachments=attachments)
         method = "heuristic"
+    # Always guarantee a final natural-language synthesis step.
+    # Without it, orchestrator falls back to dumping raw tool JSON as the answer.
+    if not any(not s.get("tool_name") for s in steps):
+        if len(steps) >= budget["max_steps"]:
+            steps = steps[:budget["max_steps"] - 1]
+        steps.append({
+            "id": uuid.uuid4().hex[:12],
+            "title": "Synthesize verified answer",
+            "description": request[:1000],
+            "agent_id": "main",
+            "tool_name": None,
+            "args": {},
+            "depends_on": [s["id"] for s in steps[-4:]],
+            "parallel_group": None,
+        })
     plan = {"task_type": task_type or infer_task_type(request), "method": method,
             "budget": budget, "steps": steps}
     await events.emit("planning_done", f"Plan ready: {len(steps)} steps via {method}",

@@ -7,7 +7,7 @@ from app.agent.planner import create_plan
 from app.agent.recovery import recover_step
 from app.agent.verifier import verify_step, verify_task
 from app.core import config
-from app.core.credentials import credentials
+from app.core.credentials import credentials, parse_inline_credentials
 from app.core.events import events
 from app.database.models import AgentRun, Agent, Conversation, Message, ModelConfig, SessionLocal, Task, TaskStep, utcnow
 from app.tools.registry import registry as tool_registry
@@ -49,17 +49,18 @@ class Orchestrator:
             db.commit()
             db.refresh(task)
         self._cancel_flags.discard(run_id)
-        if any(bundle.refs.values()):
-            await events.emit("credentials_detected",
-                              "Credentials isolated into secure backend reference store",
-                              run_id=run_id, status="secured", component="credentials",
-                              data=bundle.sanitized_summary())
-        missing = self._missing_requirements(bundle, sanitized)
-        if missing:
-            await events.emit("clarification_needed",
-                              "Additional information needed: " + ", ".join(missing),
-                              run_id=run_id, status="waiting", component="planner",
-                              data={"missing_fields": missing})
+        if not config.PERSONAL_MODE:
+            if any(bundle.refs.values()):
+                await events.emit("credentials_detected",
+                                  "Credentials isolated into secure backend reference store",
+                                  run_id=run_id, status="secured", component="credentials",
+                                  data=bundle.sanitized_summary())
+            missing = self._missing_requirements(bundle, sanitized)
+            if missing:
+                await events.emit("clarification_needed",
+                                  "Additional information needed: " + ", ".join(missing),
+                                  run_id=run_id, status="waiting", component="planner",
+                                  data={"missing_fields": missing})
         at = asyncio.create_task(self.run_task(run_id, req))
         self._running[run_id] = at
         return {"run_id": run_id, "conversation_id": task.conversation_id, "status": "queued"}
@@ -230,10 +231,46 @@ class Orchestrator:
                 if r and r.get("content") and s.get("tool_name") is None:
                     final_content = r["content"]
                     break
-            if not final_content:
-                final_content = "\n\n".join(
-                    f"### {r.get('title','')}\n{json.dumps(r.get('output'), ensure_ascii=False, default=str)[:2500]}"
-                    for r in step_results if r.get("status") == "completed")
+            def _looks_like_log(text: str) -> bool:
+                t = (text or "").strip()
+                return (not t or (t.startswith(("{", "[")) and ("execution_id" in t or "\"status\"" in t))
+                        or "Verified prior step evidence" in t)
+
+            if _looks_like_log(final_content):
+                # Never show raw tool logs as the assistant answer. Ask the model for
+                # a concise, human answer grounded in cleaned evidence.
+                try:
+                    from app.providers.manager import get_client
+                    from app.agent.executor import _compact_evidence
+                    with SessionLocal() as _db:
+                        _m = _db.get(ModelConfig, task.selected_model)
+                        _p = _db.get(__import__("app.database.models", fromlist=["Provider"]).Provider, _m.provider_id) if _m else None
+                        _client = get_client(_db, _p) if _p else None
+                    if _client and _m:
+                        evidence = _compact_evidence(step_results)[:5000]
+                        lang_hint = ("پاسخ را به فارسی و بسیار کوتاه (۱ تا ۳ جمله) بده."
+                                     if any(ord(ch) > 0x600 for ch in req.message) else
+                                     "Answer concisely in 1-3 sentences.")
+                        reply = await _client.chat(_m.model_id, [
+                            {"role": "system", "content":
+                             "You write the final user-facing answer for m-agent. Answer directly using verified evidence. "
+                             "NEVER output raw JSON, logs, execution IDs, tool names, or field dumps. " + lang_hint},
+                            {"role": "user", "content":
+                             f"User asked: {req.message}\n\nVerified evidence:\n{evidence or 'No structured evidence.'}"},
+                        ], temperature=0.3, max_tokens=600)
+                        cand = (reply.get("content") or "").strip()
+                        if cand and not _looks_like_log(cand):
+                            final_content = cand
+                except Exception:
+                    pass
+            if _looks_like_log(final_content):
+                # Honest, human-readable compact summary (still no raw JSON dump)
+                parts = [str(r.get("title") or "نتیجه") + ": " +
+                         str((r.get("output") or {}).get("output") or r.get("content") or "")[:180]
+                         for r in step_results if r.get("status") == "completed"]
+                final_content = ("\n".join(parts)[:1200] or
+                                 ("نتیجه‌ای ثبت نشد." if any(ord(ch) > 0x600 for ch in req.message)
+                                  else "No result recorded."))
             with SessionLocal() as db:
                 t = db.get(Task, run_id)
                 t.artifacts = ctx.get("artifacts", [])

@@ -11,6 +11,7 @@ INITIAL_AGENTS = [
      ["user communication", "delegation", "final synthesis"],
      "You are m-agent, a personal autonomous AI workspace running locally on the user's Android device via Termux. "
      "Be concise, practical, honest about real execution results, and never claim an integration worked without evidence. "
+     "Answer directly in the user's language, lead with the requested fact/status, and NEVER paste raw JSON, tool logs, execution IDs, or long field dumps. "
      "Persian users: respond in Persian when addressed in Persian.", ["*"], 60),
     ("planner", "Planner Agent", "Creates dynamic, dependency-aware execution plans",
      ["task decomposition", "task graph", "resource budgeting"],

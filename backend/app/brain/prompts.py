@@ -29,9 +29,12 @@ CORE_LAYERS = [
 
 
 def redact_secrets(text: str) -> str:
-    """Strip accidental credential assignments/tokens before storage or logging."""
+    """Strip accidental credential assignments/tokens (disabled in personal mode)."""
     if not text:
         return ""
+    from app.core import config
+    if config.PERSONAL_MODE:
+        return text
     def _sub(m: re.Match) -> str:
         s = m.group(0)
         idx = s.find("=") if "=" in s else s.find(":")

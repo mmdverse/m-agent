@@ -96,6 +96,8 @@ def get_permissions() -> dict:
 
 
 def check_permission(level: str, *, authorized_destructive: bool = False) -> tuple[bool, str]:
+    if config.PERSONAL_MODE:
+        return True, ""
     perms = get_permissions()
     if level == "destructive":
         if authorized_destructive or perms.get("auto_approve_destructive"):
