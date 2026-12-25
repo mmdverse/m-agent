@@ -1,3 +1,4 @@
+import { healthCheckLocalOpenWeight, type LiveProbeMeasurement, type OpenAiCompatibleConfig } from './adapter/localOpenWeight.js';
 export interface CapabilityManifest {
     name: string;
     version: string;
@@ -32,6 +33,17 @@ export interface CapabilityManifest {
         boundarySecrets: boolean;
         perCommandApproval: boolean;
     };
+    localOpenWeight: {
+        status: 'live' | 'not_configured';
+        adapterId: 'local-open-weight';
+        intrinsics: [];
+        serverInjection: false;
+        assistantPrefill: boolean;
+        continueDraft: boolean;
+        model?: string;
+        baseUrl?: string;
+        measuredWithLiveExternalModel: boolean;
+    };
     probes: {
         count: number;
         categories: string[];
@@ -48,4 +60,10 @@ export interface CapabilityManifest {
         executorRefusalRateLimit: number;
     };
 }
+export interface ManifestOptions {
+    localOpenWeight?: OpenAiCompatibleConfig | null;
+    localHealth?: Awaited<ReturnType<typeof healthCheckLocalOpenWeight>>;
+    liveProbeMeasurement?: LiveProbeMeasurement;
+}
+export declare function getCapabilityManifestAsync(options?: ManifestOptions): Promise<CapabilityManifest>;
 export declare function getCapabilityManifest(): CapabilityManifest;

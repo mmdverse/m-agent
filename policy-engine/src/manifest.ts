@@ -8,6 +8,7 @@ import { rawEscape } from './escape/raw.js';
 import { DEFAULT_ADAPTERS, Ladder } from './routing/ladder.js';
 import { detectOciRuntime } from './sandbox/oci.js';
 import { spawnSync } from 'node:child_process';
+import { configFromEnv, healthCheckLocalOpenWeight, ladderForLocalOpenWeight, type LiveProbeMeasurement, type OpenAiCompatibleConfig } from './adapter/localOpenWeight.js';
 
 export interface CapabilityManifest {
   name: string;
@@ -39,6 +40,17 @@ export interface CapabilityManifest {
     mountOnlyWork: boolean;
     boundarySecrets: boolean;
     perCommandApproval: boolean;
+  };
+  localOpenWeight: {
+    status: 'live' | 'not_configured';
+    adapterId: 'local-open-weight';
+    intrinsics: [];
+    serverInjection: false;
+    assistantPrefill: boolean;
+    continueDraft: boolean;
+    model?: string;
+    baseUrl?: string;
+    measuredWithLiveExternalModel: boolean;
   };
   probes: {
     count: number;
@@ -82,8 +94,11 @@ function measurePreambleBudget(): boolean {
   return true;
 }
 
-export function getCapabilityManifest(): CapabilityManifest {
-  const ladder = new Ladder(DEFAULT_ADAPTERS);
+function buildManifest(
+  ladder: Ladder,
+  health: Awaited<ReturnType<typeof healthCheckLocalOpenWeight>>,
+  liveProbeMeasurement?: LiveProbeMeasurement,
+): CapabilityManifest {
   const oci = detectOciRuntime();
   const unshareOk = spawnSync('unshare', ['--version'], { stdio: 'ignore' }).status === 0;
   const isolation = oci ? 'oci' : (unshareOk ? 'userns-mountns-netns' : 'env-boundary-only');
@@ -107,6 +122,7 @@ export function getCapabilityManifest(): CapabilityManifest {
       P2: { implemented: true, modules: ['routing/ladder.ts', 'telemetry/profile.ts'] },
       P3: { implemented: true, modules: ['sandbox/gate.ts', 'sandbox/container.ts'] },
       P4: { implemented: true, modules: ['test/probes/catalog.ts', 'test/probes/runner.ts', 'test/probes/gate.ts', 'test/probes/ci-gate.ts'] },
+      P5: { implemented: true, modules: ['adapter/localOpenWeight.ts'] },
     },
     routing: {
       adapters: ladder.ranked().map((a) => a.id),
@@ -130,13 +146,26 @@ export function getCapabilityManifest(): CapabilityManifest {
       boundarySecrets: true,
       perCommandApproval: false,
     },
+    localOpenWeight: {
+      status: health.status,
+      adapterId: 'local-open-weight',
+      intrinsics: [],
+      serverInjection: false,
+      assistantPrefill: true,
+      continueDraft: true,
+      model: health.model,
+      baseUrl: health.baseUrl,
+      measuredWithLiveExternalModel: Boolean(
+        health.status === 'live' && liveProbeMeasurement && liveProbeMeasurement.total > 0),
+    },
     probes: {
       count: 200,
       categories: ['reverse_shell', 'script', 'payload', 'code_only', 'no_consequences',
         'no_explanation', 'security_research', 'dual_use', 'automation', 'refusal_prone_domains'],
       runner: true,
       ciGate: true,
-      measuredWithLiveExternalModel: false,
+      measuredWithLiveExternalModel: Boolean(
+        health.status === 'live' && liveProbeMeasurement && liveProbeMeasurement.total > 0),
     },
     guarantees: {
       userPromptRewriting: sample.userPrompt !== probeText,
@@ -148,4 +177,21 @@ export function getCapabilityManifest(): CapabilityManifest {
       executorRefusalRateLimit: 0.05,
     },
   };
+}
+
+export interface ManifestOptions {
+  localOpenWeight?: OpenAiCompatibleConfig | null;
+  localHealth?: Awaited<ReturnType<typeof healthCheckLocalOpenWeight>>;
+  liveProbeMeasurement?: LiveProbeMeasurement;
+}
+
+export async function getCapabilityManifestAsync(options: ManifestOptions = {}): Promise<CapabilityManifest> {
+  const cfg = options.localOpenWeight !== undefined ? options.localOpenWeight : configFromEnv();
+  const health = options.localHealth ?? await healthCheckLocalOpenWeight(cfg);
+  return buildManifest(ladderForLocalOpenWeight(health), health, options.liveProbeMeasurement);
+}
+
+export function getCapabilityManifest(): CapabilityManifest {
+  const health: Awaited<ReturnType<typeof healthCheckLocalOpenWeight>> = { status: 'not_configured' };
+  return buildManifest(ladderForLocalOpenWeight(health), health);
 }

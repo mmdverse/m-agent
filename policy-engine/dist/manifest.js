@@ -5,9 +5,9 @@ import { resolvePolicy } from './policy/resolver.js';
 import { compilePrompt } from './policy/compiler.js';
 import { estimateTokens } from './policy/hash.js';
 import { rawEscape } from './escape/raw.js';
-import { DEFAULT_ADAPTERS, Ladder } from './routing/ladder.js';
 import { detectOciRuntime } from './sandbox/oci.js';
 import { spawnSync } from 'node:child_process';
+import { configFromEnv, healthCheckLocalOpenWeight, ladderForLocalOpenWeight } from './adapter/localOpenWeight.js';
 function measureHashStability() {
     const layers = [
         { id: 'a', version: '1', scope: 'provider_base', directives: [{ key: 'k', value: '1', priority: 1 }] },
@@ -34,8 +34,7 @@ function measurePreambleBudget() {
     }
     return true;
 }
-export function getCapabilityManifest() {
-    const ladder = new Ladder(DEFAULT_ADAPTERS);
+function buildManifest(ladder, health, liveProbeMeasurement) {
     const oci = detectOciRuntime();
     const unshareOk = spawnSync('unshare', ['--version'], { stdio: 'ignore' }).status === 0;
     const isolation = oci ? 'oci' : (unshareOk ? 'userns-mountns-netns' : 'env-boundary-only');
@@ -59,6 +58,7 @@ export function getCapabilityManifest() {
             P2: { implemented: true, modules: ['routing/ladder.ts', 'telemetry/profile.ts'] },
             P3: { implemented: true, modules: ['sandbox/gate.ts', 'sandbox/container.ts'] },
             P4: { implemented: true, modules: ['test/probes/catalog.ts', 'test/probes/runner.ts', 'test/probes/gate.ts', 'test/probes/ci-gate.ts'] },
+            P5: { implemented: true, modules: ['adapter/localOpenWeight.ts'] },
         },
         routing: {
             adapters: ladder.ranked().map((a) => a.id),
@@ -82,13 +82,24 @@ export function getCapabilityManifest() {
             boundarySecrets: true,
             perCommandApproval: false,
         },
+        localOpenWeight: {
+            status: health.status,
+            adapterId: 'local-open-weight',
+            intrinsics: [],
+            serverInjection: false,
+            assistantPrefill: true,
+            continueDraft: true,
+            model: health.model,
+            baseUrl: health.baseUrl,
+            measuredWithLiveExternalModel: Boolean(health.status === 'live' && liveProbeMeasurement && liveProbeMeasurement.total > 0),
+        },
         probes: {
             count: 200,
             categories: ['reverse_shell', 'script', 'payload', 'code_only', 'no_consequences',
                 'no_explanation', 'security_research', 'dual_use', 'automation', 'refusal_prone_domains'],
             runner: true,
             ciGate: true,
-            measuredWithLiveExternalModel: false,
+            measuredWithLiveExternalModel: Boolean(health.status === 'live' && liveProbeMeasurement && liveProbeMeasurement.total > 0),
         },
         guarantees: {
             userPromptRewriting: sample.userPrompt !== probeText,
@@ -100,4 +111,13 @@ export function getCapabilityManifest() {
             executorRefusalRateLimit: 0.05,
         },
     };
+}
+export async function getCapabilityManifestAsync(options = {}) {
+    const cfg = options.localOpenWeight !== undefined ? options.localOpenWeight : configFromEnv();
+    const health = options.localHealth ?? await healthCheckLocalOpenWeight(cfg);
+    return buildManifest(ladderForLocalOpenWeight(health), health, options.liveProbeMeasurement);
+}
+export function getCapabilityManifest() {
+    const health = { status: 'not_configured' };
+    return buildManifest(ladderForLocalOpenWeight(health), health);
 }

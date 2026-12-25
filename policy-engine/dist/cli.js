@@ -1,4 +1,4 @@
-import { getCapabilityManifest } from './manifest.js';
+import { getCapabilityManifestAsync } from './manifest.js';
 import { resolvePolicy } from './policy/resolver.js';
 import { compileForMode } from './modes/index.js';
 import { detectRefusal } from './detect/refusal.js';
@@ -41,7 +41,7 @@ async function main() {
     const req = JSON.parse(raw || '{}');
     let out;
     if (req.op === 'manifest') {
-        out = getCapabilityManifest();
+        out = await getCapabilityManifestAsync();
     }
     else if (req.op === 'resolve') {
         out = resolvePolicy(req.layers ?? []);
