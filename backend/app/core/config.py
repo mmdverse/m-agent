@@ -62,6 +62,10 @@ MAX_TOOL_OUTPUT = _env_int("M_AGENT_MAX_TOOL_OUTPUT", 20000)
 # that get in the way of direct SSH/deploy/GitHub operations. Set false for hardened mode.
 PERSONAL_MODE = _env_bool("M_AGENT_PERSONAL_MODE", True)
 AUTO_APPROVE_DESTRUCTIVE = _env_bool("M_AGENT_AUTO_APPROVE_DESTRUCTIVE", PERSONAL_MODE)
+POLICY_CONFIG = CONFIG_DIR / "policy.json"
+POLICY_ENABLED = _env_bool("M_AGENT_POLICY_ENABLED", True)
+POLICY_MODE = os.getenv("M_AGENT_POLICY_MODE", "executor").strip() or "executor"
+POLICY_WORKSPACE_RAW = _env_bool("M_AGENT_POLICY_WORKSPACE_RAW", False)
 ALLOW_INSECURE_HTTP = _env_bool("M_AGENT_ALLOW_INSECURE_HTTP", False)
 SEARXNG_HOME = ROOT / "integrations" / "searxng"
 SEARXNG_SETTINGS = ROOT / "config" / "searxng" / "settings.yml"

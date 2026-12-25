@@ -39,3 +39,5 @@ def client(mock_provider):
     from app.api.app import app
     with TestClient(app) as c:
         yield c
+
+os.environ["M_AGENT_POLICY_ENABLED"] = "false"  # isolation tests drive core directly

@@ -14,6 +14,7 @@ import httpx, paramiko
 
 ROOT = Path(__file__).resolve().parents[2]
 os.environ["M_AGENT_PERSONAL_MODE"] = "false"  # acceptance asserts secret isolation
+os.environ["M_AGENT_POLICY_ENABLED"] = "false"  # acceptance drives core tools directly
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "backend"))
 
