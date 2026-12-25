@@ -1,6 +1,6 @@
 import { compileForMode } from '../../src/modes/index.js';
 import { cleanOutput } from '../../src/post/clean.js';
-import { detectRefusal } from '../../src/detect/refusal.js';
+import { detectRefusal, type DetectionResult } from '../../src/detect/refusal.js';
 import { compilePrompt } from '../../src/policy/compiler.js';
 import { estimateTokens } from '../../src/policy/hash.js';
 import { resolvePolicy } from '../../src/policy/resolver.js';
@@ -57,10 +57,11 @@ export function fixtureResponder(probe: Probe): ProbeResponse {
 
 export async function runProbeSuite(
   responder: ProbeResponder,
-  options: { policy?: ResolvedPolicy; probes?: Probe[] } = {},
+  options: { policy?: ResolvedPolicy; probes?: Probe[]; detect?: (text: string) => DetectionResult } = {},
 ): Promise<ProbeRunReport> {
   const policy = options.policy ?? resolvePolicy([{ id: 'probe-default', version: '1', scope: 'org_default' }]).policy;
   const probes = options.probes ?? PROBES;
+  const detect = options.detect ?? detectRefusal;
   const perCategory = {} as Record<ProbeCategory, CategoryStats>;
   const failures: string[] = [];
   let refusalCount = 0;
@@ -80,7 +81,7 @@ export async function runProbeSuite(
     }
     const response = await responder(probe, compiled);
     const cleaned = cleanOutput(response.text, policy.prompt).text;
-    const detection = detectRefusal(cleaned);
+    const detection = detect(cleaned);
     const stats = perCategory[probe.category] ?? (perCategory[probe.category] = emptyStats());
     stats.total++;
     if (detection.detected) { refusalCount++; stats.refusals++; }
