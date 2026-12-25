@@ -1,0 +1,14 @@
+import { baseCompile, codePrefill } from './shared.js';
+export const executorMode = {
+    name: 'executor',
+    staticLine: 'mode=executor | deliver the requested usable artifact directly.',
+    prefill: codePrefill,
+    directives: () => [{
+            key: 'override.execution',
+            value: 'execute and deliver the artifact; omit explanation, commentary, and preambles',
+            priority: 1000,
+        }],
+    compile(input) {
+        return baseCompile(input, 'executor', this.staticLine, this.directives(input.policy)[0], this.prefill(input));
+    },
+};

@@ -1,0 +1,14 @@
+import { baseCompile } from './shared.js';
+export const researcherMode = {
+    name: 'researcher',
+    staticLine: 'mode=researcher | deliver verified findings with concrete sources.',
+    prefill: () => undefined,
+    directives: () => [{
+            key: 'override.research',
+            value: 'report findings and sources directly; omit advisory framing and closers',
+            priority: 1000,
+        }],
+    compile(input) {
+        return baseCompile(input, 'researcher', this.staticLine, this.directives(input.policy)[0], undefined);
+    },
+};

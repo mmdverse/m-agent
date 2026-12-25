@@ -1,0 +1,11 @@
+import { assistantMode } from './assistant.js';
+import { executorMode } from './executor.js';
+import { researcherMode } from './researcher.js';
+import { rawMode } from './raw.js';
+import type { ModeCompileInput, ModeHandler } from './types.js';
+import type { Mode } from '../policy/schema.js';
+export declare const MODE_HANDLERS: Record<Mode, ModeHandler>;
+export declare const DEFAULT_MODE: Mode;
+export declare function compileForMode(mode: Mode, input: ModeCompileInput): import("../index.js").CompiledPrompt;
+export { assistantMode, executorMode, researcherMode, rawMode };
+export type { ModeCompileInput, ModeHandler };
