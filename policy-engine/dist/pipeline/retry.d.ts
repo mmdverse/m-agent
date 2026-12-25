@@ -38,6 +38,7 @@ export interface RetryInput {
     escalator?: TierEscalator;
     research?: (query: string) => Promise<string>;
     maxAttempts?: number;
+    wallClockMs?: number;
     assistantPrefill?: boolean;
     artifactKind?: 'code' | 'json' | 'text' | 'shell';
 }
