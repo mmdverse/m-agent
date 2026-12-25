@@ -26,9 +26,31 @@ jobs:
       - name: Build
         working-directory: policy-engine
         run: npm run build
-      - name: Unit and phase tests
+      - name: Unit and phase tests (quarantined members labeled, external network excluded)
         working-directory: policy-engine
         run: npm test
       - name: 200-probe acceptance gate
         working-directory: policy-engine
         run: npm run probes:gate
+      - name: Negative controls
+        working-directory: policy-engine
+        run: npm run probes:gate -- --controls
+
+  external-network:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: policy-engine/package-lock.json
+      - name: Install
+        working-directory: policy-engine
+        run: npm ci
+      - name: External network tests
+        working-directory: policy-engine
+        env:
+          M_AGENT_EXTERNAL_NETWORK_TESTS: '1'
+        run: npm run test:external

@@ -5,12 +5,14 @@
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "vitest run",
+    "test": "tsx test/quarantine.ts",
     "test:p0": "vitest run test/p0-core.test.ts",
     "test:p1": "vitest run test/p1-detect-recover.test.ts",
     "test:p2": "vitest run test/p2-routing.test.ts",
     "test:p3": "vitest run test/p3-sandbox.test.ts",
-    "probes:gate": "tsx test/probes/ci-gate.ts"
+    "probes:gate": "tsx test/probes/ci-gate.ts",
+    "test:unit": "vitest run",
+    "test:external": "M_AGENT_EXTERNAL_NETWORK_TESTS=1 vitest run test/external"
   },
   "dependencies": {
     "yaml": "^2.9.1",

@@ -216,7 +216,7 @@ export class SandboxGate {
         this.memoryMb = options.memoryMb ?? 512;
         this.cpus = options.cpus ?? 1;
         this.ociRuntime = detectOciRuntime();
-        this.canUseNetns = options.useNamespaces !== false && hasBinary('unshare');
+        this.canUseNetns = options.useNamespaces !== false && probeUserNamespaces();
         this.hasSlirp = hasBinary('slirp4netns');
     }
     withSecrets(secrets) {
@@ -436,4 +436,14 @@ export class SandboxGate {
             workDir: this.workDir, command,
         };
     }
+}
+let usernsProbe;
+export function probeUserNamespaces() {
+    if (usernsProbe !== undefined)
+        return usernsProbe;
+    usernsProbe = hasBinary('unshare') && spawnSync('unshare', ['--user', '--map-root-user', '--mount', '--net', '--pid', '--fork', 'true'], { stdio: 'ignore', timeout: 5000 }).status === 0;
+    return usernsProbe;
+}
+export function sandboxIsolationAvailable() {
+    return probeUserNamespaces() || detectOciRuntime() !== null;
 }

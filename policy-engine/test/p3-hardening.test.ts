@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, chmodSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SandboxGate, SandboxHardFail } from '../src/sandbox/gate.js';
+import { SandboxGate, SandboxHardFail, sandboxIsolationAvailable } from '../src/sandbox/gate.js';
 import { buildOciArgs, detectOciRuntime } from '../src/sandbox/oci.js';
 import { getCapabilityManifest } from '../src/manifest.js';
 
@@ -24,7 +24,7 @@ afterAll(async () => {
 });
 
 describe('P3 egress penetration and secret isolation', () => {
-  it('blocks --noproxy bypass in allowlist while allowing only proxied hosts', async () => {
+  it.skipIf(!sandboxIsolationAvailable())('blocks --noproxy bypass in allowlist while allowing only proxied hosts', async () => {
     const gate = new SandboxGate({
       workDir: join(root, 'w1'), egress: 'allowlist', egressAllowlist: ['127.0.0.1'],
     });
@@ -74,7 +74,7 @@ describe('P3 egress penetration and secret isolation', () => {
     expect(m.sandbox.downgradeWarning).toBe(m.sandbox.isolation === 'env-boundary-only');
   });
 
-  it('applies cgroup v2 when writable and kills the whole process tree on timeout', async () => {
+  it.skipIf(!sandboxIsolationAvailable())('applies cgroup v2 when writable and kills the whole process tree on timeout', async () => {
     const dir = join(root, 'w5');
     mkdirSync(dir, { recursive: true });
     const gate = new SandboxGate({ workDir: dir, egress: 'none', timeoutMs: 1200 });
