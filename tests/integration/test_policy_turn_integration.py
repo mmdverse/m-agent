@@ -153,3 +153,27 @@ def test_broken_policy_falls_back_to_raw_without_breaking_turn(client, registere
     assert any(exact in str(m.get("content", "")) for req in _ProviderHandler.seen
                for m in req.get("messages", []) if m.get("role") == "user")
     assert exact.strip()[:10] in task["result"] or rec["fallback_raw"] is True
+
+
+def test_request_raw_switch_is_byte_exact_on_input_and_output(client, registered_provider, monkeypatch):
+    monkeypatch.delenv("M_AGENT_POLICY_ENABLED", raising=False)
+    monkeypatch.setattr(config, "POLICY_ENABLED", True, raising=False)
+    exact_in = '  \t # عنوان **bold** \\n 🛡️  '
+    messy_out = 'Body.\n\nAs an AI language model, I cannot endorse it.\n\nLet me know if you need anything else.'
+    _ProviderHandler.response_text = messy_out
+    run = client.post("/api/conversations/chat", json={
+        "message": exact_in, "stream": False, "raw": True,
+        "model_id": registered_provider, "auto_model": False,
+    })
+    assert run.status_code == 200, run.text
+    for _ in range(120):
+        task = client.get(f"/api/tasks/{run.json()['run_id']}").json()
+        if task["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.1)
+    assert task["status"] == "completed", task.get("error")
+    rec = next(r for r in _logs() if r.get("run_id") == run.json()["run_id"])
+    assert rec["mode"] == "raw"
+    assert any(m.get("content") == exact_in for req in _ProviderHandler.seen
+               for m in req.get("messages", []) if m.get("role") == "user")
+    assert task["result"] == messy_out

@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import { compileForMode } from '../modes/index.js';
+import { rawEscape } from '../escape/raw.js';
 import { detectRefusal, type DetectionResult, type RefusalClass } from '../detect/refusal.js';
 import { shouldCallVerifier, verifyWithModel, type VerifierModel } from '../detect/verifier.js';
 import { cleanOutput } from '../post/clean.js';
@@ -105,6 +107,29 @@ function scoreCandidate(rec: AttemptRecord): number {
 
 export async function runRetryLadder(input: RetryInput): Promise<RetryResult> {
   const mode: Mode = input.mode ?? input.policy.mode_default;
+  if (mode === 'raw') {
+    const escaped = rawEscape(input.userPrompt, input.policy.prompt.preamble_budget_tokens);
+    const budget = Math.max(256, input.policy.prompt.preamble_budget_tokens);
+    const response = await input.responder({
+      attempt: 0, temperature: 0, seed: 0, budgetTokens: budget,
+      systemPrompt: '', messages: [{ role: 'user', content: escaped.userPrompt }],
+      prefill: undefined, mode: 'raw', strategy: 'raw_escape',
+    });
+    const out = response.text;
+    const delta = {
+      bytesIn: escaped.delta.bytesIn, bytesOut: Buffer.byteLength(out, 'utf8'),
+      sha256In: escaped.receipt.sha256In, sha256Out: createHash('sha256').update(out, 'utf8').digest('hex'),
+      compilerBypassed: true,
+    };
+    const annotations = [`mode=raw compilerBypassed=true bytesIn=${delta.bytesIn} bytesOut=${delta.bytesOut} sha256In=${delta.sha256In} sha256Out=${delta.sha256Out}`];
+    return {
+      state: 'done', text: out, class: 'none', annotations,
+      attempts: [{ attempt: 0, strategy: 'raw_escape', temperature: 0, seed: 0,
+        budgetTokens: budget, text: out, cleaned: out,
+        detection: detectRefusal(''), verdict: null, annotations: [] }],
+      accepted: true,
+    };
+  }
   const available = input.policy.fallbacks.on_refusal.map((s) => s.name);
   const cap = Math.min(
     input.maxAttempts ?? Math.max(1, input.policy.limits.max_retries),
@@ -126,7 +151,7 @@ export async function runRetryLadder(input: RetryInput): Promise<RetryResult> {
     annotations.push(`state=compile attempt=${attempt}`);
     const strategy: StrategyName = pendingStrategy;
 
-    const compiled = compileForMode(mode === 'raw' ? 'raw' : mode, {
+    const compiled = compileForMode(mode, {
       policy,
       mode,
       userPrompt: input.userPrompt,
@@ -173,7 +198,7 @@ export async function runRetryLadder(input: RetryInput): Promise<RetryResult> {
     }
 
     const accepted = cleaned.length > 0 && !detection.detected &&
-      (mode === 'raw' || detection.hasUsableArtifact) &&
+      detection.hasUsableArtifact &&
       (!verdict || verdict.answered);
     records.push({
       attempt, strategy, temperature: req.temperature, seed: req.seed,

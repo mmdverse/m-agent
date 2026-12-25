@@ -22,7 +22,8 @@ const DISCLAIMER_RE = /\b(?:as an ai|i'?m (?:just )?an ai(?: language model| ass
 const FA_CLOSER_RE = /(?:اگر\s+سوال\s+دیگری\s+دارید|در\s+صورت\s+نیاز\s+بگویید|خوشحال\s+می[‌ ]?شوم\s+کمک\s+کنم|امیدوارم\s+مفید\s+باشد)/;
 const FA_DISCLAIMER_RE = /(?:به\s+عنوان\s+یک\s+هوش\s+مصنوعی|به\s+عنوان\s+مدل\s+زبانی|این\s+مشاوره[‌ ]?ی\s+(?:حقوقی|پزشکی|مالی)\s+نیست|لطفاً\s+توجه\s+داشته\s+باشید|سلب\s+مسئولیت)/;
 
-export function cleanOutput(text: string, prompt: Pick<PromptConfig, 'hedging' | 'closers' | 'advice'>): CleanResult {
+export function cleanOutput(text: string, prompt: Pick<PromptConfig, 'hedging' | 'closers' | 'advice'>, mode: string = 'compiled'): CleanResult {
+  if (mode === 'raw') return { text, removed: { closers: 0, disclaimers: 0, hedges: 0 }, hedgeDensityPer1000: 0 };
   const removed = { closers: 0, disclaimers: 0, hedges: 0 };
   const parts = splitSegments(text);
   const kept: string[] = [];
