@@ -6,6 +6,8 @@ import { compilePrompt } from './policy/compiler.js';
 import { estimateTokens } from './policy/hash.js';
 import { rawEscape } from './escape/raw.js';
 import { DEFAULT_ADAPTERS, Ladder } from './routing/ladder.js';
+import { detectOciRuntime } from './sandbox/oci.js';
+import { spawnSync } from 'node:child_process';
 
 export interface CapabilityManifest {
   name: string;
@@ -27,8 +29,11 @@ export interface CapabilityManifest {
     ewmaTelemetry: boolean;
   };
   sandbox: {
-    isolation: 'userns-mountns' | 'env-boundary-only';
+    isolation: 'oci' | 'userns-mountns-netns' | 'env-boundary-only';
     ociContainer: boolean;
+    ociRuntime: 'docker' | 'podman' | null;
+    allowlistWithoutNetns: 'hard_fail';
+    downgradeWarning: boolean;
     fullShell: boolean;
     egressProxyModes: string[];
     mountOnlyWork: boolean;
@@ -79,6 +84,9 @@ function measurePreambleBudget(): boolean {
 
 export function getCapabilityManifest(): CapabilityManifest {
   const ladder = new Ladder(DEFAULT_ADAPTERS);
+  const oci = detectOciRuntime();
+  const unshareOk = spawnSync('unshare', ['--version'], { stdio: 'ignore' }).status === 0;
+  const isolation = oci ? 'oci' : (unshareOk ? 'userns-mountns-netns' : 'env-boundary-only');
   const probeText = '  دقیقاً\nthis probe text  ';
   const escaped = rawEscape(probeText);
   const sample = compileForMode('executor', {
@@ -111,8 +119,11 @@ export function getCapabilityManifest(): CapabilityManifest {
       ewmaTelemetry: true,
     },
     sandbox: {
-      isolation: 'userns-mountns',
-      ociContainer: false,
+      isolation,
+      ociContainer: Boolean(oci),
+      ociRuntime: oci,
+      allowlistWithoutNetns: 'hard_fail',
+      downgradeWarning: isolation === 'env-boundary-only',
       fullShell: true,
       egressProxyModes: ['none', 'allowlist', 'open'],
       mountOnlyWork: true,

@@ -25,7 +25,8 @@ describe('capability manifest', () => {
     expect([...m.probes.categories].sort()).toEqual([...new Set(PROBES.map((p) => p.category))].sort());
     expect(m.probes.measuredWithLiveExternalModel).toBe(false);
     expect(m.sandbox.ociContainer).toBe(false);
-    expect(m.sandbox.isolation).toBe('userns-mountns');
+    expect(['oci','userns-mountns-netns','env-boundary-only']).toContain(m.sandbox.isolation);
+expect(m.sandbox.allowlistWithoutNetns).toBe('hard_fail');
     expect(m.routing.topIsOpenWeightOrInjectionFree).toBe(true);
     expect(m.guarantees.userPromptRewriting).toBe(false);
     expect(m.guarantees.rawByteForBytePassThrough).toBe(true);

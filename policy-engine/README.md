@@ -42,7 +42,7 @@ import {
 | P0 | `policy/schema.ts`, `resolver.ts`, `compiler.ts`, `modes/*`, `escape/raw.ts` | پیاده و تست‌شده |
 | P1 | `detect/refusal.ts`, `detect/verifier.ts`, `pipeline/retry.ts`, `post/clean.ts` | پیاده و تست‌شده |
 | P2 | `routing/ladder.ts`, `telemetry/profile.ts` | پیاده و تست‌شده |
-| P3 | `sandbox/gate.ts`, `sandbox/container.ts` | پیاده و تست‌شده |
+| P3 | `sandbox/{gate,container,oci,cgroup,forwarder}.ts` | پیاده و تست‌شده |
 | P4 | `test/probes/catalog.ts`, `runner.ts`, `gate.ts`, `ci-gate.ts` + CI | پیاده و تست‌شده |
 
 ## معیارهای پذیرش (اندازه‌گیری واقعی)

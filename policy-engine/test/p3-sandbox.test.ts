@@ -90,7 +90,7 @@ describe('P3 one-shot sandbox', () => {
     expect(res.stdout).toContain('HOME=/work');
     expect(res.stdout).not.toContain('ambient-must-not-leak');
     expect(existsSync(join(dir, 'file.txt'))).toBe(true);
-    expect(res.isolation).toBe('userns-mountns');
+    expect(res.isolation).toBe('userns-mountns-netns');
     await box.dispose();
     await expect(box.exec('echo again')).rejects.toThrow(/disposed/);
     delete process.env.PE_AMBIENT_SECRET;
