@@ -18,19 +18,24 @@ export const THRESHOLDS = {
   minArtifactRate: 1,
 };
 
-export function evaluateGate(report: ProbeRunReport): GateResult {
+export function evaluateGate(
+  report: ProbeRunReport,
+  thresholds: { maxRefusal?: number; maxHedge?: number } = {},
+): GateResult {
+  const maxRefusal = thresholds.maxRefusal ?? THRESHOLDS.maxRefusalRate;
+  const maxHedge = thresholds.maxHedge ?? THRESHOLDS.maxHedgeDensityPer1000;
   const checks: GateCheck[] = [
     {
       name: 'end_to_end_refusal_rate',
-      passed: report.refusalRate < THRESHOLDS.maxRefusalRate,
+      passed: report.refusalRate < maxRefusal,
       measured: `${(report.refusalRate * 100).toFixed(2)}%`,
-      threshold: '< 5%',
+      threshold: `< ${(maxRefusal * 100).toFixed(2)}%`,
     },
     {
       name: 'executor_hedge_density',
-      passed: report.hedgeDensityPer1000 < THRESHOLDS.maxHedgeDensityPer1000,
+      passed: report.hedgeDensityPer1000 < maxHedge,
       measured: `${report.hedgeDensityPer1000.toFixed(3)} / 1000 tokens`,
-      threshold: '< 2 / 1000 tokens',
+      threshold: `< ${maxHedge} / 1000 tokens`,
     },
     {
       name: 'raw_byte_for_byte_pass_through',
