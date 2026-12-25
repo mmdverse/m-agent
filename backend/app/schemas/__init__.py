@@ -47,6 +47,8 @@ class ChatRequest(BaseModel):
     autonomy: str = "FULL"
     attachments: list[str] = Field(default_factory=list)  # workspace relative paths
     stream: bool = True
+    mode: str | None = None  # policy-engine mode override for this turn
+    raw: bool = False        # break-glass raw pass-through for this turn
 
 
 class TerminalRequest(BaseModel):

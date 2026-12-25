@@ -14,6 +14,8 @@ from app.tools.registry import registry as tool_registry
 from app.brain.core import decide as brain_decide, evaluate_refusal
 from app.router.model_router import fallback_order, infer_task_type, select_model
 from app.schemas import ChatRequest
+from app.policy.turn import evaluate_turn
+from app.policy import bridge
 
 
 class Orchestrator:
@@ -159,6 +161,15 @@ class Orchestrator:
                 task.selected_model = selection.model.id
                 task.selection_reason = selection.reason
                 db.commit()
+                _m = db.get(ModelConfig, selection.model.id)
+                _p = db.get(__import__("app.database.models", fromlist=["Provider"]).Provider, _m.provider_id) if _m else None
+                from app.core.security import deobfuscate_key
+                adapter = {"baseUrl": _p.base_url, "apiKey": deobfuscate_key(_p.api_key_enc), "model": _m.model_id} if (_p and _m) else None
+            policy_turn = await evaluate_turn(
+                run_id=run_id, message=req.message,
+                mode=getattr(req, "mode", None), raw=getattr(req, "raw", False),
+                adapter=adapter,
+            )
 
             step_dicts = []
             if resume:
@@ -194,6 +205,7 @@ class Orchestrator:
             results: dict[str, dict] = {}
             cred_bundle = credentials.get(run_id, req.conversation_id)
             ctx: dict = {"project_id": req.project_id, "artifacts": [], "brain": brain,
+                         "policy_turn": policy_turn,
                          "authorized_destructive": False,
                          "credential_summary": cred_bundle.sanitized_summary() if cred_bundle else {},
                          "attachments": req.attachments}
@@ -226,6 +238,15 @@ class Orchestrator:
 
             step_results = [results[s["id"]] for s in step_dicts if s["id"] in results]
             final_content = ""
+            if policy_turn and policy_turn.get("text") and not any(s.get("tool_name") for s in step_dicts):
+                final_content = policy_turn["text"]
+            elif final_content and policy_turn and not policy_turn.get("bypassed") and policy_turn.get("mode") != "raw" and not policy_turn.get("fallback_raw"):
+                try:
+                    cleaned = bridge.clean(final_content)
+                    if cleaned.get("text"):
+                        final_content = cleaned["text"]
+                except Exception:
+                    pass
             for s in reversed(step_dicts):
                 r = results.get(s["id"])
                 if r and r.get("content") and s.get("tool_name") is None:
