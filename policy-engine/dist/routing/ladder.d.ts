@@ -11,7 +11,7 @@ export interface AdapterIntrinsics {
 export interface AdapterDescriptor {
     id: string;
     tier: number;
-    intrinsics: AdapterIntrinsics;
+    intrinsics: AdapterIntrinsics | [];
     assistant_prefill: boolean;
     openWeight: boolean;
     providerPromptInjection: boolean;

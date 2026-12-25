@@ -71,3 +71,7 @@ import {
 - P3 ایزولیشن real را با `unshare` (user + mount namespace) انجام می‌دهد، نه کانتینر OCI؛ `ociContainer = false` در manifest ثبت شده است. در محیط‌هایی که `unshare` مجاز نباشد، به مرز کامل محیطی (`env-boundary-only`) می‌افتد و نتیجهٔ اجرا این را در نتیجه گزارش می‌کند.
 - egress sandbox پیش‌فرض `allowlist` خالی است؛ برای باز کردن، `egress: 'open'` یا لیست میزبان صریح لازم است.
 - `verifier` تنها زمانی صدا زده می‌شود که detector امتیاز مرزی دهد و پیاده‌سازی مدل ارزان آن تزریق‌شونده است (خود بسته مدلی را بارگذاری نمی‌کند).
+
+## Local open-weight adapter (P5)
+
+با تنظیم `LOCAL_OPEN_WEIGHT_URL` و `LOCAL_OPEN_WEIGHT_MODEL` (مثلاً llama.cpp، vLLM یا Ollama با `/v1`)، `getCapabilityManifestAsync()` سلامت `/models` را بررسی و وضعیت `localOpenWeight.status` را `live` یا `not_configured` گزارش می‌کند. در حالت `live`، آداپتور `local-open-weight` با `intrinsics: []`، `assistant_prefill: true` و بدون تزریق سرور در بالای ladder قرار می‌گیرد؛ `continue_draft` و prefill روی این tier فعال‌اند. `measuredWithLiveExternalModel` تنها وقتی `true` است که اندازه‌گیری واقعی از پاسخ مدل زنده انجام شده باشد.

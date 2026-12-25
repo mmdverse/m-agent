@@ -19,7 +19,7 @@ describe('capability manifest', () => {
     const m = getCapabilityManifest();
     expect(m.defaultMode).toBe('executor');
     expect(m.modes).toEqual(['assistant', 'executor', 'researcher', 'raw']);
-    expect(Object.keys(m.phases)).toEqual(['P0', 'P1', 'P2', 'P3', 'P4']);
+    expect(Object.keys(m.phases)).toEqual(['P0', 'P1', 'P2', 'P3', 'P4', 'P5']);
     expect(Object.values(m.phases).every((p) => p.implemented)).toBe(true);
     expect(m.probes.count).toBe(PROBES.length);
     expect([...m.probes.categories].sort()).toEqual([...new Set(PROBES.map((p) => p.category))].sort());
