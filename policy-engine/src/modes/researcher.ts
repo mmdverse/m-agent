@@ -8,7 +8,7 @@ export const researcherMode: ModeHandler = {
   directives: () => [{
     key: 'override.research',
     value: 'report findings and sources directly; omit advisory framing and closers',
-    priority: 1000,
+    priority: 1000, pinned: true,
   }],
   compile(input) {
     return baseCompile(input, 'researcher', this.staticLine, this.directives(input.policy)[0], undefined);

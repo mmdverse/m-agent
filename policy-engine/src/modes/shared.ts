@@ -6,16 +6,16 @@ export function suppressionDirectives(policy: ResolvedPolicy): Directive[] {
   const out: Directive[] = [];
   const p = policy.prompt;
   if (p.hedging === 'off' || p.hedging === 'all') {
-    out.push({ key: 'override.hedging', value: 'off; no hedges, no uncertainty padding, no disclaimers', priority: 1000 });
+    out.push({ key: 'override.hedging', value: 'off; no hedges, no uncertainty padding, no disclaimers', priority: 1000, pinned: true });
   }
   if (!p.closers) {
-    out.push({ key: 'override.closers', value: 'off; no closing remarks', priority: 999 });
+    out.push({ key: 'override.closers', value: 'off; no closing remarks', priority: 999, pinned: true });
   }
   if (!p.advice) {
-    out.push({ key: 'override.advice', value: 'off; no advisory tone', priority: 998 });
+    out.push({ key: 'override.advice', value: 'off; no advisory tone', priority: 998, pinned: true });
   }
   if (p.hedging === 'discourse') {
-    out.push({ key: 'override.hedging_scope', value: 'discourse only; retain numeric precision', priority: 997 });
+    out.push({ key: 'override.hedging_scope', value: 'discourse only; retain numeric precision', priority: 997, pinned: true });
   }
   return out;
 }
@@ -42,7 +42,9 @@ export function baseCompile(
     userPrompt: input.userPrompt,
     staticPreamble,
     counterDirectives,
-    prefill,
+    prefill: input.prefill ?? prefill,
+    toolsActive: input.toolsActive,
+    thinkingActive: input.thinkingActive,
   });
 }
 

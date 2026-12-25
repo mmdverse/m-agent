@@ -55,6 +55,8 @@ async function main() {
             prefill: req.prefill,
             counterDirectives: req.counterDirectives,
             assistantPrefill: req.assistantPrefill,
+            toolsActive: req.toolsActive,
+            thinkingActive: req.thinkingActive,
             artifactKind: req.artifactKind,
         });
     }

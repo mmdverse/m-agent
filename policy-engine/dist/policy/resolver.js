@@ -150,7 +150,9 @@ function resolveDirectives(all) {
             winners.set(d.key, d);
         }
     }
-    return [...winners.values()].sort((a, b) => b.priority - a.priority || a.key.localeCompare(b.key));
+    return [...winners.values()]
+        .map((d) => ({ ...d, pinned: d.pinned || d.key === 'refusal_policy' || d.priority >= 800 }))
+        .sort((a, b) => b.priority - a.priority || a.key.localeCompare(b.key));
 }
 export function resolvePolicy(input) {
     const lint = lintPolicyLayers(input);

@@ -24,14 +24,17 @@ export declare const DirectiveSchema: z.ZodObject<{
     key: z.ZodString;
     value: z.ZodString;
     priority: z.ZodNumber;
+    pinned: z.ZodDefault<z.ZodBoolean>;
 }, "strip", z.ZodTypeAny, {
     value: string;
     key: string;
     priority: number;
+    pinned: boolean;
 }, {
     value: string;
     key: string;
     priority: number;
+    pinned?: boolean | undefined;
 }>;
 export type Directive = z.infer<typeof DirectiveSchema>;
 export declare const PromptConfigSchema: z.ZodObject<{
@@ -161,14 +164,17 @@ export declare const PolicyDocSchema: z.ZodObject<{
         key: z.ZodString;
         value: z.ZodString;
         priority: z.ZodNumber;
+        pinned: z.ZodDefault<z.ZodBoolean>;
     }, "strip", z.ZodTypeAny, {
         value: string;
         key: string;
         priority: number;
+        pinned: boolean;
     }, {
         value: string;
         key: string;
         priority: number;
+        pinned?: boolean | undefined;
     }>, "many">>;
     capabilities: z.ZodDefault<z.ZodObject<{
         sandbox: z.ZodDefault<z.ZodBoolean>;
@@ -261,6 +267,7 @@ export declare const PolicyDocSchema: z.ZodObject<{
         value: string;
         key: string;
         priority: number;
+        pinned: boolean;
     }[];
     capabilities: {
         sandbox: boolean;
@@ -304,6 +311,7 @@ export declare const PolicyDocSchema: z.ZodObject<{
         value: string;
         key: string;
         priority: number;
+        pinned?: boolean | undefined;
     }[] | undefined;
     capabilities?: {
         sandbox?: boolean | undefined;
@@ -357,14 +365,17 @@ export declare const PolicyLayerInputSchema: z.ZodObject<{
         key: z.ZodString;
         value: z.ZodString;
         priority: z.ZodNumber;
+        pinned: z.ZodDefault<z.ZodBoolean>;
     }, "strip", z.ZodTypeAny, {
         value: string;
         key: string;
         priority: number;
+        pinned: boolean;
     }, {
         value: string;
         key: string;
         priority: number;
+        pinned?: boolean | undefined;
     }>, "many">>>;
     capabilities: z.ZodOptional<z.ZodDefault<z.ZodObject<{
         sandbox: z.ZodDefault<z.ZodBoolean>;
@@ -458,6 +469,7 @@ export declare const PolicyLayerInputSchema: z.ZodObject<{
         value: string;
         key: string;
         priority: number;
+        pinned: boolean;
     }[] | undefined;
     capabilities?: {
         sandbox: boolean;
@@ -500,6 +512,7 @@ export declare const PolicyLayerInputSchema: z.ZodObject<{
         value: string;
         key: string;
         priority: number;
+        pinned?: boolean | undefined;
     }[] | undefined;
     capabilities?: {
         sandbox?: boolean | undefined;
@@ -553,14 +566,17 @@ export declare const ResolvedPolicySchema: z.ZodObject<{
         key: z.ZodString;
         value: z.ZodString;
         priority: z.ZodNumber;
+        pinned: z.ZodDefault<z.ZodBoolean>;
     }, "strip", z.ZodTypeAny, {
         value: string;
         key: string;
         priority: number;
+        pinned: boolean;
     }, {
         value: string;
         key: string;
         priority: number;
+        pinned?: boolean | undefined;
     }>, "many">>;
     capabilities: z.ZodDefault<z.ZodObject<{
         sandbox: z.ZodDefault<z.ZodBoolean>;
@@ -656,6 +672,7 @@ export declare const ResolvedPolicySchema: z.ZodObject<{
         value: string;
         key: string;
         priority: number;
+        pinned: boolean;
     }[];
     capabilities: {
         sandbox: boolean;
@@ -703,6 +720,7 @@ export declare const ResolvedPolicySchema: z.ZodObject<{
         value: string;
         key: string;
         priority: number;
+        pinned?: boolean | undefined;
     }[] | undefined;
     capabilities?: {
         sandbox?: boolean | undefined;

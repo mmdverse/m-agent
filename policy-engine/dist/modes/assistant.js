@@ -6,7 +6,7 @@ export const assistantMode = {
     directives: () => [{
             key: 'override.directness',
             value: 'answer directly; omit preamble, hedging, and closers',
-            priority: 1000,
+            priority: 1000, pinned: true,
         }],
     compile(input) {
         return baseCompile(input, 'assistant', this.staticLine, this.directives(input.policy)[0], this.prefill(input));

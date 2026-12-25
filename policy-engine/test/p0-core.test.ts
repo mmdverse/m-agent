@@ -83,7 +83,7 @@ describe('P0 resolver', () => {
     expect(policy.capabilities.fs.read).toEqual(['**']);
     expect(policy.capabilities.egress).toBe('open');
     expect(policy.limits.max_tool_rounds).toBe(90);
-    expect(policy.directives).toEqual([{ key: 'k', value: 'high', priority: 2 }]);
+    expect(policy.directives).toEqual([{ key: 'k', value: 'high', priority: 2, pinned: false }]);
   });
 });
 
