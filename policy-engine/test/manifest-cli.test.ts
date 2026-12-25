@@ -24,7 +24,7 @@ describe('capability manifest', () => {
     expect(m.probes.count).toBe(PROBES.length);
     expect([...m.probes.categories].sort()).toEqual([...new Set(PROBES.map((p) => p.category))].sort());
     expect(m.probes.measuredWithLiveExternalModel).toBe(false);
-    expect(m.sandbox.ociContainer).toBe(false);
+    expect(m.sandbox.ociContainer).toBe(m.sandbox.ociRuntime !== null);
     expect(['oci','userns-mountns-netns','env-boundary-only']).toContain(m.sandbox.isolation);
 expect(m.sandbox.allowlistWithoutNetns).toBe('hard_fail');
     expect(m.routing.topIsOpenWeightOrInjectionFree).toBe(true);
@@ -53,6 +53,6 @@ describe('CLI bridge', () => {
     const cleaned = cli({ op: 'clean', text: 'Answer.\n\nLet me know if you need anything else.' });
     expect(cleaned.removed.closers).toBe(1);
     const shell = cli({ op: 'sandbox_run', command: 'echo CLI_OK', sandbox: { egress: 'none' } });
-    expect(shell.stdout).toContain('CLI_OK');
+    expect(shell.stdout, `stderr=${shell.stderr} exit=${shell.exitCode} isolation=${(shell as any).isolation}`).toContain('CLI_OK');
   });
 });

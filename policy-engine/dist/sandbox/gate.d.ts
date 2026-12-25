@@ -93,3 +93,5 @@ export declare class SandboxGate {
     private spawnBoundary;
     run(command: string, options?: RunOptions): Promise<RunResult>;
 }
+export declare function probeUserNamespaces(): boolean;
+export declare function sandboxIsolationAvailable(): boolean;

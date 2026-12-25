@@ -4,7 +4,7 @@ import { writeFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect as netConnect } from 'node:net';
-import { EgressProxy, SandboxGate, hostAllowed } from '../src/sandbox/gate.js';
+import { EgressProxy, SandboxGate, hostAllowed, sandboxIsolationAvailable } from '../src/sandbox/gate.js';
 import { OneShotSandbox } from '../src/sandbox/container.js';
 
 let localServer: Server;
@@ -90,13 +90,14 @@ describe('P3 one-shot sandbox', () => {
     expect(res.stdout).toContain('HOME=/work');
     expect(res.stdout).not.toContain('ambient-must-not-leak');
     expect(existsSync(join(dir, 'file.txt'))).toBe(true);
-    expect(res.isolation).toBe('userns-mountns-netns');
+    if (sandboxIsolationAvailable()) expect(['userns-mountns-netns', 'oci']).toContain(res.isolation);
+    else expect(res.isolation).toBe('env-boundary-only');
     await box.dispose();
     await expect(box.exec('echo again')).rejects.toThrow(/disposed/);
     delete process.env.PE_AMBIENT_SECRET;
   });
 
-  it('hides host home directory inside namespace mounts', async () => {
+  it.skipIf(!sandboxIsolationAvailable())('hides host home directory inside namespace mounts', async () => {
     const marker = homeMarker;
     const box = new OneShotSandbox({ workDir: join(workRoot, 'work2'), egress: 'none' });
     const res = await box.exec(`cat "${marker}" 2>&1 || true`);
@@ -121,7 +122,7 @@ describe('P3 one-shot sandbox', () => {
     await gate.stop();
   });
 
-  it('routes sandbox egress through the policy proxy without per-command approval', async () => {
+  it.skipIf(!sandboxIsolationAvailable())('routes sandbox egress through the policy proxy without per-command approval', async () => {
     const allowedGate = new SandboxGate({
       workDir: join(workRoot, 'work4'), egress: 'allowlist', egressAllowlist: ['127.0.0.1'],
     });

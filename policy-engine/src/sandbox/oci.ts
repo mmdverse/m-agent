@@ -17,9 +17,15 @@ export interface OciOptions {
 }
 
 export function detectOciRuntime(): 'docker' | 'podman' | null {
+  const image = process.env.PE_OCI_IMAGE || 'python:3.12-slim';
   for (const name of ['docker', 'podman'] as const) {
-    const r = spawnSync(name, ['version'], { stdio: 'ignore', timeout: 3000 });
-    if (r.status === 0) return name;
+    const info = spawnSync(name, ['info'], { stdio: 'ignore', timeout: 3000 });
+    if (info.status !== 0) continue;
+    const img = spawnSync(name, ['image', 'inspect', image], { stdio: 'ignore', timeout: 3000 });
+    if (img.status !== 0) continue;
+    const probe = spawnSync(name, ['run', '--rm', '--network', 'none', image, 'true'],
+      { stdio: 'ignore', timeout: 5000 });
+    if (probe.status === 0) return name;
   }
   return null;
 }
