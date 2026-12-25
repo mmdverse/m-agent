@@ -21,8 +21,11 @@ export interface CapabilityManifest {
         ewmaTelemetry: boolean;
     };
     sandbox: {
-        isolation: 'userns-mountns' | 'env-boundary-only';
+        isolation: 'oci' | 'userns-mountns-netns' | 'env-boundary-only';
         ociContainer: boolean;
+        ociRuntime: 'docker' | 'podman' | null;
+        allowlistWithoutNetns: 'hard_fail';
+        downgradeWarning: boolean;
         fullShell: boolean;
         egressProxyModes: string[];
         mountOnlyWork: boolean;
