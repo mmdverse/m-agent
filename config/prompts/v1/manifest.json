@@ -1,0 +1,22 @@
+{
+  "version": "v1",
+  "description": "Initial modular 6-layer system prompt architecture",
+  "layers": [
+    "behavioral_rules.md",
+    "core_identity.md",
+    "memory_instructions.md",
+    "reasoning_instructions.md",
+    "task_specific/code.md",
+    "task_specific/deployment.md",
+    "task_specific/general.md",
+    "task_specific/long_context.md",
+    "task_specific/reasoning.md",
+    "task_specific/research.md",
+    "task_specific/sensitive_legitimate.md",
+    "task_specific/tools.md",
+    "task_specific/vision.md",
+    "tool_instructions.md"
+  ],
+  "checksum": "f2396019a36c85244be0e9213d4e66dab54360d11c88b37ca7f4bf734dc73500",
+  "active": true
+}

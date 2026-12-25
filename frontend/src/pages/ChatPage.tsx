@@ -1,0 +1,363 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { AnimatePresence, motion } from 'framer-motion'
+import { Plus, Send, Square, Copy, Clock, Cpu, Sparkles, Check, Paperclip, X,
+  History, Activity, ChevronDown, ArrowDown, Brain, Zap, Search, Terminal, FileText, ShieldCheck } from 'lucide-react'
+import { get, post, del } from '../services/api'
+import { useApp } from '../stores/AppContext'
+import { Btn, Card, Modal, Pill, Empty } from '../components/UI'
+import { Markdown } from '../components/Markdown'
+import { Orb } from '../animations/Orb'
+import { ActivityPanel, TaskTimeline } from '../components/Timeline'
+import type { Conversation, Message, Provider } from '../types'
+
+const suggestions = [
+  { fa: 'وضعیت سیستم را بررسی کن', en: 'Check system health', icon: ShieldCheck },
+  { fa: 'آخرین اخبار هوش مصنوعی را جستجو کن', en: 'Search latest AI news', icon: Search },
+  { fa: 'یک سند DOCX بساز', en: 'Generate a DOCX report', icon: FileText },
+]
+
+export const ChatPage: React.FC = () => {
+  const { tr, lang, events, streamText, reasoningText, clearStream, orbState, setActiveRunId, toast } = useApp()
+  const [convs, setConvs] = useState<Conversation[]>([])
+  const [active, setActive] = useState<Conversation | null>(null)
+  const [messages, setMessages] = useState<Message[]>([])
+  const [providers, setProviders] = useState<Provider[]>([])
+  const [model, setModel] = useState('auto')
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [runId, setRunId] = useState<string | null>(null)
+  const [startedAt, setStartedAt] = useState<number>(0)
+  const [elapsed, setElapsed] = useState(0)
+  const [timeline, setTimeline] = useState<any>(null)
+  const [showHistory, setShowHistory] = useState(false)
+  const [showActivity, setShowActivity] = useState(false)
+  const [showReason, setShowReason] = useState(true)
+  const [attach, setAttach] = useState<string[]>([])
+  const [atBottom, setAtBottom] = useState(true)
+  const [copied, setCopied] = useState<string | null>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const endRef = useRef<HTMLDivElement>(null)
+  const taRef = useRef<HTMLTextAreaElement>(null)
+  const busyRef = useRef(false)
+
+  const load = useCallback(async () => {
+    const [c, p] = await Promise.all([get('/conversations'), get('/providers')])
+    setConvs(c.conversations || [])
+    setProviders(p.providers || [])
+  }, [])
+  useEffect(() => { load().catch(e => toast(e.message, 'err')) }, [load])
+
+  const scrollToBottom = useCallback((smooth = true) => {
+    endRef.current?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'end' })
+  }, [])
+  const onScroll = () => {
+    const el = scrollRef.current
+    if (!el) return
+    setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 120)
+  }
+  useEffect(() => { if (atBottom) scrollToBottom() }, [messages.length, busy, streamText, reasoningText, atBottom, scrollToBottom])
+  useEffect(() => {
+    if (!busy) return
+    const id = window.setInterval(() => setElapsed(Math.floor((Date.now() - startedAt) / 1000)), 500)
+    return () => clearInterval(id)
+  }, [busy, startedAt])
+
+  const openConv = async (id: string) => {
+    const c = await get(`/conversations/${id}`)
+    setActive(c); setMessages(c.messages || []); setShowHistory(false)
+  }
+  const newChat = () => {
+    setActive(null); setMessages([]); setShowHistory(false); setAttach([])
+    setRunId(null); setActiveRunId(null); clearStream(); setTimeline(null)
+  }
+
+  const models = providers.flatMap(p => p.models.filter(m => m.enabled).map(m => ({
+    id: m.id, label: `${p.name} · ${m.display_name}`, default: m.is_default })))
+
+  const send = async (override?: string) => {
+    const content = (override ?? text).trim()
+    if (!content || busyRef.current) return
+    busyRef.current = true
+    setBusy(true); setText(''); setAttach([]); setStartedAt(Date.now()); setElapsed(0); setAtBottom(true)
+    clearStream()
+    const local: Message = { id: 'tmp-' + Date.now(), role: 'user', content, created_at: new Date().toISOString() }
+    setMessages(prev => [...prev, local])
+    if (taRef.current) taRef.current.style.height = 'auto'
+    try {
+      const res = await post('/conversations/chat', {
+        message: content, conversation_id: active?.id, model_id: model === 'auto' ? null : model,
+        auto_model: model === 'auto', attachments: attach, stream: true,
+      })
+      setRunId(res.run_id); setActiveRunId(res.run_id)
+      await openConv(res.conversation_id)
+      // Poll real persisted task state until finished (live tokens arrive over WS)
+      let done = false
+      for (let i = 0; i < 180 && !done; i++) {
+        await new Promise(r => setTimeout(r, 1200))
+        const t = await get(`/tasks/${res.run_id}`).catch(() => null)
+        if (t && ['completed', 'failed', 'cancelled'].includes(t.status)) {
+          done = true
+          await openConv(res.conversation_id)
+          if (t.error) toast(t.error.slice(0, 180), 'err')
+          // Execution Timeline is opened only on demand — never auto-popped.
+        }
+      }
+    } catch (e: any) {
+      toast(e.message, 'err')
+      setMessages(prev => prev.filter(m => m.id !== local.id))
+    } finally {
+      busyRef.current = false
+      setBusy(false); setActiveRunId(null); clearStream(); load().catch(() => {})
+    }
+  }
+
+  const stop = async () => { if (runId) await post(`/tasks/${runId}/stop`).catch(() => {}); setBusy(false); clearStream() }
+  const upload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0]; if (!f) return
+    const fd = new FormData(); fd.append('file', f)
+    try {
+      const r = await fetch('/api/files/upload', { method: 'POST', body: fd }).then(r => r.json())
+      if (r.path) { setAttach(p => [...p, r.path]); toast(`${f.name} ✓`, 'ok') }
+      else toast(r.detail || (lang === 'fa' ? 'بارگذاری ناموفق' : 'Upload failed'), 'err')
+    } catch (err: any) { toast(err.message, 'err') }
+    e.target.value = ''
+  }
+  const copy = (m: Message) => {
+    navigator.clipboard?.writeText(m.content)
+    setCopied(m.id); setTimeout(() => setCopied(null), 1600)
+    toast(tr('copied'), 'ok')
+  }
+  const currentRunEvents = events.filter(e => !runId || e.run_id === runId || !e.run_id)
+  const latestEvent = [...currentRunEvents].reverse().find(e => e.message && e.type !== 'stream_delta' && e.type !== 'reasoning_delta')
+  const statusLabel = orbState === 'searching' ? tr('searching')
+    : orbState === 'executing' ? tr('executing') : tr('thinking')
+  const timeStr = new Date().toLocaleTimeString(lang === 'fa' ? 'fa-IR' : 'en-US', { hour: '2-digit', minute: '2-digit' })
+
+  return <div className="flex h-full min-h-0">
+    {/* Conversation history rail (desktop) */}
+    <aside className="hidden lg:flex w-64 shrink-0 flex-col border-e hairline">
+      <div className="p-3"><Btn variant="primary" className="w-full shadow-warm" onClick={newChat}><Plus size={16}/>{tr('newChat')}</Btn></div>
+      <div className="flex-1 overflow-y-auto px-2 space-y-1 no-scrollbar">
+        {convs.map(c => <button key={c.id} onClick={() => openConv(c.id)}
+          className={`w-full text-start px-3 py-2.5 rounded-xl text-sm truncate transition ${
+            active?.id === c.id ? 'surface-2 font-medium border-s-[3px]' : 'hover:bg-copper-soft/40 dark:hover:bg-copper/10 muted'}`}
+          style={active?.id === c.id ? { borderInlineStartColor: 'var(--accent)' } : undefined}>
+          {c.title}
+        </button>)}
+        {!convs.length && <div className="text-xs muted px-3 py-6 text-center">{lang === 'fa' ? 'تاریخچه‌ای نیست' : 'No history yet'}</div>}
+      </div>
+    </aside>
+
+    <div className="flex-1 flex flex-col min-w-0 min-h-0">
+      {/* Header */}
+      <header className="flex items-center gap-2 px-3 md:px-6 py-2.5 border-b hairline glass shrink-0 z-20">
+        <Btn variant="ghost" size="sm" className="lg:hidden shrink-0" onClick={() => setShowHistory(true)} aria-label={tr('chat')}><History size={17}/></Btn>
+        <div className="min-w-0 flex-1">
+          <div className="text-sm font-medium truncate">{active?.title || (lang === 'fa' ? 'گفتگوی جدید' : 'New conversation')}</div>
+          <div className="text-[10px] tracking-lux muted flex items-center gap-1.5">
+            <span className="w-1.5 h-1.5 rounded-full pulse-dot" style={{ background: 'var(--ok)' }}/>{tr('autonomy')}
+          </div>
+        </div>
+        <div className="relative shrink-0">
+          <Cpu size={13} className="pointer-events-none absolute top-1/2 -translate-y-1/2 start-2.5 muted"/>
+          <select value={model} onChange={e => setModel(e.target.value)} aria-label={tr('autoModel')}
+            className="surface rounded-xl text-xs py-2 ps-7 pe-2 outline-none max-w-[38vw] md:max-w-xs focus:border-copper transition">
+            <option value="auto">{lang === 'fa' ? 'خودکار' : 'Auto'}</option>
+            {models.map(m => <option key={m.id} value={m.id}>{m.label}{m.default ? ' ★' : ''}</option>)}
+          </select>
+        </div>
+        <Btn variant="ghost" size="sm" onClick={() => setShowActivity(true)} title={tr('activity')} className="hidden sm:inline-flex shrink-0 relative">
+          <Activity size={17}/>
+          {currentRunEvents.length > 0 && <span className="absolute top-0 end-0 w-2 h-2 rounded-full" style={{ background: 'var(--accent)' }}/>}
+        </Btn>
+        <Btn variant="ghost" size="sm" onClick={newChat} title={tr('newChat')} className="shrink-0"><Plus size={17}/></Btn>
+      </header>
+
+      {/* Messages */}
+      <div ref={scrollRef} onScroll={onScroll} className="flex-1 min-h-0 overflow-y-auto px-3 md:px-8 py-5 md:py-7">
+        <div className="max-w-3xl mx-auto space-y-5">
+          {!messages.length && <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }}
+            transition={{ type: 'spring', stiffness: 220, damping: 22 }}
+            className="py-6 md:py-12 flex flex-col items-center gap-5 text-center">
+            <Orb size={92}/>
+            <div className="space-y-2">
+              <h1 className="text-2xl md:text-4xl display gradient-text">
+                {lang === 'fa' ? 'فضای کاری مستقل شما' : 'Your autonomous workspace'}
+              </h1>
+              <p className="text-sm muted max-w-md leading-relaxed">
+                {lang === 'fa'
+                  ? 'برنامه‌ریزی، جستجو، اجرای دستور، ساخت فایل و هماهنگی عامل‌ها — همه محلی روی دستگاه شما.'
+                  : 'Plan, search, execute, generate files and coordinate agents — all locally on your device.'}
+              </p>
+            </div>
+            {!providers.length && <Card className="px-4 py-3 text-xs muted max-w-md">
+              <span className="flex items-center gap-2 justify-center"><Sparkles size={14} className="accent-text"/>{tr('noProviders')}</span>
+            </Card>}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 w-full max-w-2xl pt-2">
+              {suggestions.map((s, i) => {
+                const Icon = s.icon
+                return <motion.button key={i} whileHover={{ y: -2 }} whileTap={{ scale: .98 }}
+                  initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: .08 * i }}
+                  onClick={() => send(lang === 'fa' ? s.fa : s.en)}
+                  className="surface-2 card-lift rounded-2xl p-3 text-start flex items-center gap-2.5 text-xs">
+                  <span className="w-8 h-8 rounded-xl bg-copper-soft dark:bg-copper/15 flex items-center justify-center accent-text shrink-0"><Icon size={15}/></span>
+                  <span className="min-w-0 leading-snug">{lang === 'fa' ? s.fa : s.en}</span>
+                </motion.button>
+              })}
+            </div>
+          </motion.div>}
+
+          {messages.map((m, idx) => <motion.div key={m.id}
+            initial={{ opacity: 0, y: 14, scale: .985 }} animate={{ opacity: 1, y: 0, scale: 1 }}
+            transition={{ type: 'spring', stiffness: 320, damping: 26, delay: idx === messages.length - 1 ? .03 : 0 }}
+            className={`flex items-end gap-2 ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+            {m.role !== 'user' && <div className="hidden sm:flex w-8 h-8 rounded-full shrink-0 items-center justify-center mb-1"
+              style={{ background: 'radial-gradient(circle at 30% 25%, #FFF8EE, #E2A66E 48%, #8A4C27 90%)' }}>
+              <Sparkles size={13} className="text-white"/>
+            </div>}
+            <div className={`max-w-[94%] sm:max-w-[85%] rounded-2xl px-4 py-3 shadow-lift ${
+              m.role === 'user'
+                ? 'text-white dark:text-[#221A14] bg-gradient-to-br from-copper to-[#B46438] dark:from-[#E9B27C] dark:to-[#D18D54] rounded-ee-md'
+                : 'surface-2 rounded-es-md'}`}>
+              {m.role === 'user'
+                ? <div className="text-sm whitespace-pre-wrap break-words leading-relaxed">{m.content}</div>
+                : <>
+                    {m.metadata?.reasoning && <div className="mb-3">
+                      <button onClick={() => setShowReason(v => !v)}
+                        className="flex items-center gap-1.5 text-[11px] accent-text hover:opacity-80">
+                        <Brain size={12}/>{tr('reasoning')}<ChevronDown size={12} className={`transition ${showReason ? 'rotate-180' : ''}`}/>
+                      </button>
+                      <AnimatePresence>{showReason && <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }}
+                        className="overflow-hidden thinking-surface rounded-xl mt-2">
+                        <div className="px-3 py-2 text-[11px] leading-relaxed muted whitespace-pre-wrap max-h-44 overflow-y-auto">{m.metadata.reasoning}</div>
+                      </motion.div>}</AnimatePresence>
+                    </div>}
+                    {m.content ? <Markdown content={m.content}/>
+                      : <div className="text-xs muted flex items-center gap-2"><span className="w-1.5 h-1.5 rounded-full pulse-dot" style={{ background: 'var(--err)' }}/>
+                        {lang === 'fa' ? 'پاسخی ثبت نشد' : 'No response recorded'}</div>}
+                  </>}
+              {m.metadata?.artifacts?.length > 0 && <div className="mt-3 flex flex-wrap gap-1.5">
+                {(m.metadata?.artifacts || []).map((a: string) => <a key={a} href={`/api/files/download?path=${encodeURIComponent(a)}`}
+                  className="surface rounded-lg px-2 py-1 text-[11px] flex items-center gap-1 hover:border-copper/50 transition max-w-full truncate">
+                  <Paperclip size={11}/>{a.split('/').pop()}</a>)}
+              </div>}
+              <div className="mt-2.5 flex items-center gap-2 text-[10px] opacity-65 flex-wrap">
+                <span>{new Date(m.created_at).toLocaleTimeString(lang === 'fa' ? 'fa-IR' : 'en-US', { hour: '2-digit', minute: '2-digit' })}</span>
+                {m.model_id && <span className="truncate max-w-[100px]">· {m.model_id.slice(0, 14)}</span>}
+                {m.run_id && <button onClick={() => setTimeline({ id: m.run_id, status: 'inspect' })}
+                  className="flex items-center gap-1 hover:opacity-100 hover:accent-text transition"><Clock size={10}/> {tr('runDetails')}</button>}
+                <button onClick={() => copy(m)} className="ms-auto hover:opacity-100 flex items-center gap-1">
+                  {copied === m.id ? <Check size={11}/> : <Copy size={11}/>}</button>
+              </div>
+            </div>
+          </motion.div>)}
+
+          {/* Live streaming response: real reasoning + real answer deltas */}
+          <AnimatePresence>{(busy || streamText || reasoningText) && <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
+            className="flex items-start gap-2.5">
+            <Orb size={40} showLabel={false}/>
+            <div className="flex-1 min-w-0 surface-2 rounded-2xl rounded-es-md px-4 py-3 shadow-lift overflow-hidden">
+              <div className="flex items-center gap-2 mb-2">
+                <span className="text-[11px] font-medium accent-text flex items-center gap-1.5">
+                  <Zap size={12}/>{statusLabel}</span>
+                {elapsed > 0 && <span className="text-[10px] muted">{elapsed}s</span>}
+                <span className="ms-auto shimmer h-1 w-14 rounded-full"/>
+              </div>
+              {reasoningText && <div className="thinking-surface rounded-xl mb-3 overflow-hidden">
+                <div className="px-3 py-1.5 flex items-center gap-1.5 text-[10px] font-medium accent-text border-b hairline"
+                  style={{ borderColor: 'color-mix(in srgb, var(--accent) 20%, transparent)' }}>
+                  <Brain size={11}/>{tr('reasoning')}
+                </div>
+                <div className="px-3 py-2 text-[11px] leading-relaxed muted whitespace-pre-wrap max-h-48 overflow-y-auto break-words">
+                  {reasoningText}<span className="stream-caret" style={{ width: 5, height: '.9em' }}/>
+                </div>
+              </div>}
+              {streamText
+                ? <div className="prose-agent text-sm"><Markdown content={streamText}/><span className="stream-caret"/></div>
+                : <div className="text-xs muted flex items-center gap-2">
+                    <span className="w-1.5 h-1.5 rounded-full pulse-dot" style={{ background: 'var(--accent)' }}/>
+                    <span className="truncate">{latestEvent?.message?.slice(0, 110) || `${tr('thinking')}…`}</span>
+                  </div>}
+            </div>
+          </motion.div>}</AnimatePresence>
+          <div ref={endRef}/>
+        </div>
+      </div>
+
+      {!atBottom && <div className="relative flex justify-center pointer-events-none -mb-9 z-10">
+        <button onClick={() => { setAtBottom(true); scrollToBottom() }}
+          className="pointer-events-auto surface-2 rounded-full px-3 py-1.5 text-xs shadow-luxury flex items-center gap-1.5 accent-text">
+          <ArrowDown size={13}/>{lang === 'fa' ? 'پایین' : 'Latest'}
+        </button>
+      </div>}
+
+      {/* Composer */}
+      <div className="border-t hairline glass px-3 md:px-8 py-2.5 md:py-3 pb-safe-nav shrink-0 z-20">
+        <div className="max-w-3xl mx-auto">
+          <AnimatePresence>{attach.length > 0 && <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }}
+            className="flex flex-wrap gap-1.5 mb-2 overflow-hidden">
+            {attach.map(a => <Pill key={a} tone="accent">
+              <span className="max-w-[160px] truncate">{a.split('/').pop()}</span>
+              <button onClick={() => setAttach(p => p.filter(x => x !== a))} aria-label="remove"><X size={11}/></button>
+            </Pill>)}
+          </motion.div>}</AnimatePresence>
+          <div className="surface-2 rounded-2xl flex items-end gap-1.5 p-1.5 focus-within:border-copper transition-shadow shadow-lift">
+            <label className="p-2.5 rounded-xl cursor-pointer hover:bg-copper-soft/50 dark:hover:bg-copper/10 muted transition shrink-0" title="Attach">
+              <Paperclip size={19}/><input type="file" className="hidden" onChange={upload}/>
+            </label>
+            <textarea ref={taRef} rows={1} value={text}
+              onChange={e => {
+                setText(e.target.value)
+                e.target.style.height = 'auto'
+                e.target.style.height = Math.min(160, e.target.scrollHeight) + 'px'
+              }}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault(); send()
+                }
+              }}
+              placeholder={tr('placeholder')}
+              className="flex-1 min-w-0 bg-transparent resize-none outline-none py-2.5 text-sm leading-relaxed max-h-40 min-h-[48px] placeholder:text-ink-sec/60 dark:placeholder:text-sec-gray/60"/>
+            {busy
+              ? <Btn variant="danger" onClick={stop} className="rounded-xl shrink-0 px-3 md:px-4"><Square size={14}/>{tr('stop')}</Btn>
+              : <motion.div whileTap={{ scale: .9 }}>
+                  <Btn variant="primary" onClick={() => send()} disabled={!text.trim()}
+                    className="rounded-xl shrink-0 w-10 h-10 md:w-auto md:h-10 p-0 md:px-4" aria-label={tr('send')}>
+                    <Send size={16}/><span className="hidden md:inline">{tr('send')}</span>
+                  </Btn>
+                </motion.div>}
+          </div>
+          <div className="hidden sm:flex items-center justify-between text-[10px] muted mt-1.5 px-1">
+            <span>m-agent · localhost · {tr('autonomy')}</span>
+            <span>Enter ↵ · Shift+Enter ⏎</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    {/* Desktop live activity rail */}
+    <aside className="hidden xl:block w-72 shrink-0 border-s hairline p-4 overflow-y-auto">
+      <ActivityPanel events={currentRunEvents}/>
+    </aside>
+
+    {/* On-demand history / activity / timeline sheets */}
+    <Modal open={showHistory} onClose={() => setShowHistory(false)} title={tr('chat')}>
+      <div className="space-y-2">
+        <Btn variant="primary" className="w-full mb-2" onClick={newChat}><Plus size={16}/>{tr('newChat')}</Btn>
+        {convs.map(c => <div key={c.id} className="flex items-center gap-2 surface rounded-xl px-3 py-2">
+          <button onClick={() => openConv(c.id)} className="flex-1 min-w-0 text-start truncate text-sm">{c.title}</button>
+          <button onClick={async () => { await del(`/conversations/${c.id}`); load() }} className="muted hover:text-rose p-1" aria-label="delete"><X size={14}/></button>
+        </div>)}
+        {!convs.length && <Empty title={lang === 'fa' ? 'تاریخچه‌ای نیست' : 'No history yet'}/>}
+      </div>
+    </Modal>
+
+    <Modal open={showActivity} onClose={() => setShowActivity(false)} title={tr('activity')}>
+      <ActivityPanel events={currentRunEvents}/>
+    </Modal>
+
+    <Modal open={!!timeline} onClose={() => setTimeline(null)} title={tr('timeline')} wide>
+      {timeline && <TaskTimeline task={timeline} onClose={() => setTimeline(null)}/>}
+    </Modal>
+  </div>
+}

@@ -1,0 +1,384 @@
+"""Orchestrator: DAG execution, bounded parallelism, persistence, cancellation, recovery, verification."""
+from __future__ import annotations
+import asyncio, json, time, uuid
+from typing import Any
+from app.agent.executor import execute_step
+from app.agent.planner import create_plan
+from app.agent.recovery import recover_step
+from app.agent.verifier import verify_step, verify_task
+from app.core import config
+from app.core.credentials import credentials
+from app.core.events import events
+from app.database.models import AgentRun, Agent, Conversation, Message, ModelConfig, SessionLocal, Task, TaskStep, utcnow
+from app.tools.registry import registry as tool_registry
+from app.brain.core import decide as brain_decide, evaluate_refusal
+from app.router.model_router import fallback_order, infer_task_type, select_model
+from app.schemas import ChatRequest
+
+
+class Orchestrator:
+    def __init__(self) -> None:
+        self._running: dict[str, asyncio.Task] = {}
+        self._cancel_flags: set[str] = set()
+
+    async def start(self, req: ChatRequest) -> dict:
+        run_id = "run-" + uuid.uuid4().hex[:16]
+        sanitized, bundle = credentials.extract(req.message, run_id=run_id,
+                                                conversation_id=req.conversation_id)
+        req.message = sanitized  # raw secrets never enter DB, planner, or provider prompts
+        with SessionLocal() as db:
+            conv = db.get(Conversation, req.conversation_id) if req.conversation_id else None
+            if not conv:
+                conv = Conversation(id=uuid.uuid4().hex[:16], title=req.message[:60],
+                                    project_id=req.project_id,
+                                    model_id=req.model_id if not req.auto_model else None,
+                                    auto_model=req.auto_model)
+                db.add(conv)
+                db.flush()
+            else:
+                if req.model_id:
+                    conv.model_id = req.model_id
+                conv.auto_model = req.auto_model
+                conv.updated_at = utcnow()
+            db.add(Message(id=uuid.uuid4().hex[:16], conversation_id=conv.id, role="user",
+                           content=req.message, run_id=run_id,
+                           metadata_json={"attachments": req.attachments}))
+            task = Task(id=run_id, conversation_id=conv.id, project_id=req.project_id or conv.project_id,
+                        request=req.message, status="queued")
+            db.add(task)
+            db.commit()
+            db.refresh(task)
+        self._cancel_flags.discard(run_id)
+        if any(bundle.refs.values()):
+            await events.emit("credentials_detected",
+                              "Credentials isolated into secure backend reference store",
+                              run_id=run_id, status="secured", component="credentials",
+                              data=bundle.sanitized_summary())
+        missing = self._missing_requirements(bundle, sanitized)
+        if missing:
+            await events.emit("clarification_needed",
+                              "Additional information needed: " + ", ".join(missing),
+                              run_id=run_id, status="waiting", component="planner",
+                              data={"missing_fields": missing})
+        at = asyncio.create_task(self.run_task(run_id, req))
+        self._running[run_id] = at
+        return {"run_id": run_id, "conversation_id": task.conversation_id, "status": "queued"}
+
+    @staticmethod
+    def _missing_requirements(bundle, message: str) -> list[str]:
+        """Ask only for essential missing information (never for already supplied data)."""
+        low = (message or "").lower()
+        wants_ssh = any(k in low for k in ("ssh", "سرور", "دیپلوی", "deploy", "server")) and bool(
+            bundle.ssh_host or bundle.has("ssh_password") or bundle.has("ssh_private_key"))
+        wants_github = any(k in low for k in ("github", "پوش", "push", "repository", "ریپوزیتوری")) and bool(
+            bundle.github_token or bundle.github_repo)
+        missing = []
+        if wants_ssh and not bundle.ssh_host: missing.append("SSH host/IP")
+        if wants_ssh and not (bundle.ssh_password or bundle.ssh_private_key):
+            missing.append("SSH password or private key")
+        if wants_ssh and not bundle.ssh_username: missing.append("SSH username")
+        if wants_github and not bundle.github_token: missing.append("GitHub token")
+        return missing
+
+    def stop(self, run_id: str) -> bool:
+        self._cancel_flags.add(run_id)
+        credentials.purge(run_id=run_id)
+        t = self._running.get(run_id)
+        if t and not t.done():
+            t.cancel()
+            return True
+        with SessionLocal() as db:
+            task = db.get(Task, run_id)
+            if task and task.status in ("queued", "planning", "running"):
+                task.status = "cancelled"
+                task.error = "Cancelled by user"
+                task.finished_at = utcnow()
+                db.commit()
+                return True
+        return False
+
+    def resume(self, run_id: str) -> bool:
+        with SessionLocal() as db:
+            task = db.get(Task, run_id)
+            if not task:
+                return False
+            if task.status not in ("paused", "cancelled", "failed"):
+                return False
+            for s in task.steps:
+                if s.status in ("running", "failed", "cancelled", "pending"):
+                    s.status = "pending"
+            task.status = "queued"
+            task.error = ""
+            task.finished_at = None
+            db.commit()
+            conv = db.get(Conversation, task.conversation_id) if task.conversation_id else None
+        self._cancel_flags.discard(run_id)
+        req = ChatRequest(message=task.request, conversation_id=task.conversation_id,
+                          project_id=task.project_id, model_id=task.selected_model,
+                          auto_model=not bool(task.selected_model))
+        at = asyncio.create_task(self.run_task(run_id, req, resume=True))
+        self._running[run_id] = at
+        return True
+
+    async def run_task(self, run_id: str, req: ChatRequest, *, resume: bool = False) -> None:
+        sem = asyncio.Semaphore(config.MAX_CONCURRENCY)
+        with SessionLocal() as db:
+            task = db.get(Task, run_id)
+            if not task:
+                return
+            task.status = "planning"
+            db.commit()
+        try:
+            await events.emit("task_started", f"Run {run_id} started", run_id=run_id,
+                              status="running", component="orchestrator")
+            with SessionLocal() as db:
+                brain = brain_decide(
+                    message=req.message, run_id=run_id,
+                    conversation={"project_id": req.project_id, "has_attachments": bool(req.attachments)},
+                    models=[{
+                        "id": m.id, "provider_id": m.provider_id, "model_id": m.model_id,
+                        "display_name": m.display_name, "capabilities": m.capabilities,
+                        "latency_ms": m.latency_ms, "priority": m.priority,
+                        "is_default": m.is_default, "system_prompt": getattr(m, "system_prompt", ""),
+                    } for m in db.query(ModelConfig).all()],
+                    agents=[{
+                        "id": a.id, "system_prompt": a.system_prompt, "enabled": a.enabled,
+                    } for a in db.query(Agent).all()],
+                    tools=[t["id"] for t in tool_registry.list()],
+                    router_fn=lambda msg: select_model(db, explicit_model=req.model_id if not req.auto_model else None, task=msg),
+                    fallback_fn=lambda mid: [x.id for x in fallback_order(db, select_model(db, task=req.message), avoid_provider_policy=True)],
+                    context={"auto_model": req.auto_model},
+                )
+                selection = select_model(db, explicit_model=req.model_id if not req.auto_model else None,
+                                         task=req.message, intent=brain["intent"])
+            if not selection.model:
+                raise RuntimeError(selection.reason or "No enabled AI model configured")
+            with SessionLocal() as db:
+                task = db.get(Task, run_id)
+                task.selected_model = selection.model.id
+                task.selection_reason = selection.reason
+                db.commit()
+
+            step_dicts = []
+            if resume:
+                with SessionLocal() as db:
+                    t = db.get(Task, run_id)
+                    step_dicts = [{"id": s.id, "order_index": s.order_index, "title": s.title,
+                                   "description": s.description, "agent_id": s.agent_id,
+                                   "tool_name": s.tool_name, "args": {}, "depends_on": s.depends_on or [],
+                                   "status": s.status} for s in t.steps]
+                    if not step_dicts:
+                        resume = False
+            if not resume:
+                cred_bundle = credentials.get(run_id, req.conversation_id)
+                cred_summary = cred_bundle.sanitized_summary() if cred_bundle else {}
+                plan = await create_plan(req.message, selection=selection,
+                                         task_type=brain["intent"]["task_type"],
+                                         project_id=req.project_id, run_id=run_id,
+                                         credential_summary=cred_summary,
+                                         attachments=req.attachments)
+                plan["brain"] = {k: v for k, v in brain.items() if k != "compiled_system_prompt"}
+                step_dicts = plan["steps"]
+                with SessionLocal() as db:
+                    t = db.get(Task, run_id)
+                    t.plan = plan
+                    t.status = "running"
+                    for i, s in enumerate(step_dicts):
+                        db.add(TaskStep(id=s["id"], task_id=run_id, order_index=i,
+                                        title=s["title"], description=s["description"],
+                                        agent_id=s["agent_id"], tool_name=s.get("tool_name"),
+                                        depends_on=s.get("depends_on") or [], status="pending"))
+                    db.commit()
+
+            results: dict[str, dict] = {}
+            cred_bundle = credentials.get(run_id, req.conversation_id)
+            ctx: dict = {"project_id": req.project_id, "artifacts": [], "brain": brain,
+                         "authorized_destructive": False,
+                         "credential_summary": cred_bundle.sanitized_summary() if cred_bundle else {},
+                         "attachments": req.attachments}
+            pending = {s["id"]: s for s in step_dicts if s.get("status", "pending") not in ("completed",)}
+            # Resume pre-completed steps into results
+            if resume:
+                with SessionLocal() as db:
+                    for s in db.query(TaskStep).filter_by(task_id=run_id, status="completed").all():
+                        results[s.id] = {"title": s.title, "status": "completed", "content": s.result}
+
+            async def run_one(s: dict) -> None:
+                async with sem:
+                    if run_id in self._cancel_flags:
+                        raise asyncio.CancelledError()
+                    await self._execute_and_persist(s, selection, run_id=run_id, req=req,
+                                                    results=results, ctx=ctx)
+                    pending.pop(s["id"], None)
+
+            while pending:
+                ready = [s for s in pending.values()
+                         if all(dep in results and results[dep].get("status") == "completed"
+                                for dep in (s.get("depends_on") or []))]
+                if not ready:
+                    # Broken dependency: execute remaining sequentially to preserve partial work
+                    ready = [next(iter(pending.values()))]
+                    for s in ready:
+                        s["depends_on"] = []
+                # Independent steps with same parallel_group or no deps run concurrently
+                await asyncio.gather(*(run_one(s) for s in ready), return_exceptions=False)
+
+            step_results = [results[s["id"]] for s in step_dicts if s["id"] in results]
+            final_content = ""
+            for s in reversed(step_dicts):
+                r = results.get(s["id"])
+                if r and r.get("content") and s.get("tool_name") is None:
+                    final_content = r["content"]
+                    break
+            if not final_content:
+                final_content = "\n\n".join(
+                    f"### {r.get('title','')}\n{json.dumps(r.get('output'), ensure_ascii=False, default=str)[:2500]}"
+                    for r in step_results if r.get("status") == "completed")
+            with SessionLocal() as db:
+                t = db.get(Task, run_id)
+                t.artifacts = ctx.get("artifacts", [])
+            reasoning_text = next((str(r.get("reasoning") or "") for r in reversed(step_results) if r.get("reasoning")), "")
+            verification = await verify_task({"id": run_id, "artifacts": ctx.get("artifacts", [])}, step_results)
+            refusal_info = evaluate_refusal(response_text=final_content, intent=brain["intent"])
+            if refusal_info.get("unnecessary"):
+                verification["failed"].append({"reason": "Unnecessary model refusal detected"})
+                verification["passed"] = False
+            with SessionLocal() as db:
+                t = db.get(Task, run_id)
+                t.result = final_content
+                t.status = "completed" if verification["passed"] else "failed"
+                t.error = "" if verification["passed"] else "; ".join(
+                    str(f.get("reason", "")) for f in verification["failed"])[:1000]
+                t.finished_at = utcnow()
+                if t.conversation_id:
+                    db.add(Message(id=uuid.uuid4().hex[:16], conversation_id=t.conversation_id,
+                                   role="assistant", content=final_content, run_id=run_id,
+                                   model_id=t.selected_model,
+                                   metadata_json={"artifacts": t.artifacts or [],
+                                                  "verification": verification,
+                                                  "selection_reason": t.selection_reason,
+                                                  "fallback_reason": t.fallback_reason,
+                                                  "brain_decision_id": brain.get("decision_id"),
+                                                  "prompt_version": brain.get("prompt_version"),
+                                                  "refusal": refusal_info,
+                                                  "reasoning": reasoning_text[:8000]}))
+                db.commit()
+            await events.emit("task_done", f"Run {run_id} {t.status}", run_id=run_id,
+                              status=t.status, component="orchestrator",
+                              data={"artifacts": t.artifacts or [], "verification": verification})
+        except asyncio.CancelledError:
+            with SessionLocal() as db:
+                t = db.get(Task, run_id)
+                if t:
+                    t.status = "cancelled"
+                    t.error = "Task stopped by user; completed steps preserved"
+                    t.finished_at = utcnow()
+                    for s in t.steps:
+                        if s.status == "running":
+                            s.status = "cancelled"
+                    db.commit()
+            await events.emit("task_done", f"Run {run_id} cancelled", run_id=run_id,
+                              status="cancelled", component="orchestrator")
+        except Exception as e:
+            err = str(e)
+            with SessionLocal() as db:
+                t = db.get(Task, run_id)
+                if t:
+                    t.status = "failed"
+                    t.error = err[:1500]
+                    t.finished_at = utcnow()
+                if t and t.conversation_id:
+                    db.add(Message(id=uuid.uuid4().hex[:16], conversation_id=t.conversation_id,
+                                   role="assistant", content=f"Task failed: {err}", run_id=run_id))
+                db.commit()
+            await events.emit("task_done", f"Run {run_id} failed: {err[:140]}", run_id=run_id,
+                              status="failed", component="orchestrator", data={"error": err[:500]})
+        finally:
+            credentials.purge(run_id=run_id)
+            self._running.pop(run_id, None)
+            self._cancel_flags.discard(run_id)
+
+    async def _execute_and_persist(self, s: dict, selection, *, run_id: str, req: ChatRequest,
+                                   results: dict, ctx: dict) -> None:
+        started = time.perf_counter()
+        with SessionLocal() as db:
+            row = db.get(TaskStep, s["id"])
+            if row:
+                row.status = "running"
+                row.started_at = utcnow()
+                row.attempts += 1
+                db.add(AgentRun(id=uuid.uuid4().hex[:16], task_id=run_id, agent_id=s["agent_id"],
+                                step_id=s["id"], status="running",
+                                input_summary=(s.get("description") or "")[:500]))
+                db.commit()
+        prior = [results[d] for d in (s.get("depends_on") or []) if d in results]
+        outcome = None
+        for attempt in range(1, 3):
+            outcome = await execute_step(s, selection, ctx=ctx, run_id=run_id,
+                                         agent_id=s["agent_id"], request=req.message,
+                                         prior_results=prior)
+            if outcome["status"] in ("completed",):
+                break
+            rec = await recover_step(outcome.get("error") or outcome.get("status", "failed"),
+                                     attempt=attempt, run_id=run_id, agent_id=s["agent_id"])
+            if rec["retry"]:
+                continue
+            if attempt == 1 and not rec["retry"] and selection:
+                # Try alternative provider/model once before giving up
+                with SessionLocal() as db:
+                    alt = select_model(db, explicit_model=None, task=req.message,
+                                       exclude={selection.model.id} if selection.model else set())
+                if alt.model:
+                    outcome = await execute_step(s, alt, ctx=ctx, run_id=run_id,
+                                                 agent_id=s["agent_id"], request=req.message,
+                                                 prior_results=prior)
+                    if outcome["status"] == "completed":
+                        outcome["fallback_reason"] = (outcome.get("fallback_reason", "") +
+                                                      f" | Replanned to {alt.model.display_name}").strip(" |")
+                        break
+            break
+        outcome = outcome or {"status": "failed", "error": "No execution outcome", "output": "", "content": ""}
+        if outcome.get("fallback_reason"):
+            with SessionLocal() as db:
+                t = db.get(Task, run_id)
+                if t:
+                    t.fallback_reason = (t.fallback_reason + " | " + outcome["fallback_reason"]).strip(" |")[:2000]
+                    db.commit()
+        verification = verify_step(s, outcome.get("output") or outcome.get("content"), outcome.get("error", ""))
+        outcome["verified"] = verification["passed"]
+        outcome["verification_reason"] = verification.get("reason", "")
+        outcome["title"] = s.get("title", "")
+        outcome["status"] = "completed" if verification["passed"] else outcome["status"]
+        duration = round((time.perf_counter() - started) * 1000, 1)
+        output_text = outcome.get("content") or (json.dumps(outcome.get("output"), ensure_ascii=False, default=str)
+                                                 if outcome.get("output") is not None else "")
+        with SessionLocal() as db:
+            row = db.get(TaskStep, s["id"])
+            if row:
+                row.status = outcome["status"]
+                row.result = output_text[:config.MAX_TOOL_OUTPUT]
+                row.error = (outcome.get("error") or "")[:2000]
+                row.duration_ms = duration
+                row.finished_at = utcnow()
+            runs = db.query(AgentRun).filter_by(task_id=run_id, step_id=s["id"]).all()
+            for r in runs:
+                r.status = outcome["status"]
+                r.output_summary = output_text[:1000]
+                r.error = (outcome.get("error") or "")[:1000]
+                r.finished_at = utcnow()
+                if outcome.get("model_used"):
+                    r.model_id = outcome["model_used"]
+                u = outcome.get("usage") or {}
+                r.tokens_in = int(u.get("prompt_tokens") or 0)
+                r.tokens_out = int(u.get("completion_tokens") or 0)
+            db.commit()
+        await events.emit("step_done", f"Step '{s.get('title','')}' → {outcome['status']} ({duration}ms)",
+                          run_id=run_id, agent=s["agent_id"], tool=s.get("tool_name"),
+                          status=outcome["status"], component="orchestrator",
+                          data={"step_id": s["id"], "duration_ms": duration,
+                                "verified": verification["passed"],
+                                "error": outcome.get("error", "")})
+        results[s["id"]] = outcome
+
+
+orchestrator = Orchestrator()

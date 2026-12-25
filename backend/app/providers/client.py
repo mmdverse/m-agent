@@ -1,0 +1,315 @@
+"""Real OpenAI-compatible HTTP client: chat, streaming, tool calling, discovery, testing."""
+from __future__ import annotations
+import json, time
+from typing import Any, AsyncIterator
+import httpx
+
+from app.core.config import redact_secrets
+
+
+class ProviderError(Exception):
+    def __init__(self, message: str, status_code: int | None = None, retryable: bool = False):
+        super().__init__(redact_secrets(message))
+        self.status_code = status_code
+        self.retryable = retryable or (status_code in {408, 429, 500, 502, 503, 504} if status_code else False)
+
+
+class OpenAICompatibleClient:
+    def __init__(self, base_url: str, api_key: str, *, advanced: dict | None = None, timeout: int = 30):
+        adv = advanced or {}
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.path = adv.get("custom_api_path") or "/chat/completions"
+        if not self.path.startswith("/"):
+            self.path = "/" + self.path
+        self.timeout = float(adv.get("timeout") or timeout)
+        self.retries = max(0, min(3, int(adv.get("retry_count", 1))))
+        self.headers = {"Content-Type": "application/json"}
+        if api_key:
+            self.headers["Authorization"] = f"Bearer {api_key}"
+        custom_headers = adv.get("custom_headers")
+        if isinstance(custom_headers, dict):
+            for k, v in custom_headers.items():
+                if str(k).lower() not in {"authorization", "host", "content-length"}:
+                    self.headers[str(k)] = str(v)
+        compat = adv.get("compatibility") or {}
+        self.extra_body = compat.get("extra_body") if isinstance(compat, dict) else None
+
+    def _client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(timeout=self.timeout, follow_redirects=True)
+
+    @staticmethod
+    def _err(resp: httpx.Response) -> ProviderError:
+        detail = ""
+        try:
+            body = resp.json()
+            detail = str(body.get("error", {}).get("message") if isinstance(body.get("error"), dict) else body.get("error") or body.get("message") or "")
+        except Exception:
+            detail = resp.text[:400]
+        status = resp.status_code
+        msg = f"HTTP {status}: {detail or resp.reason_phrase}" if detail or status else "Network failure"
+        return ProviderError(msg, status_code=status or None, retryable=status in {408, 429, 500, 502, 503, 504})
+
+    def _body(self, model_id, messages, *, tools, temperature, max_tokens, stream, extra):
+        body: dict[str, Any] = {"model": model_id, "messages": messages, "stream": stream}
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = "auto"
+        if temperature is not None:
+            body["temperature"] = temperature
+        if max_tokens is not None:
+            body["max_tokens"] = max_tokens
+        if self.extra_body and isinstance(self.extra_body, dict):
+            body.update(self.extra_body)
+        if extra:
+            body.update(extra)
+        return body
+
+    async def chat(self, model_id: str, messages: list[dict], *, tools: list[dict] | None = None,
+                   temperature: float | None = None, max_tokens: int | None = None,
+                   stream: bool = False, extra: dict | None = None) -> Any:
+        """Non-streaming chat completion with real retries and HTTP error handling."""
+        url = self.base_url + self.path
+        body = self._body(model_id, messages, tools=tools, temperature=temperature,
+                          max_tokens=max_tokens, stream=False, extra=extra)
+        last_exc: Exception | None = None
+        for attempt in range(self.retries + 1):
+            try:
+                async with self._client() as client:
+                    resp = await client.post(url, headers=self.headers, json=body)
+                if resp.status_code >= 400:
+                    raise self._err(resp)
+                data = resp.json()
+                return {"content": self._extract_content(data), "tool_calls": self._extract_tool_calls(data),
+                        "usage": data.get("usage") or {}, "model": data.get("model", model_id), "raw": data}
+            except ProviderError as e:
+                last_exc = e
+                if not e.retryable or attempt == self.retries:
+                    raise
+                await __import__("asyncio").sleep(0.4 * (attempt + 1))
+            except httpx.HTTPError as e:
+                last_exc = ProviderError(f"Network error: {type(e).__name__}: {e}", retryable=True)
+                if attempt == self.retries:
+                    raise last_exc
+                await __import__("asyncio").sleep(0.4 * (attempt + 1))
+        raise last_exc or ProviderError("Unknown provider failure")
+
+    async def stream_chat(self, model_id: str, messages: list[dict], *, tools: list[dict] | None = None,
+                          temperature: float | None = None, max_tokens: int | None = None,
+                          extra: dict | None = None) -> AsyncIterator[dict]:
+        """True SSE streaming: the HTTP client stays open for the generator's lifetime."""
+        url = self.base_url + self.path
+        body = self._body(model_id, messages, tools=tools, temperature=temperature,
+                          max_tokens=max_tokens, stream=True, extra=extra)
+        last_exc: Exception | None = None
+        for attempt in range(self.retries + 1):
+            client = self._client()
+            try:
+                resp = await client.post(url, headers=self.headers, json=body)
+                if resp.status_code >= 400:
+                    err = self._err(resp)
+                    await client.aclose()
+                    if err.retryable and attempt < self.retries:
+                        last_exc = err
+                        await __import__("asyncio").sleep(0.4 * (attempt + 1))
+                        continue
+                    raise err
+                if "text/event-stream" in resp.headers.get("content-type", "").lower():
+                    async for chunk in self._stream_from_response(client, resp):
+                        yield chunk
+                    return
+                # Provider ignored streaming flag: emit its full response as one chunk
+                data = resp.json()
+                await client.aclose()
+                yield {"type": "delta", "content": self._extract_content(data),
+                       "tool_calls": self._extract_tool_calls(data), "usage": data.get("usage") or {}}
+                return
+            except ProviderError as e:
+                await client.aclose()
+                last_exc = e
+                if not e.retryable or attempt == self.retries:
+                    raise
+                await __import__("asyncio").sleep(0.4 * (attempt + 1))
+            except httpx.HTTPError as e:
+                await client.aclose()
+                last_exc = ProviderError(f"Network error: {type(e).__name__}: {e}", retryable=True)
+                if attempt == self.retries:
+                    raise last_exc
+                await __import__("asyncio").sleep(0.4 * (attempt + 1))
+        raise last_exc or ProviderError("Unknown provider failure")
+
+    @staticmethod
+    def _strip_think_tags(text: str) -> str:
+        """Remove <think>...</think> reasoning blocks from final user-visible content."""
+        import re
+        return re.sub(r"<think>[\s\S]*?(?:</think>|$)", "", text or "").strip()
+
+    @staticmethod
+    def _split_reasoning_delta(delta: dict, in_think: bool) -> tuple[str, str, bool]:
+        """Extract (reasoning_text, visible_text, next_in_think) from an SSE delta.
+
+        Supports OpenAI-style reasoning_content/reasoning/thinking fields used by
+        DeepSeek, Qwen, Venice, OpenRouter, etc., plus inline <think> blocks.
+        """
+        reasoning = ""
+        for key in ("reasoning_content", "reasoning", "thinking", "thoughts"):
+            val = delta.get(key)
+            if isinstance(val, str) and val:
+                reasoning += val
+        text = delta.get("content") or ""
+        if not isinstance(text, str):
+            text = ""
+        visible = ""
+        if in_think or "<think>" in text:
+            # Handle <think> tags split across multiple deltas as well as inline blocks.
+            buf = text
+            while buf:
+                if in_think:
+                    end = buf.find("</think>")
+                    if end == -1:
+                        reasoning += buf
+                        buf = ""
+                    else:
+                        reasoning += buf[:end]
+                        buf = buf[end + len("</think>"):]
+                        in_think = False
+                else:
+                    start = buf.find("<think>")
+                    if start == -1:
+                        visible += buf
+                        buf = ""
+                    else:
+                        visible += buf[:start]
+                        buf = buf[start + len("<think>"):]
+                        in_think = True
+        elif "</think>" in text:
+            # Closing tag without an opening tag in this stream: ignore tag, show remainder.
+            visible += text.replace("</think>", "")
+        else:
+            visible += text
+        return reasoning, visible, in_think
+
+    async def _stream_from_response(self, client: httpx.AsyncClient, resp: httpx.Response) -> AsyncIterator[dict]:
+        tool_acc: dict[int, dict] = {}
+        in_think = False
+        try:
+            async for line in resp.aiter_lines():
+                if not line.strip() or line.startswith(":"):
+                    continue
+                if not line.startswith("data:"):
+                    continue
+                payload = line[5:].strip()
+                if payload == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(payload)
+                except json.JSONDecodeError:
+                    continue
+                choices = chunk.get("choices") or []
+                if not choices:
+                    if chunk.get("usage"):
+                        yield {"type": "usage", "usage": chunk["usage"]}
+                    continue
+                delta = choices[0].get("delta") or {}
+                reason_text, visible_text, in_think = self._split_reasoning_delta(delta, in_think)
+                if reason_text:
+                    yield {"type": "reasoning", "content": reason_text}
+                if visible_text:
+                    yield {"type": "delta", "content": visible_text}
+                for tc in delta.get("tool_calls") or []:
+                    idx = int(tc.get("index", 0))
+                    entry = tool_acc.setdefault(idx, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                    if tc.get("id"):
+                        entry["id"] = tc["id"]
+                    fn = tc.get("function") or {}
+                    if fn.get("name"):
+                        entry["function"]["name"] += fn["name"]
+                    if fn.get("arguments"):
+                        entry["function"]["arguments"] += fn["arguments"]
+                if choices[0].get("finish_reason") == "tool_calls" and tool_acc:
+                    yield {"type": "tool_calls", "tool_calls": [tool_acc[k] for k in sorted(tool_acc)]}
+                if chunk.get("usage"):
+                    yield {"type": "usage", "usage": chunk["usage"]}
+        finally:
+            await resp.aclose()
+            await client.aclose()
+
+    @staticmethod
+    def _extract_content(data: dict) -> str:
+        choices = data.get("choices") or []
+        if not choices:
+            return ""
+        msg = choices[0].get("message") or {}
+        content = msg.get("content")
+        if isinstance(content, str):
+            return OpenAICompatibleClient._strip_think_tags(content)
+        if isinstance(content, list):
+            return OpenAICompatibleClient._strip_think_tags("".join(part.get("text", "") for part in content if isinstance(part, dict)))
+        return ""
+
+    @staticmethod
+    def _extract_tool_calls(data: dict) -> list[dict]:
+        choices = data.get("choices") or []
+        if not choices:
+            return []
+        return (choices[0].get("message") or {}).get("tool_calls") or []
+
+    async def list_models(self) -> tuple[bool, list[str], str]:
+        """GET /models discovery. Returns (supported, model_ids, error_message)."""
+        url = self.base_url + "/models"
+        try:
+            async with self._client() as client:
+                resp = await client.get(url, headers=self.headers)
+            if resp.status_code == 404:
+                return False, [], "Provider does not expose /models; manual Model ID entry is available"
+            if resp.status_code >= 400:
+                err = self._err(resp)
+                return False, [], str(err)
+            data = resp.json()
+            items = data.get("data") if isinstance(data, dict) else data
+            if not isinstance(items, list):
+                return False, [], "Unexpected /models response format"
+            ids = [str(m.get("id")) for m in items if isinstance(m, dict) and m.get("id")]
+            return True, ids, ""
+        except httpx.HTTPError as e:
+            return False, [], f"Model discovery failed: {type(e).__name__}: {e}"
+
+    async def test_connection(self, model_id: str) -> dict:
+        """Real test: reachability + auth + model availability + actual model response."""
+        t0 = time.perf_counter()
+        result = {"reachable": False, "authenticated": False, "model_available": False,
+                  "model_responded": False, "latency_ms": 0.0, "models_discovery": False,
+                  "discovered_models": [], "error": "", "sample": ""}
+        discovery_ok, discovered, discovery_err = await self.list_models()
+        result["models_discovery"] = discovery_ok
+        result["discovered_models"] = discovered[:100]
+        result["reachable"] = discovery_ok or ("404" not in discovery_err and bool(discovery_err) and "Network error" not in discovery_err and "ConnectError" not in discovery_err)
+        if discovery_ok:
+            result["authenticated"] = True
+            result["model_available"] = (not discovered) or (model_id in discovered)
+            if discovered and model_id not in discovered:
+                result["error"] = f"Model '{model_id}' was not found in provider's /models list"
+        try:
+            reply = await self.chat(model_id, [{"role": "user", "content": "Reply with exactly: ok"}],
+                                    max_tokens=16, temperature=0, stream=False)
+            content = (reply.get("content") or "").strip()
+            result["model_responded"] = True
+            result["authenticated"] = True
+            result["model_available"] = True
+            result["reachable"] = True
+            result["sample"] = content[:200]
+            if discovery_err and not discovery_ok:
+                result["error"] = f"/models unavailable ({discovery_err}), but model responded successfully"
+            else:
+                result["error"] = ""
+        except ProviderError as e:
+            result["error"] = str(e)
+            if e.status_code in {401, 403}:
+                result["authenticated"] = False
+            elif e.status_code == 404:
+                result["model_available"] = False
+        except Exception as e:
+            result["error"] = redact_secrets(f"{type(e).__name__}: {e}")
+        result["latency_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+        result["healthy"] = bool(result["model_responded"] and result["reachable"])
+        return result

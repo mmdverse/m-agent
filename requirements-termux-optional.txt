@@ -1,0 +1,9 @@
+# Best-effort compiled extras on Termux; each line is installed independently.
+# Failure of any single package does not block m-agent startup.
+Pillow>=10,<12
+lxml>=5,<7
+playwright>=1.55,<2
+curl_cffi>=0.10,<1
+psutil>=6,<8
+# SSH stack (requires Termux libsodium + rust; run scripts/install-termux-ssh.sh)
+paramiko>=3.4,<4

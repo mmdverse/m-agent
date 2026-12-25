@@ -1,0 +1,29 @@
+# m-agent backend — isolated in ~/m-agent/.venv (no global installs, Termux ARM64 friendly)
+fastapi>=0.115,<1
+uvicorn>=0.32,<1
+sqlalchemy>=2.0,<3
+pydantic>=2.9,<3
+httpx>=0.27,<1
+aiohttp>=3.10,<4
+websockets>=13,<16
+python-multipart>=0.0.12
+beautifulsoup4>=4.12,<5
+lxml>=5,<7
+ddgs>=9,<10
+mcp>=1.2,<2
+python-docx>=1.1,<2
+openpyxl>=3.1,<4
+reportlab>=4.2,<5
+psutil>=6,<8
+PyYAML>=6,<7
+pytest>=8,<10
+pytest-asyncio>=0.24,<2
+paramiko>=3.4,<4
+pypdf>=5,<7
+python-pptx>=1.0,<2
+pytesseract>=0.3.13,<1
+Pillow>=10,<12
+# Independent Internet Gateway (SearXNG local server deps are in integrations/searxng/requirements.txt)
+httpx-socks>=0.9,<1
+PySocks>=1.7,<2
+playwright>=1.55,<2

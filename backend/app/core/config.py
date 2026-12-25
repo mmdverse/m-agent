@@ -1,0 +1,106 @@
+"""Central configuration. All paths are isolated inside ~/m-agent."""
+from __future__ import annotations
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]  # /.../m-agent
+
+
+def _load_env() -> None:
+    env_file = ROOT / ".env"
+    if not env_file.exists():
+        return
+    for raw in env_file.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, val = line.partition("=")
+        key, val = key.strip(), val.strip().strip('"').strip("'")
+        os.environ.setdefault(key, val)
+
+
+_load_env()
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    v = os.getenv(name)
+    if v is None:
+        return default
+    return v.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, str(default)))
+    except ValueError:
+        return default
+
+
+HOST = os.getenv("M_AGENT_HOST", "127.0.0.1")
+PORT = _env_int("M_AGENT_PORT", 8765)
+LOG_LEVEL = os.getenv("M_AGENT_LOG_LEVEL", "INFO").upper()
+DATA_DIR = (ROOT / os.getenv("M_AGENT_DATA_DIR", "data")).resolve()
+WORKSPACE_DIR = (ROOT / os.getenv("M_AGENT_WORKSPACE_DIR", "workspace")).resolve()
+DB_DIR = DATA_DIR / "database"
+LOG_DIR = DATA_DIR / "logs"
+CACHE_DIR = DATA_DIR / "cache"
+DB_PATH = DB_DIR / "magent.db"
+LOG_PATH = LOG_DIR / "m-agent.log"
+SKILLS_DIR = (ROOT / os.getenv("M_AGENT_SKILLS_DIR", "skills")).resolve()
+CONFIG_DIR = ROOT / "config"
+FRONTEND_DIST = ROOT / "frontend" / "dist"
+
+PROJECTS_DIR = WORKSPACE_DIR / "projects"
+UPLOADS_DIR = WORKSPACE_DIR / "uploads"
+OUTPUTS_DIR = WORKSPACE_DIR / "outputs"
+TEMP_DIR = WORKSPACE_DIR / "temp"
+
+MAX_CONCURRENCY = max(1, min(8, _env_int("M_AGENT_MAX_CONCURRENCY", 3)))
+DEFAULT_TIMEOUT = _env_int("M_AGENT_DEFAULT_TIMEOUT", 30)
+MAX_TOOL_OUTPUT = _env_int("M_AGENT_MAX_TOOL_OUTPUT", 20000)
+AUTO_APPROVE_DESTRUCTIVE = _env_bool("M_AGENT_AUTO_APPROVE_DESTRUCTIVE", False)
+ALLOW_INSECURE_HTTP = _env_bool("M_AGENT_ALLOW_INSECURE_HTTP", False)
+SEARXNG_HOME = ROOT / "integrations" / "searxng"
+SEARXNG_SETTINGS = ROOT / "config" / "searxng" / "settings.yml"
+SEARXNG_PORT = _env_int("M_AGENT_SEARXNG_PORT", 8888)
+SEARXNG_AUTO_START = _env_bool("M_AGENT_SEARXNG_AUTO_START", True)
+SEARXNG_URL = os.getenv("M_AGENT_SEARXNG_URL", "").strip() or f"http://127.0.0.1:{SEARXNG_PORT}"
+LOCAL_API_URL = os.getenv("M_AGENT_LOCAL_API_URL", "").strip()
+
+# Independent Internet Gateway settings (no dependency on any AI model/provider)
+PROXY_URL = os.getenv("M_AGENT_PROXY_URL", "").strip()
+PROXY_USERNAME = os.getenv("M_AGENT_PROXY_USERNAME", "").strip()
+PROXY_PASSWORD = os.getenv("M_AGENT_PROXY_PASSWORD", "").strip()
+INTERNET_RATE_PER_HOST = float(os.getenv("M_AGENT_INTERNET_RATE_PER_HOST", "1.0") or 1.0)
+INTERNET_MAX_BYTES = _env_int("M_AGENT_INTERNET_MAX_BYTES", 8 * 1024 * 1024)
+INTERNET_ALLOW_PRIVATE_HOSTS = _env_bool("M_AGENT_INTERNET_ALLOW_PRIVATE_HOSTS", False)
+INTERNET_MAX_REDIRECTS = 5
+PLAYWRIGHT_ENABLED = _env_bool("M_AGENT_PLAYWRIGHT_ENABLED", True)
+PLAYWRIGHT_BROWSERS_PATH = ROOT / "integrations" / "playwright-browsers"
+if PLAYWRIGHT_BROWSERS_PATH.exists():
+    os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(PLAYWRIGHT_BROWSERS_PATH))
+
+for _d in (DATA_DIR, DB_DIR, LOG_DIR, CACHE_DIR, WORKSPACE_DIR,
+           PROJECTS_DIR, UPLOADS_DIR, OUTPUTS_DIR, TEMP_DIR, SKILLS_DIR, CONFIG_DIR):
+    _d.mkdir(parents=True, exist_ok=True)
+
+SECRET_ENV_KEYS = {
+    "API_KEY", "OPENAI_API_KEY", "AUTHORIZATION", "TOKEN", "SECRET", "PASSWORD",
+    "AWS_SECRET_ACCESS_KEY", "PRIVATE_KEY", "Bearer",
+}
+
+
+def redact_secrets(text: str) -> str:
+    """Best-effort scrubbing of credentials from logs and terminal output."""
+    import re
+    out = text or ""
+    patterns = [
+        r"(?i)(sk-[A-Za-z0-9_\-]{12,})",
+        r"(?i)(Bearer\s+[A-Za-z0-9._\-]{12,})",
+        r"(?i)(['\"]?(?:api[_-]?key|token|secret|password)['\"]?\s*[:=]\s*['\"]?)([A-Za-z0-9._\-+/=]{8,})",
+    ]
+    for p in patterns:
+        out = re.sub(p, lambda m: (m.group(1) + "***REDACTED***") if m.lastindex and m.lastindex > 1 else "***REDACTED***", out)
+    return out
+
+PROMPTS_DIR = ROOT / "config" / "prompts"

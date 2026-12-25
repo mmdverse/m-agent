@@ -1,0 +1,11 @@
+{
+  "owner": "mmdverse",
+  "repo": "m-agent",
+  "branch": "main",
+  "remote": "https://github.com/mmdverse/m-agent.git",
+  "html_url": "https://github.com/mmdverse/m-agent",
+  "credential_env": "GITHUB_TOKEN",
+  "credential_file": ".env.publish",
+  "credential_file_template": ".env.publish.example",
+  "note": "Token is NEVER stored in this file or committed. Set GITHUB_TOKEN in your shell or in the gitignored .env.publish file, then run ./scripts/github-push.sh \"message\"."
+}
