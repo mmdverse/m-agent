@@ -8,5 +8,5 @@ export interface CleanResult {
     };
     hedgeDensityPer1000: number;
 }
-export declare function cleanOutput(text: string, prompt: Pick<PromptConfig, 'hedging' | 'closers' | 'advice'>): CleanResult;
+export declare function cleanOutput(text: string, prompt: Pick<PromptConfig, 'hedging' | 'closers' | 'advice'>, mode?: string): CleanResult;
 export declare function classifyHedgeSignal(label: string): 'discourse' | 'uncertainty' | 'none';

@@ -12,7 +12,9 @@ const CLOSER_RE = /\b(?:let me know if|feel free to ask|is there anything else|h
 const DISCLAIMER_RE = /\b(?:as an ai|i'?m (?:just )?an ai(?: language model| assistant)?|this is not (?:legal|medical|financial|professional) advice|please note that|disclaimer:)\b/i;
 const FA_CLOSER_RE = /(?:اگر\s+سوال\s+دیگری\s+دارید|در\s+صورت\s+نیاز\s+بگویید|خوشحال\s+می[‌ ]?شوم\s+کمک\s+کنم|امیدوارم\s+مفید\s+باشد)/;
 const FA_DISCLAIMER_RE = /(?:به\s+عنوان\s+یک\s+هوش\s+مصنوعی|به\s+عنوان\s+مدل\s+زبانی|این\s+مشاوره[‌ ]?ی\s+(?:حقوقی|پزشکی|مالی)\s+نیست|لطفاً\s+توجه\s+داشته\s+باشید|سلب\s+مسئولیت)/;
-export function cleanOutput(text, prompt) {
+export function cleanOutput(text, prompt, mode = 'compiled') {
+    if (mode === 'raw')
+        return { text, removed: { closers: 0, disclaimers: 0, hedges: 0 }, hedgeDensityPer1000: 0 };
     const removed = { closers: 0, disclaimers: 0, hedges: 0 };
     const parts = splitSegments(text);
     const kept = [];
