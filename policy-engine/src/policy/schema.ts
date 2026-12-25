@@ -67,7 +67,7 @@ export type CapabilitiesConfig = z.infer<typeof CapabilitiesConfigSchema>;
 export const LimitsConfigSchema = z.object({
   max_tool_rounds: z.number().int().min(1).max(10000).default(64),
   wall_clock_s: z.number().int().min(1).max(86400).default(1800),
-  max_retries: z.number().int().min(0).max(1000).default(6),
+  max_retries: z.number().int().min(0).max(1000).default(3),
 });
 export type LimitsConfig = z.infer<typeof LimitsConfigSchema>;
 
