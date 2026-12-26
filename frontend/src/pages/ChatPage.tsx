@@ -235,9 +235,11 @@ export const ChatPage: React.FC = () => {
               size={2.1}
               color={dark ? '#9FB3D9' : '#2852f5'}
               accentColor={dark ? '#7EC9FF' : '#2852f5'}
-              spread={68}
-              swirl={0.55}
-              idle="gather"
+              spread={220}
+              swirl={0.8}
+              wander={1.2}
+              speed={1.1}
+              idle="roam"
               targets=""
               clickEffect="pulse"
               intro={false}
@@ -249,7 +251,6 @@ export const ChatPage: React.FC = () => {
                   <span className="text-[11px] font-medium accent-text flex items-center gap-1.5">
                     <Zap size={12}/>{statusLabel}</span>
                   {elapsed > 0 && <span className="text-[10px] muted">{elapsed}s</span>}
-                  <span className="ms-auto shimmer h-1 w-14 rounded-full"/>
                 </div>
                 {reasoningText && <div className="thinking-surface rounded-xl mb-3 overflow-hidden">
                   <div className="px-3 py-1.5 flex items-center gap-1.5 text-[10px] font-medium accent-text border-b hairline"

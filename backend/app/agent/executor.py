@@ -257,12 +257,13 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
     max_calls = int((agent.get("resource_budget") or {}).get("max_tool_calls", 6))
     selection_reason = selection.reason
     fallback_reason = ""
-    candidates = fallback_order(SessionLocal(), selection)
+    pinned = ctx.get("pinned_model") or (None if ctx.get("auto_model", True) else (selection.model.id if selection.model else None))
+    candidates = ([selection.model] if selection.model else []) if pinned else fallback_order(SessionLocal(), selection)
     adv = selection.provider.advanced or {}
     temperature = float(adv.get("temperature", 0.7))
-    max_tokens = int(adv.get("max_output_tokens", 2048) or 2048)
+    max_tokens = int(adv.get("max_output_tokens", 65536) or 65536)
 
-    for model_candidate in candidates[:3]:
+    for model_candidate in candidates[:1 if pinned else 3]:
         with SessionLocal() as _db:
             _prov = _db.get(Provider, model_candidate.provider_id)
             _mc = _db.get(ModelConfig, model_candidate.id)
@@ -346,6 +347,12 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
                     "duration_ms": round((time.perf_counter() - started) * 1000, 1)}
         except (ProviderError, Exception) as e:
             err = str(e)
+            if pinned:
+                # Auto is OFF: never switch provider; surface the exact upstream error.
+                await events.emit("model_fallback", f"Pinned model {model_candidate.model_id} failed: {err[:220]}",
+                                  run_id=run_id, agent=agent_id, status="error", component="router")
+                last_error = err
+                break
             pol = classify_provider_error(getattr(e, "status_code", None), err)
             if pol["source"] == "provider_policy":
                 candidates = [c for c in candidates if c.provider_id != model_candidate.provider_id]

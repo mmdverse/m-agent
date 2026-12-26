@@ -150,7 +150,8 @@ class Orchestrator:
                     } for a in db.query(Agent).all()],
                     tools=[t["id"] for t in tool_registry.list()],
                     router_fn=lambda msg: select_model(db, explicit_model=req.model_id if not req.auto_model else None, task=msg),
-                    fallback_fn=lambda mid: [x.id for x in fallback_order(db, select_model(db, task=req.message), avoid_provider_policy=True)],
+                    fallback_fn=(lambda mid: [] if not req.auto_model else
+                                 [x.id for x in fallback_order(db, select_model(db, task=req.message), avoid_provider_policy=True)]),
                     context={"auto_model": req.auto_model},
                 )
                 selection = select_model(db, explicit_model=req.model_id if not req.auto_model else None,
@@ -206,6 +207,7 @@ class Orchestrator:
             results: dict[str, dict] = {}
             cred_bundle = credentials.get(run_id, req.conversation_id)
             ctx: dict = {"project_id": req.project_id, "conversation_id": req.conversation_id,
+                         "auto_model": bool(req.auto_model), "pinned_model": selection.model.id if (not req.auto_model and selection.model) else None,
                          "artifacts": [], "brain": brain,
                          "policy_turn": policy_turn,
                          "authorized_destructive": False,
@@ -389,8 +391,8 @@ class Orchestrator:
                                      attempt=attempt, run_id=run_id, agent_id=s["agent_id"])
             if rec["retry"]:
                 continue
-            if attempt == 1 and not rec["retry"] and selection:
-                # Try alternative provider/model once before giving up
+            if attempt == 1 and not rec["retry"] and selection and req.auto_model:
+                # Auto mode only: try alternative provider/model once before giving up
                 with SessionLocal() as db:
                     alt = select_model(db, explicit_model=None, task=req.message,
                                        exclude={selection.model.id} if selection.model else set())
