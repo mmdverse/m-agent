@@ -228,7 +228,7 @@ export const ChatPage: React.FC = () => {
           {/* Live streaming response: real reasoning + real answer deltas */}
           <AnimatePresence>{(busy || streamText || reasoningText) && <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
             className="flex items-start gap-2.5">
-            <Orb size={40} showLabel={false}/>
+            <Orb size={40} showLabel={false} chat streaming={Boolean(streamText)}/>
             <PixelCard
               trigger="always"
               variant="default"
