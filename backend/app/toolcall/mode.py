@@ -51,6 +51,8 @@ def cached_mode(capabilities: dict[str, Any] | None) -> ToolCallMode | None:
     raw = caps.get("tool_call_mode")
     if caps.get("tool_call_probed_at") and raw in {m.value for m in ToolCallMode}:
         return ToolCallMode(raw)
+    if caps.get("probe_failed_at"):
+        return ToolCallMode.TEXT_JSON
     return None
 
 

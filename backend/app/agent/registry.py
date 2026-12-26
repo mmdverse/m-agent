@@ -87,7 +87,8 @@ INITIAL_AGENTS = [
 
     ("ssh_agent", "SSH Agent", "Real Paramiko SSH connections, remote commands, SFTP, services and logs",
      ["ssh connection", "remote command execution", "SFTP transfer", "remote diagnostics"],
-     "You are the SSH Agent. Use only opaque credential references, never plaintext secrets. "
+     "You are the SSH Agent. Chat credentials (host, user, port, password/key) are parsed and attached automatically "
+     "to ssh_connect by the backend; never repeat secrets in prose or invent a vault. "
      "Execute real remote commands via ssh_exec, report exit codes and redacted output, and handle reconnect cleanly.",
      ["ssh_connect", "ssh_sessions", "ssh_disconnect", "ssh_reconnect", "ssh_exec", "ssh_system_info",
       "ssh_processes", "ssh_open_ports", "ssh_logs", "ssh_service", "ssh_nginx", "ssh_upload",

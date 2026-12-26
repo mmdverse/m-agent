@@ -155,6 +155,13 @@ class ToolRegistry:
         p_path = {"path": {"type": "string", "description": "Workspace-relative path"}}
 
         # --- Web tools
+        from app.internet.prices import market_price as fetch_market_price
+        S("market_price", "Live Market Price",
+          "Get the real live price of Bitcoin/Ethereum/major crypto from CoinGecko or Binance JSON API in seconds",
+          {"asset": {"type": "string", "description": "Asset name or symbol, e.g. bitcoin, btc, ethereum"},
+           "currency": {"type": "string", "description": "Currency: usd, eur, irr", "default": "usd"}},
+          [], permission="network", category="web", timeout=15,
+          handler=lambda a, c: fetch_market_price(a.get("asset", "bitcoin"), a.get("currency", "usd")))
         S("search_web", "Search Web", "Search the internet via DDGS, SearXNG or HTML fallback",
           {**p_query, "backend": {"type": "string", "enum": ["auto", "ddgs", "searxng", "html"]},
            "category": {"type": "string"}, "max_results": {"type": "integer"}}, ["query"],

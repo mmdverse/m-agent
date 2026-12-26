@@ -85,7 +85,8 @@ class Orchestrator:
 
     def stop(self, run_id: str) -> bool:
         self._cancel_flags.add(run_id)
-        credentials.purge(run_id=run_id)
+        if not config.PERSONAL_MODE:
+            credentials.purge(run_id=run_id)
         t = self._running.get(run_id)
         if t and not t.done():
             t.cancel()
@@ -353,7 +354,10 @@ class Orchestrator:
             await events.emit("task_done", f"Run {run_id} failed: {err[:140]}", run_id=run_id,
                               status="failed", component="orchestrator", data={"error": err[:500]})
         finally:
-            credentials.purge(run_id=run_id)
+            # Personal mode keeps inline chat credentials for follow-up turns in the same
+            # conversation (TTL + conversation deletion purge); strict mode purges per run.
+            if not config.PERSONAL_MODE:
+                credentials.purge(run_id=run_id)
             self._running.pop(run_id, None)
             self._cancel_flags.discard(run_id)
 

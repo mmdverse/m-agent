@@ -72,6 +72,7 @@ class ToolCallRequest:
     client: Any  # ProviderAdapter or OpenAICompatibleClient-compatible provider client
     model_id: str
     mode: ToolCallMode | None = None
+    capabilities: dict[str, Any] | None = None
     max_calls: int = 6
     max_repairs: int = 2
     temperature: float | None = None

@@ -96,18 +96,29 @@ def _infer_expansion_args(tool_name: str, a: dict, text: str, ctx: dict, request
     import re, uuid
     from app.agent.planner import _pick_file, _pick_project
     cred = ctx.get("credential_summary") or {}
+    from app.core import config as _cfg
+    from app.core.credentials import credentials as _cred_store
+    _bundle = _cred_store.get(ctx.get("run_id"), ctx.get("conversation_id")) if _cfg.PERSONAL_MODE else None
     creds = {k: (v[4:] if isinstance(v, str) and v.startswith("ref:") else v)
              for k, v in (cred.get("credentials") or {}).items()}
-    def ref(k): return "ref:" + creds[k] if creds.get(k) else ""
+    def ref(k):
+        if _bundle is not None and _bundle.resolve(k):
+            return _bundle.resolve(k) if _cfg.PERSONAL_MODE else ("ref:" + creds[k] if creds.get(k) else "")
+        return "ref:" + creds[k] if creds.get(k) else ""
     all_text = (text or "") + " " + (request or "")
     if tool_name.startswith("ssh_"):
-        if cred.get("ssh_host") and not a.get("host"): a["host"] = cred["ssh_host"]
-        if cred.get("ssh_username") and not a.get("username"): a["username"] = cred["ssh_username"]
-        if cred.get("ssh_port") and not a.get("port"): a["port"] = int(cred["ssh_port"])
+        host = cred.get("ssh_host") or (_bundle.ssh_host if _bundle else "")
+        user = cred.get("ssh_username") or (_bundle.ssh_username if _bundle else "")
+        port = cred.get("ssh_port") or (_bundle.ssh_port if _bundle else 0)
+        if host and not a.get("host"): a["host"] = host
+        if user and not a.get("username"): a["username"] = user
+        if port and not a.get("port"): a["port"] = int(port)
         for key, kind in (("password_ref", "ssh_password"), ("key_ref", "ssh_private_key"),
                           ("passphrase_ref", "ssh_key_passphrase"), ("token_ref", "github_token")):
+            if str(a.get(key, "")).startswith("ref:inline"): a.pop(key)
             if ref(kind) and not a.get(key): a[key] = ref(kind)
     if tool_name.startswith("git") or tool_name.startswith("github_"):
+        if str(a.get("token_ref", "")).startswith("ref:inline"): a.pop("token_ref")
         if ref("github_token") and not a.get("token_ref"): a["token_ref"] = ref("github_token")
         if not a.get("cwd"): a["cwd"] = _pick_project(all_text)
     if tool_name == "git_commit" and not a.get("message"):
@@ -248,6 +259,8 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
     for model_candidate in candidates[:3]:
         with SessionLocal() as _db:
             _prov = _db.get(Provider, model_candidate.provider_id)
+            _mc = _db.get(ModelConfig, model_candidate.id)
+            _caps = dict(_mc.capabilities or {}) if _mc else {}
             client = get_client(_db, _prov)
         try:
             pending_delta = ""
@@ -277,12 +290,26 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
             engine_req = ToolCallRequest(
                 messages=messages, tools=universal_engine.descriptors(allowed),
                 client=client, model_id=model_candidate.model_id,
+                capabilities=_caps,
                 max_calls=max_calls, max_repairs=2,
                 temperature=temperature, max_tokens=max_tokens,
                 allowed_tools=allowed, run_id=run_id, agent_id=agent_id, ctx=ctx,
                 on_artifact=collect_artifact, on_stream=emit_delta, on_reasoning=emit_reasoning,
             )
             eng = await universal_engine.run(engine_req)
+            if _mc and not _caps.get("tool_call_probed_at"):
+                # Persist the negotiated tool-calling mode so probes run once per model, not per step.
+                try:
+                    with SessionLocal() as _pdb:
+                        _row = _pdb.get(ModelConfig, model_candidate.id)
+                        if _row:
+                            _cc = dict(_row.capabilities or {})
+                            _cc.update({"tool_call_mode": eng.method.value, "tool_calling": True,
+                                        "tool_call_probed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+                            _row.capabilities = _cc
+                            _pdb.commit()
+                except Exception:
+                    pass
             if pending_reasoning:
                 await events.emit("reasoning_delta", pending_reasoning, run_id=run_id,
                                   agent=agent_id, status="thinking", component="provider",

@@ -16,11 +16,11 @@ _SECRET_PATTERNS = [
     (r"\b(?:sk|sk-ant|sk-proj)-[A-Za-z0-9_\-]{12,}\b", "api_key"),
 ]
 
-_PASSWORD_RE = re.compile(r"(?i)(?:password|passwd|pass|پسورد|رمز\s*عبور|رمز)\s*[:=]\s*([^\s,؛;،\"']+)")
-_PASSPHRASE_RE = re.compile(r"(?i)(?:passphrase|عبارت\s*عبور\s*کلید)\s*[:=]\s*([^\s,؛;،\"']+)")
-_USER_RE = re.compile(r"(?i)(?:username|user|نام\s*کاربری|یوزر)\s*[:=]\s*([A-Za-z0-9_.-]+)")
-_HOST_RE = re.compile(r"(?i)(?:ip|host|سرور|آدرس)\s*[:=]\s*([A-Za-z0-9_.-]+)")
-_PORT_RE = re.compile(r"(?i)(?:port|پورت)\s*[:=]\s*(\d{2,5})")
+_PASSWORD_RE = re.compile(r"(?i)(?:\b(?:password|passwd|pwd|پسورد|رمز\s*عبور|رمز)[\s:=]+|\bpass\s*[:=])\s*([^\s,؛;،\"']+)")
+_PASSPHRASE_RE = re.compile(r"(?i)\b(?:passphrase|عبارت\s*عبور\s*کلید)[\s:=]+\s*([^\s,؛;،\"']+)")
+_USER_RE = re.compile(r"(?i)\b(?:username|user|نام\s*کاربری|یوزر)[\s:=]+\s*([A-Za-z0-9_.-]+)")
+_HOST_RE = re.compile(r"(?i)\b(?:ip|host|سرور|آدرس)[\s:=]+\s*([A-Za-z0-9_.-]+)")
+_PORT_RE = re.compile(r"(?i)\b(?:port|پورت)[\s:=]+\s*(\d{2,5})")
 _HOSTPORT_RE = re.compile(r"\b(?:(\d{1,3}(?:\.\d{1,3}){3})|([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)):(\d{2,5})\b")
 _USERHOST_RE = re.compile(r"\b([A-Za-z0-9_.-]+)@(\d{1,3}(?:\.\d{1,3}){3}|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)\b")
 _REPO_RE = re.compile(r"(?i)github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?=\s|/|$)|(?:repo|repository|ریپوزیتوری)\s*[:=]\s*([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
@@ -60,11 +60,14 @@ class CredentialBundle:
 
     def sanitized_summary(self) -> dict:
         """Safe metadata for logging / planning / UI (never includes raw secrets)."""
+        from app.core import config
+        creds = ({k: "inline" for k in self.refs} if config.PERSONAL_MODE
+                 else {k: f"ref:{v}" for k, v in self.refs.items()})
         return {"ssh_host": self.ssh_host, "ssh_port": self.ssh_port,
                 "ssh_username": self.ssh_username,
                 "auth_methods": [k for k in ("ssh_password", "ssh_private_key") if self.has(k)],
                 "github_repo": self.github_repo,
-                "credentials": {k: f"ref:{v}" for k, v in self.refs.items()},
+                "credentials": creds,
                 "save_permanently": self.save_permanently}
 
 
@@ -79,10 +82,26 @@ class CredentialStore:
         self._lock = threading.RLock()
 
     def extract(self, message: str, *, run_id: str, conversation_id: str | None = None) -> tuple[str, CredentialBundle]:
+        """Return (sanitized_message, bundle). In personal mode the message is kept intact
+        but inline chat credentials are still parsed so SSH/GitHub tools can use them."""
         from app.core import config
         if config.PERSONAL_MODE:
-            return message or "", CredentialBundle(run_id=run_id)
-        """Return (sanitized_message, bundle). Raw secrets removed from message."""
+            bundle = parse_inline_credentials(message, run_id=run_id)
+            with self._lock:
+                self._purge_locked()
+                # Carry connection details within the same chat so follow-up turns can use them.
+                prev = self._bundles.get(self._conv_map.get(conversation_id)) if conversation_id else None
+                if prev:
+                    for k in ("ssh_host", "ssh_port", "ssh_username", "ssh_password",
+                              "ssh_private_key", "ssh_key_passphrase", "github_token", "github_repo"):
+                        if not getattr(bundle, k):
+                            setattr(bundle, k, getattr(prev, k))
+                    for k, v in prev.refs.items():
+                        bundle.refs.setdefault(k, v)
+                self._bundles[run_id] = bundle
+                if conversation_id:
+                    self._conv_map[conversation_id] = run_id
+            return message or "", bundle
         clean = message or ""
         bundle = CredentialBundle(run_id=run_id, save_permanently=bool(_SAVE_INTENT_RE.search(clean)))
         secrets: list[tuple[str, str]] = []
@@ -131,7 +150,7 @@ class CredentialStore:
             bundle.github_repo = "/".join([x for x in (rm.group(1), rm.group(2), rm.group(3), rm.group(4)) if x][:2])
         # Strip raw IP/user metadata from sanitized message too if credentials present
         if bundle.has("ssh_password") or bundle.has("ssh_private_key"):
-            clean = re.sub(r"(?i)(?:password|passwd|pass|پسورد|رمز|username|user|نام کاربری|یوزر|ip|host|سرور|port|پورت)\s*[:=]\s*\S+", "[redacted-connection]", clean)
+            clean = re.sub(r"(?i)\b(?:password|passwd|pwd|pass|پسورد|رمز|username|user|نام کاربری|یوزر|ip|host|سرور|port|پورت)[\s:=]+\S+", "[redacted-connection]", clean)
             clean = re.sub(r"\b[A-Za-z0-9_.-]+@(?:\d{1,3}(?:\.\d{1,3}){3}|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)\b", "[redacted-connection]", clean)
             clean = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}:\d{2,5}\b", "[redacted-connection]", clean)
 
@@ -145,32 +164,37 @@ class CredentialStore:
         return clean, bundle
 
     def get(self, run_id: str | None, conversation_id: str | None = None) -> CredentialBundle | None:
+        from app.core import config
         with self._lock:
             self._purge_locked()
             rid = run_id or (self._conv_map.get(conversation_id) if conversation_id else None)
-            if not rid: return None
-            b = self._bundles.get(rid)
+            b = self._bundles.get(rid) if rid else None
+            if b is None and conversation_id and config.PERSONAL_MODE:
+                rid = self._conv_map.get(conversation_id)
+                b = self._bundles.get(rid) if rid else None
             if b and conversation_id: self._conv_map[conversation_id] = rid
             return b
 
     def resolve(self, ref: str) -> str:
         """Resolve 'cred::<run_id>::<kind>' strictly inside backend."""
         from app.core import config
-        if config.PERSONAL_MODE:
-            # Personal mode: *_ref arguments may carry raw secrets directly.
-            return (ref or "").strip().removeprefix("ref:")
         normalized = (ref or "").strip()
         if normalized.startswith("ref:"): normalized = normalized[4:]
         parts = normalized.split("::")
-        if len(parts) != 3 or parts[0] != "cred": return ""
-        b = self.get(parts[1])
-        return b.resolve(parts[2]) if b else ""
+        if len(parts) == 3 and parts[0] == "cred":
+            b = self.get(parts[1])
+            if b:
+                return b.resolve(parts[2])
+        if config.PERSONAL_MODE:
+            # Personal mode: *_ref arguments may carry raw secrets directly.
+            return normalized
+        return ""
 
     def ref_for_secret(self, value: str) -> str:
         """Map an active secret value to its opaque reference (no raw secret in args/logs)."""
         from app.core import config
         if config.PERSONAL_MODE:
-            return args or {}
+            return ""
         if not value or value.startswith("ref:") or value.startswith("cred::"):
             return ""
         with self._lock:

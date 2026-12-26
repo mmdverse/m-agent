@@ -1,6 +1,6 @@
 """Dynamic planner: LLM-generated task graph with deterministic evidence-based fallback."""
 from __future__ import annotations
-import json, re, uuid
+import asyncio, json, re, uuid
 from typing import Any
 from app.agent.registry import registry as agent_registry
 from app.core import config
@@ -75,6 +75,14 @@ def _pick_project(text: str) -> str:
     return "projects"
 
 
+def _is_price_query(q: str) -> bool:
+    return bool(
+        re.search(r"(?i)(قیمت|price|how\s+much|چقدر|نرخ|rate)", q or "")
+        and re.search(r"(?i)(bitcoin|btc|بیت\s*کوین|بیتکوین|ethereum|\beth\b|اتریوم|solana|سولانا|"
+                      r"dogecoin|دوج|xrp|bnb|tether|usdt|crypto|ارز\s*دیجیتال)", q or "")
+    )
+
+
 def heuristic_plan(request: str, task_type: str, budget: dict,
                    project_id: str | None = None, *, cred: dict | None = None,
                    attachments: list[str] | None = None) -> list[dict]:
@@ -99,17 +107,28 @@ def heuristic_plan(request: str, task_type: str, budget: dict,
     any_attached = attachments[0] if attachments else ""
     file_hint = _pick_file(q, ("png", "jpg", "jpeg", "webp", "pdf", "docx", "xlsx", "pptx", "csv", "txt", "md", "mp3", "wav", "mp4", "webm"))
 
+    # 0. Live crypto price fast path (direct JSON API: ~2-5s instead of browser/retry loops)
+    if _is_price_query(q):
+        from app.internet.prices import ASSETS, CURRENCIES
+        asset = next((k for k in ASSETS if k in q or re.search(r"(?i)(?<![a-z])" + re.escape(k) + r"(?![a-z])", q)), "bitcoin")
+        cur = next((v for k, v in CURRENCIES.items() if len(k) >= 2 and (k in q or re.search(r"(?i)(?<![a-z])" + re.escape(k) + r"(?![a-z])", q))), "usd")
+        add("Live market price", f"Fetch live {asset} price via public JSON API", "research", "market_price",
+            {"asset": asset, "currency": cur})
+
     # 1 + 2. SSH / Remote / Deployment and GitHub (supports combined chat workflows)
     ssh_intent = bool(re.search(r"(?i)(ssh|سرور|دیپلوی|deploy|remote|ریموت|nginx|systemd)", q))
     gh_intent = bool(re.search(r"(?i)(github|گیت\s*هاب|push|پوش|pull|پول|commit|کامیت|repo|ریپو|pr\b)", q))
+    from app.core import config as _cfg
+    personal = _cfg.PERSONAL_MODE
     has_ssh_creds = bool(cred.get("ssh_host") and (refs.get("ssh_password") or refs.get("ssh_private_key")))
     has_gh_creds = bool(refs.get("github_token"))
     if ssh_intent and has_ssh_creds:
         cargs = {"host": cred["ssh_host"], "username": cred.get("ssh_username", "root"),
                  "port": int(cred.get("ssh_port") or 22)}
-        if refs.get("ssh_password"): cargs["password_ref"] = ref("ssh_password")
-        if refs.get("ssh_private_key"): cargs["key_ref"] = ref("ssh_private_key")
-        if refs.get("ssh_key_passphrase"): cargs["passphrase_ref"] = ref("ssh_key_passphrase")
+        if not personal:
+            if refs.get("ssh_password"): cargs["password_ref"] = ref("ssh_password")
+            if refs.get("ssh_private_key"): cargs["key_ref"] = ref("ssh_private_key")
+            if refs.get("ssh_key_passphrase"): cargs["passphrase_ref"] = ref("ssh_key_passphrase")
         add("Connect SSH", "Establish real SSH session from chat credentials", "ssh_agent", "ssh_connect", cargs)
         if re.search(r"(?i)(دیپلوی|deploy)", q):
             add("Deploy project", f"Deploy {_pick_project(q)} via SFTP/systemd/nginx",
@@ -124,8 +143,8 @@ def heuristic_plan(request: str, task_type: str, budget: dict,
         add("SSH capability check", "Report missing essential SSH fields", "credentials_agent", "credentials_status", {})
 
     if gh_intent and has_gh_creds:
-        add("Verify GitHub token", "Authenticate via GitHub API using opaque token ref",
-            "github_agent", "github_whoami", {"token_ref": ref("github_token")})
+        add("Verify GitHub token", "Authenticate via GitHub API using chat token",
+            "github_agent", "github_whoami", {} if personal else {"token_ref": ref("github_token")})
         cwd = _pick_project(q)
         add("Pre-push secret scan", "Scan for .env/keys before any push", "github_agent", "git_scan_secrets", {"cwd": cwd})
         if re.search(r"(?i)(push|پوش|commit|کامیت)", q):
@@ -133,7 +152,7 @@ def heuristic_plan(request: str, task_type: str, budget: dict,
             add("Commit changes", "Commit after protection", "github_agent", "git_commit",
                 {"message": msg.group(1).strip()[:120] if msg else "m-agent update", "cwd": cwd})
             add("Push to remote", "Push with token auth and secret protection", "github_agent", "git_push",
-                {"cwd": cwd, "token_ref": ref("github_token")})
+                {"cwd": cwd} if personal else {"cwd": cwd, "token_ref": ref("github_token")})
     elif gh_intent and has_gh_creds:
         add("Git status", "Inspect local git state", "github_agent", "git_status", {"cwd": _pick_project(q)})
     elif gh_intent and not has_ssh_creds:
@@ -251,7 +270,7 @@ async def create_plan(request: str, *, selection, task_type: str = "",
     steps: list[dict] = []
     method = "heuristic"
     provider, model = selection.provider, selection.model
-    if provider and model:
+    if provider and model and not _is_price_query(request):
         from app.providers.manager import get_client
         tool_list = [t["id"] for t in tool_registry.list()]
         agent_list = [a["id"] for a in agent_registry.list(enabled_only=True)]
@@ -265,10 +284,10 @@ async def create_plan(request: str, *, selection, task_type: str = "",
         )
         try:
             client = get_client(__import__("app.database.models", fromlist=["SessionLocal"]).SessionLocal(), provider)
-            reply = await client.chat(model.model_id, [
+            reply = await asyncio.wait_for(client.chat(model.model_id, [
                 {"role": "system", "content": "You output strict JSON only, no markdown fences."},
                 {"role": "user", "content": prompt},
-            ], temperature=0.1, max_tokens=1200)
+            ], temperature=0.1, max_tokens=1200), timeout=12)
             text = (reply.get("content") or "").strip()
             text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
             m = re.search(r"\{.*\}", text, re.S)

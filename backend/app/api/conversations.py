@@ -110,6 +110,8 @@ def delete_conversation(conv_id: str, db: Session = Depends(get_db)):
     db.query(Task).filter(Task.conversation_id == conv_id).delete(synchronize_session=False)
     db.delete(c)  # cascades messages
     db.commit()
+    from app.core.credentials import credentials
+    credentials.purge(conversation_id=conv_id)
     _scrub_logs(conv_id, run_ids)
     return {"deleted": True}
 

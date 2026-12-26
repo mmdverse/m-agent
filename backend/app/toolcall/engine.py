@@ -54,7 +54,7 @@ class UniversalToolCallingEngine:
         by_id = {d.id: d for d in descriptors}
         if req.mode is None and hasattr(req.client, "chat") and hasattr(req.client, "stream_chat"):
             try:
-                mode = await resolve_tool_call_mode(req.client, req.model_id)
+                mode = await resolve_tool_call_mode(req.client, req.model_id, capabilities=req.capabilities)
             except Exception:
                 mode = ToolCallMode.NATIVE_OPENAI
 

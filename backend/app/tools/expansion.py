@@ -42,7 +42,7 @@ def register_expansion_tools(reg) -> None:
       handler=lambda a, c: {"purged": credentials.purge(run_id=c.get("run_id"), conversation_id=c.get("conversation_id"))})
 
     # ===== SSH Agent & Remote Terminal =====
-    S("ssh_connect", "SSH Connect", "Establish a real Paramiko SSH connection using opaque credential refs",
+    S("ssh_connect", "SSH Connect", "Establish a real Paramiko SSH connection; chat credentials are attached automatically, password_ref accepts an opaque ref or inline password in personal mode",
       {"host": {"type": "string"}, "username": {"type": "string"}, "port": {"type": "integer"},
        "password_ref": {"type": "string"}, "key_ref": {"type": "string"}, "passphrase_ref": {"type": "string"},
        "saved_connection_id": {"type": "string"}, "timeout": {"type": "integer"}, "retries": {"type": "integer"}},
