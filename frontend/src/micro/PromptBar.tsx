@@ -757,7 +757,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
       ) : null}
 
       <div
-        className="relative isolate flex cursor-text flex-col gap-[18px] px-2.5 pt-4 pb-2.5 shadow-[inset_0_0_0_1px_light-dark(color-mix(in_srgb,var(--pb-ink)_8%,transparent),transparent),inset_0_1px_0_light-dark(rgb(255_255_255/5%),transparent),0_1px_2px_rgb(0_0_0/8%),0_6px_16px_-6px_rgb(0_0_0/16%)] has-[textarea:focus-visible]:[outline:1px_solid_color-mix(in_srgb,var(--pb-ink)_10%,transparent)] has-[textarea:focus-visible]:-outline-offset-1 [background:var(--pb-bg)] [border-radius:var(--pb-radius)]"
+        className="relative isolate flex cursor-text flex-col gap-[18px] px-2.5 pt-4 pb-2.5 shadow-[inset_0_0_0_1px_light-dark(color-mix(in_srgb,var(--pb-ink)_8%,transparent),transparent),inset_0_1px_0_light-dark(rgb(255_255_255/5%),transparent),0_1px_2px_rgb(0_0_0/8%),0_6px_16px_-6px_rgb(0_0_0/16%)] [background:var(--pb-bg)] [border-radius:var(--pb-radius)]"
         role="presentation"
         onPointerDown={e => {
           if (e.target === e.currentTarget || e.target === inputRef.current) closeMenus();

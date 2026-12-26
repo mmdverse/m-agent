@@ -32,6 +32,8 @@ body {
 }
 ::selection { background: var(--accent-soft); color: var(--accent-ink); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Composer text input must not show the global focus ring rectangle. */
+textarea:focus, textarea:focus-visible { outline: none; box-shadow: none; }
 ::-webkit-scrollbar { width: 7px; height: 7px; }
 ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--border) 85%, var(--muted)); border-radius: 99px; }
 ::-webkit-scrollbar-track { background: transparent; }
