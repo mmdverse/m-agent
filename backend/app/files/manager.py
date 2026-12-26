@@ -8,12 +8,47 @@ from app.core.events import events
 from app.core.security import check_permission
 from app.database.models import FileRecord, SessionLocal, Project, utcnow
 
-SUPPORTED_EXT = {
-    ".txt", ".md", ".json", ".xml", ".html", ".css", ".js", ".ts", ".jsx", ".tsx",
-    ".py", ".sh", ".csv", ".xlsx", ".docx", ".pdf", ".zip", ".yaml", ".yml", ".svg",
+# Broad format support: every common image, document, spreadsheet, media, archive,
+# code and data format is accepted. Only executable/binary hazards are blocked.
+IMAGE_EXT = {
+    ".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".webp", ".gif", ".bmp", ".tif", ".tiff",
+    ".avif", ".heic", ".heif", ".ico", ".svg", ".ppm", ".pgm", ".pbm", ".pnm",
 }
-TEXT_EXT = {".txt", ".md", ".json", ".xml", ".html", ".css", ".js", ".ts", ".jsx",
-            ".tsx", ".py", ".sh", ".csv", ".yaml", ".yml", ".svg"}
+DOCUMENT_EXT = {
+    ".pdf", ".docx", ".doc", ".xlsx", ".xls", ".xlsm", ".csv", ".tsv", ".pptx", ".ppt",
+    ".odt", ".ods", ".odp", ".rtf", ".epub", ".mobi", ".txt", ".md", ".markdown", ".rst",
+    ".tex", ".json", ".jsonl", ".ndjson", ".xml", ".yaml", ".yml", ".toml", ".ini", ".conf",
+    ".html", ".htm", ".css", ".scss", ".less", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
+    ".py", ".ipynb", ".sh", ".bash", ".zsh", ".sql", ".log", ".env", ".gitignore", ".dockerfile",
+    ".java", ".c", ".h", ".cpp", ".hpp", ".cs", ".go", ".rs", ".rb", ".php", ".swift", ".kt",
+    ".r", ".m", ".vue", ".svelte", ".graphql", ".proto", ".tf", ".nix",
+}
+MEDIA_EXT = {
+    ".mp3", ".wav", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".flac", ".wma", ".aiff", ".amr",
+    ".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".3gp", ".mpeg", ".mpg", ".wmv", ".flv",
+}
+ARCHIVE_EXT = {".zip", ".tar", ".gz", ".tgz", ".bz2", ".tbz2", ".xz", ".txz", ".7z", ".rar", ".zst"}
+SUPPORTED_EXT = IMAGE_EXT | DOCUMENT_EXT | MEDIA_EXT | ARCHIVE_EXT
+BLOCKED_EXT = {".exe", ".dll", ".bat", ".cmd", ".com", ".msi", ".scr", ".pif", ".cpl",
+               ".so", ".dylib", ".sys", ".drv", ".apk", ".ipa", ".jar", ".class"}
+TEXT_EXT = {
+    ".txt", ".md", ".markdown", ".rst", ".json", ".jsonl", ".ndjson", ".xml", ".html", ".htm",
+    ".css", ".scss", ".less", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".py", ".sh",
+    ".bash", ".zsh", ".csv", ".tsv", ".yaml", ".yml", ".toml", ".ini", ".conf", ".sql",
+    ".log", ".svg", ".tex", ".java", ".c", ".h", ".cpp", ".hpp", ".cs", ".go", ".rs",
+    ".rb", ".php", ".swift", ".kt", ".r", ".vue", ".svelte", ".env",
+}
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+
+
+def categorize(ext: str) -> str:
+    ext = (ext or "").lower()
+    if ext in IMAGE_EXT: return "image"
+    if ext in DOCUMENT_EXT: return "document"
+    if ext in MEDIA_EXT: return "audio" if ext in {".mp3", ".wav", ".ogg", ".oga", ".opus", ".m4a",
+                                                   ".aac", ".flac", ".wma", ".aiff", ".amr"} else "video"
+    if ext in ARCHIVE_EXT: return "archive"
+    return "other"
 
 
 class FileManager:
@@ -54,6 +89,7 @@ class FileManager:
             "mime_type": mimetypes.guess_type(p.name)[0] or ("directory" if p.is_dir() else "application/octet-stream"),
             "extension": p.suffix.lower(), "modified": __import__("datetime").datetime.fromtimestamp(st.st_mtime).isoformat(),
             "previewable": p.is_file() and p.suffix.lower() in TEXT_EXT,
+            "category": categorize(p.suffix.lower()),
         }
 
     def read(self, path: str, *, max_chars: int = 200000) -> dict:
@@ -61,13 +97,15 @@ class FileManager:
         if p.is_dir():
             raise IsADirectoryError(path)
         ext = p.suffix.lower()
-        if ext in TEXT_EXT:
-            text = p.read_text(encoding="utf-8", errors="replace")
+        if ext in TEXT_EXT or ext in {".doc", ".xls", ".ppt", ".odt", ".ods", ".odp", ".rtf", ".epub"}:
+            text = p.read_text(encoding="utf-8", errors="replace") if ext in TEXT_EXT else self.extract_text(p)
             truncated = len(text) > max_chars
-            return {"path": self.rel(p), "type": "text", "content": text[:max_chars], "truncated": truncated}
-        if ext in {".docx", ".xlsx", ".pdf"}:
-            return {"path": self.rel(p), "type": "binary", "extracted": self.extract_text(p)[:max_chars]}
-        return {"path": self.rel(p), "type": "binary", "size": p.stat().st_size}
+            return {"path": self.rel(p), "type": "text" if ext in TEXT_EXT else "binary",
+                    "content": text[:max_chars] if ext in TEXT_EXT else None,
+                    "extracted": text[:max_chars] if ext not in TEXT_EXT else None,
+                    "size": p.stat().st_size, "truncated": truncated}
+        return {"path": self.rel(p), "type": "binary", "size": p.stat().st_size,
+                "category": categorize(ext)}
 
     def extract_text(self, p: Path) -> str:
         ext = p.suffix.lower()
@@ -87,6 +125,30 @@ class FileManager:
                     return "\n".join(page.extract_text() or "" for page in reader.pages)
                 except ImportError:
                     return "[PDF text extraction requires pypdf; install locally in the isolated venv]"
+            if ext == ".pptx":
+                from pptx import Presentation
+                prs = Presentation(str(p))
+                return "\n".join("\n".join(sh.text for sh in slide.shapes if sh.has_text_frame and sh.text.strip())
+                                 for slide in prs.slides)
+            if ext == ".xls":
+                import xlrd
+                book = xlrd.open_workbook(str(p))
+                return "\n".join("\t".join(str(c.value) for c in sheet.row(i))
+                                 for sheet in book.sheets() for i in range(sheet.nrows))
+            if ext in {".odt", ".ods", ".odp"}:
+                import zipfile, re as _re, xml.etree.ElementTree as ET
+                with zipfile.ZipFile(str(p)) as zf:
+                    names = [n for n in zf.namelist() if n.startswith("content.xml")]
+                    if names:
+                        root = ET.fromstring(zf.read(names[0]))
+                        return " ".join(_re.sub(r"\s+", " ", t).strip() for t in root.itertext() if t and t.strip())
+            if ext == ".rtf":
+                import re as _re
+                raw = p.read_text(encoding="latin-1", errors="replace")
+                cleaned = _re.sub(r"\\([a-z]+-?[0-9]*\s?|[{}*])", "", raw)
+                return _re.sub(r"\s+", " ", cleaned).strip()
+        except ImportError:
+            return f"[Text extraction for {ext} requires an optional local parser library]"
         except Exception as e:
             return f"[Extraction error: {e}]"
         return ""
@@ -165,8 +227,13 @@ class FileManager:
         target = folder / safe
         if target.exists():
             target = folder / f"{uuid.uuid4().hex[:6]}_{safe}"
-        if target.suffix.lower() and target.suffix.lower() not in SUPPORTED_EXT:
-            raise ValueError(f"Unsupported file type: {target.suffix}")
+        ext = target.suffix.lower()
+        if ext in BLOCKED_EXT:
+            raise ValueError(f"Blocked executable file type: {ext}")
+        if data and len(data) > MAX_UPLOAD_BYTES:
+            raise ValueError(f"File too large (max {MAX_UPLOAD_BYTES // (1024 * 1024)} MB)")
+        # Any non-executable format is accepted — including every image, document,
+        # spreadsheet, audio/video and archive format, even uncommon extensions.
         target.write_bytes(data)
         self._index(target)
         return self.info(target)

@@ -1,6 +1,6 @@
 """Dynamic planner: LLM-generated task graph with deterministic evidence-based fallback."""
 from __future__ import annotations
-import asyncio, json, re, uuid
+import asyncio, json, os, re, uuid
 from typing import Any
 from app.agent.registry import registry as agent_registry
 from app.core import config
@@ -85,7 +85,8 @@ def _is_price_query(q: str) -> bool:
 
 def heuristic_plan(request: str, task_type: str, budget: dict,
                    project_id: str | None = None, *, cred: dict | None = None,
-                   attachments: list[str] | None = None) -> list[dict]:
+                   attachments: list[str] | None = None,
+                   image_inline: bool = False) -> list[dict]:
     """Build a real executable graph from detected intent without an LLM."""
     q = (request or "").strip()
     cred = cred or {}
@@ -171,6 +172,36 @@ def heuristic_plan(request: str, task_type: str, budget: dict,
         else:
             add("Vision capabilities", "No reference image found; report available Vision support",
                 "vision_agent", "multimodal_capabilities", {})
+
+    # 3b. Direct analysis of a file attached to the chat message (any format)
+    elif any_attached:
+        from app.files.manager import categorize
+        _ext = os.path.splitext(any_attached)[1].lower()
+        _cat = categorize(_ext)
+        if _cat == "image":
+            if re.search(r"(?i)(ocr|متن\s*تصویر|بخوان\s*تصویر|read text)", q):
+                add("OCR on attached image", f"Real OCR on {any_attached}", "ocr_agent",
+                    "ocr_extract", {"path": any_attached})
+            elif image_inline:
+                # The image is sent inline to the chosen model; no separate vision
+                # model/tool is needed, so the model answers directly.
+                add("Analyze attached image", f"Analyze attached image {any_attached} directly",
+                    "vision_agent", None, {})
+            else:
+                add("Analyze attached image", f"Real Vision analysis of {any_attached}", "vision_agent",
+                    "vision_analyze", {"path": any_attached, "prompt": q})
+        elif _cat == "document" or _ext in {".xls", ".doc", ".ppt", ".odt", ".ods", ".odp", ".rtf"}:
+            add("Read attached document", f"Real structured read of {any_attached}",
+                "document_agent", "document_read", {"path": any_attached})
+            if re.search(r"(?i)(table|جدول|stretch|excel|sheet|ورق|آمار)", q) or _ext in {".xlsx", ".xls", ".csv", ".tsv", ".ods"}:
+                add("Extract document tables", "Extract structured tables",
+                    "document_agent", "document_tables", {"path": any_attached})
+            if re.search(r"(?i)(summar|خلاصه)", q):
+                add("Summarize attached document", "Grounded summary with citations",
+                    "document_agent", "document_summarize", {"path": any_attached})
+        else:
+            add("Inspect attached file", f"Route {any_attached} to its real analyzer",
+                "vision_agent", "multimodal_understand", {"path": any_attached, "prompt": q})
 
     # 4. OCR / Vision
     elif re.search(r"(?i)(ocr|متن\s*تصویر|بخوان\s*تصویر|read text from image|vision|تجزیه\s*تصویر|تصویر)", q):
@@ -282,6 +313,9 @@ async def create_plan(request: str, *, selection, task_type: str = "",
             "Prefer 1-6 concrete steps; use parallel_group for independent steps; depends_on holds indices of prior steps. "
             "Never invent capabilities. Request: " + request[:3000]
         )
+        if attachments:
+            prompt += ("\nAttached workspace files (use these exact paths directly; do not ask the user for a path): "
+                       + ", ".join(attachments[:8]))
         try:
             client = get_client(__import__("app.database.models", fromlist=["SessionLocal"]).SessionLocal(), provider)
             reply = await asyncio.wait_for(client.chat(model.model_id, [
@@ -301,7 +335,8 @@ async def create_plan(request: str, *, selection, task_type: str = "",
                               run_id=run_id, agent="planner", status="warning", component="planner")
     if not steps:
         steps = heuristic_plan(request, task_type or infer_task_type(request), budget, project_id,
-                               cred=credential_summary, attachments=attachments)
+                               cred=credential_summary, attachments=attachments,
+                               image_inline=bool(model and (model.capabilities or {}).get("image_input") is not False))
         method = "heuristic"
     # Always guarantee a final natural-language synthesis step.
     # Without it, orchestrator falls back to dumping raw tool JSON as the answer.

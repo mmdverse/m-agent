@@ -42,9 +42,26 @@ class Orchestrator:
                     conv.model_id = req.model_id
                 conv.auto_model = req.auto_model
                 conv.updated_at = utcnow()
+            # Resolve real metadata for every attachment so the chat UI can render
+            # file cards/thumbnails and the agent receives exact workspace paths.
+            from app.files.manager import files as _files
+            attached_files = []
+            for _path in (req.attachments or []):
+                try:
+                    _info = _files.info(_files.resolve(_path, must_exist=True))
+                    attached_files.append({
+                        "path": _info["path"], "name": _info["name"],
+                        "extension": _info["extension"], "mime_type": _info["mime_type"],
+                        "size": _info["size"], "category": _info["category"],
+                        "url": f"/api/files/download?path={__import__('urllib.parse', fromlist=['quote']).quote(_info['path'])}",
+                    })
+                except Exception:
+                    attached_files.append({"path": _path, "name": str(_path).split("/")[-1],
+                                           "extension": "", "mime_type": "", "size": 0,
+                                           "category": "other", "url": ""})
             db.add(Message(id=uuid.uuid4().hex[:16], conversation_id=conv.id, role="user",
                            content=req.message, run_id=run_id,
-                           metadata_json={"attachments": req.attachments}))
+                           metadata_json={"attachments": req.attachments, "files": attached_files}))
             task = Task(id=run_id, conversation_id=conv.id, project_id=req.project_id or conv.project_id,
                         request=req.message, status="queued")
             db.add(task)

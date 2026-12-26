@@ -10,6 +10,7 @@ import { Orb } from '../animations/Orb'
 import PromptBar, { type PromptBarSource } from '../micro/PromptBar'
 import SwarmCursor from '../reactbits/SwarmCursor'
 import { ActivityPanel, TaskTimeline } from '../components/Timeline'
+import { AttachmentStrip, normalizeAttachments, type AttachmentInfo } from '../components/Attachments'
 import type { Message } from '../types'
 
 const suggestions = [
@@ -36,6 +37,7 @@ export const ChatPage: React.FC = () => {
   const endRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const uploadResolve = useRef<((files: string[]) => void) | null>(null)
+  const fileMeta = useRef<Record<string, AttachmentInfo>>({})
   const busyRef = useRef(false)
   // Instant scroll in rAF: smooth scroll restarted per delta is a major source of chat stutter.
   const scrollToBottom = useCallback(() => {
@@ -64,7 +66,9 @@ export const ChatPage: React.FC = () => {
     busyRef.current = true
     setBusy(true); setStartedAt(Date.now()); setElapsed(0); setAtBottom(true)
     clearStream()
-    const local: Message = { id: 'tmp-' + Date.now(), role: 'user', content, created_at: new Date().toISOString() }
+    const local: Message = { id: 'tmp-' + Date.now(), role: 'user', content,
+      metadata: { files: attachments.map(p => fileMeta.current[p] || { path: p }) },
+      created_at: new Date().toISOString() }
     setMessages(prev => [...prev, local])
     try {
       const res = await post('/conversations/chat', {
@@ -107,14 +111,25 @@ export const ChatPage: React.FC = () => {
     setBusy(false); clearStream()
   }
   const upload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const f = e.target.files?.[0]; if (!f) return
-    const fd = new FormData(); fd.append('file', f)
-    let uploaded: string[] = []
-    try {
-      const r = await fetch('/api/files/upload', { method: 'POST', body: fd }).then(r => r.json())
-      if (r.path) { uploaded = [r.path]; toast(`${f.name} ✓`, 'ok') }
-      else toast(r.detail || (lang === 'fa' ? 'بارگذاری ناموفق' : 'Upload failed'), 'err')
-    } catch (err: any) { toast(err.message, 'err') }
+    const picked = Array.from(e.target.files || [])
+    if (!picked.length) return
+    const uploaded: string[] = []
+    for (const f of picked) {
+      const fd = new FormData(); fd.append('file', f)
+      try {
+        const resp = await fetch('/api/files/upload', { method: 'POST', body: fd })
+        const r = await resp.json()
+        if (r.path) {
+          uploaded.push(r.path)
+          fileMeta.current[r.path] = {
+            path: r.path, name: r.name || f.name, extension: r.extension || '',
+            mime_type: r.mime_type || f.type, size: r.size ?? f.size,
+            category: r.category || '', url: `/api/files/download?path=${encodeURIComponent(r.path)}`,
+          }
+          toast(`${f.name} ✓`, 'ok')
+        } else toast(r.detail || (lang === 'fa' ? 'بارگذاری ناموفق' : 'Upload failed'), 'err')
+      } catch (err: any) { toast(err.message, 'err') }
+    }
     uploadResolve.current?.(uploaded)
     uploadResolve.current = null
     e.target.value = ''
@@ -193,6 +208,7 @@ export const ChatPage: React.FC = () => {
               m.role === 'user'
                 ? 'text-white bg-gradient-to-br from-[#3B424F] to-[#252A33] rounded-ee-md'
                 : 'surface-2 rounded-es-md'}`}>
+              {m.role === 'user' && <AttachmentStrip files={normalizeAttachments(m.metadata)} dark={dark}/>}
               {m.role === 'user'
                 ? <div className="text-sm whitespace-pre-wrap break-words leading-relaxed">{m.content}</div>
                 : <>

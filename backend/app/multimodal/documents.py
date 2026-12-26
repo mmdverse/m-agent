@@ -55,8 +55,40 @@ class DocumentEngine:
                 rows = list(reader)
             return {"type": "csv", "path": path, "headers": rows[0] if rows else [],
                     "rows": rows[1:][:5000], "text": "\n".join("\t".join(r) for r in rows)[:max_chars]}
-        if ext in (".txt", ".md", ".json", ".xml", ".html", ".py", ".js", ".ts"):
-            content = p.read_text(encoding="utf-8", errors="replace")
+        if ext == ".xls":
+            import xlrd
+            book = xlrd.open_workbook(str(p))
+            sheets = {}
+            for sh in book.sheets():
+                sheets[sh.name] = [[str(sh.cell_value(r, c)) for c in range(sh.ncols)]
+                                   for r in range(min(sh.nrows, 2000))]
+            text = "\n".join("\n".join("\t".join(r) for r in rows) for rows in sheets.values())
+            return {"type": "xls", "path": path, "sheets": sheets,
+                    "text": text[:max_chars], "truncated": len(text) > max_chars}
+        if ext == ".tsv":
+            with p.open(encoding="utf-8-sig", errors="replace", newline="") as f:
+                reader = csv.reader(f, delimiter="\t")
+                rows = list(reader)
+            return {"type": "tsv", "path": path, "headers": rows[0] if rows else [],
+                    "rows": rows[1:][:5000], "text": "\n".join("\t".join(r) for r in rows)[:max_chars]}
+        if ext in {".odt", ".ods", ".odp"}:
+            import zipfile, re as _re, xml.etree.ElementTree as ET
+            with zipfile.ZipFile(str(p)) as zf:
+                root = ET.fromstring(zf.read("content.xml"))
+                text = " ".join(_re.sub(r"\s+", " ", t).strip() for t in root.itertext() if t and t.strip())
+            return {"type": ext.lstrip("."), "path": path, "text": text[:max_chars], "truncated": len(text) > max_chars}
+        if ext == ".rtf":
+            import re as _re
+            raw = p.read_text(encoding="latin-1", errors="replace")
+            text = _re.sub(r"\s+", " ", _re.sub(r"\\([a-z]+-?[0-9]*\s?|[{}*])", "", raw)).strip()
+            return {"type": "rtf", "path": path, "text": text[:max_chars], "truncated": len(text) > max_chars}
+        # Every remaining safe text/data format (json, yaml, csv, logs, source code, ...)
+        from app.files.manager import TEXT_EXT
+        if ext in TEXT_EXT or ext in {".doc", ".ppt", ".epub", ".mobi"}:
+            if ext in TEXT_EXT:
+                content = p.read_text(encoding="utf-8", errors="replace")
+            else:
+                content = files.extract_text(p)
             return {"type": "text", "path": path, "text": content[:max_chars], "truncated": len(content) > max_chars}
         raise ValueError(f"Unsupported document type: {ext}")
 

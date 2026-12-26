@@ -23,7 +23,7 @@ DEFAULT_CAPS = {
 
 # Only hints — real tests below override/confirm them
 NAME_HINTS = [
-    (r"(?i)(vision|vl|4o|4\.1|gemini|claude-3|claude-sonnet|qwen-vl|llava|pixtral|internvl)", {"image_input": True}),
+    (r"(?i)(vision|vl|gpt-4o|gpt-4\.1|gpt-5|gemini|claude-[a-z]+-[3-9]|claude-sonnet|qwen-vl|llava|pixtral|internvl)", {"image_input": True}),
     (r"(?i)(whisper|transcribe|audio|speech)", {"audio_input": True}),
     (r"(?i)(tts|speech|audio)", {"audio_output": True}),
 ]
