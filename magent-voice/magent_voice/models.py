@@ -48,7 +48,7 @@ SPECS: dict[str, ModelSpec] = {
     "asr_multi": ModelSpec(
         "asr_multi", "asr-models", "sherpa-onnx-whisper-tiny.tar.bz2",
         ("tiny-encoder.int8.onnx", "tiny-decoder.int8.onnx", "tiny-tokens.txt"),
-        104.0, "asr", "MIT",
+        99.0, "asr", "MIT",
         url=_gh("asr-models", "sherpa-onnx-whisper-tiny.tar.bz2")),
     # 6.9M NeMo FastConformer CTC: lightweight Persian ASR, 11.7 MB int8 (~14 MB on disk).
     "asr_fa_lite": ModelSpec(
@@ -183,21 +183,28 @@ def install_model(model_id: str, *, force: bool = False) -> dict:
     tmp = CACHE_DIR / (spec.archive + ".part")
     _download(url, tmp)
     if spec.archive.endswith(".tar.bz2"):
+        # Extract only required files (+ espeak-ng-data for TTS). Sherpa-onnx
+        # archives also bundle fp32 weights, testdata and duplicate folders;
+        # skipping them saves ~150 MB of phone storage.
+        wanted = {Path(r).name for r in spec.required}
         with tarfile.open(tmp, "r:bz2") as tf:
-            members = tf.getmembers()
-            tops = {m.name.split("/")[0] for m in members if "/" in m.name}
-            prefix = next(iter(tops)) + "/" if len(tops) == 1 else ""
-            for m in members:
+            for m in tf.getmembers():
                 if m.issym() or m.islnk():
                     continue
-                name = m.name[len(prefix):] if prefix and m.name.startswith(prefix) else m.name
-                rel = Path(name)
-                if not rel.parts or ".." in rel.parts:
+                rel = Path(m.name)
+                parts = rel.parts
+                # Strip a single leading archive folder if present.
+                if len(parts) > 1 and parts[0] not in wanted and parts[0] != "espeak-ng-data":
+                    rel = Path(*parts[1:])
+                if ".." in rel.parts or not rel.parts:
+                    continue
+                is_data = spec.kind == "tts" and (rel.parts[0] == "espeak-ng-data")
+                if rel.name not in wanted and not is_data:
                     continue
                 m.name = str(rel)
                 tf.extract(m, dest, filter="data")
     else:
-        shutil.copy2(tmp, dest / spec.archive)
+        shutil.copy2(tmp, dest / (spec.required[0] if spec.kind == "vad" or model_id == "tts_fa_mana" else spec.archive))
     tmp.unlink(missing_ok=True)
 
     # Mana on HF ships only the ONNX + JSON; link espeak-ng-data & tokens from amir.
