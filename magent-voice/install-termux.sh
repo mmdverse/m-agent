@@ -15,6 +15,7 @@ pkg install -y python python-onnxruntime espeak-ng pulseaudio termux-api
 echo "[2/7] Start local PulseAudio with Android SLES capture module"
 pulseaudio --start --exit-idle-time=-1 2>/dev/null || true
 pactl load-module module-sles-source 2>/dev/null || true
+pactl load-module module-sles-sink 2>/dev/null || true
 
 echo "[3/7] Isolated Python venv with access to Termux system site-packages"
 if [ ! -d .venv ]; then
@@ -44,6 +45,7 @@ if [ -d "$BOOT_DIR" ] || command -v termux-boot >/dev/null 2>&1; then
 #!/data/data/com.termux/files/usr/bin/bash
 pulseaudio --start --exit-idle-time=-1 2>/dev/null || true
 pactl load-module module-sles-source 2>/dev/null || true
+pactl load-module module-sles-sink 2>/dev/null || true
 nohup "$HERE/start-voice.sh" > "$HERE/voice-service.log" 2>&1 &
 EOF
     chmod +x "$BOOT_DIR/magent-voice.sh"
