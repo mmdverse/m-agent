@@ -67,4 +67,12 @@ if [[ -f "$ROOT/frontend/package.json" ]] && command -v npm >/dev/null 2>&1; the
     (cd "$ROOT/frontend" && npm run build)
   fi
 fi
-echo "◆ Setup complete. Run: ./scripts/start.sh"
+if [[ -f "$ROOT/magent-voice/install-termux.sh" ]]; then
+  echo "◆ Setting up 100% local voice engine (magent-voice) ..."
+  if [[ "$TERMUX" == "1" ]]; then
+    bash "$ROOT/magent-voice/install-termux.sh" || echo "  ! Voice setup failed; see magent-voice output above" >&2
+  else
+    echo "  Voice installer targets Termux/ARM64; skipping on this host."
+  fi
+fi
+echo "◆ Setup complete. Run: ./scripts/start.sh  (also starts local voice service)"

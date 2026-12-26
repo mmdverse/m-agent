@@ -58,16 +58,7 @@ EOF
 fi
 
 echo "[7/7] Start local voice service now (ws://127.0.0.1:8766/voice-events)"
-# Replace any previous instance cleanly (idempotent re-install).
-pkill -f "[m]agent-voice/.venv/bin/python.*magent-voice serve" 2>/dev/null || true
-sleep 0.5
-nohup "$HERE/start-voice.sh" > "$HERE/voice-service.log" 2>&1 &
-sleep 2
-if grep -q "magent-voice local service" "$HERE/voice-service.log" 2>/dev/null; then
-  echo "Voice service running — the mic button in m-agent's chat box is ready."
-else
-  echo "Voice service did not start; see $HERE/voice-service.log"
-fi
+bash "$HERE/ensure-service.sh" || true
 
 echo "Done. Commands:"
 echo "  $HERE/start-voice.sh        # start/restart voice service (mic button + Orb)"

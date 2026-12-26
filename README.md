@@ -8,8 +8,8 @@ Built from the FINAL MASTER SPECIFICATION: multi-provider OpenAI-compatible Hub,
 
 ```bash
 cd ~/m-agent
-./scripts/setup.sh       # isolated .venv, deps, DB, frontend build
-./scripts/start.sh       # prints local URL (default http://127.0.0.1:8765)
+./scripts/setup.sh       # isolated .venv, deps, DB, frontend build + local voice engine (magent-voice)
+./scripts/start.sh       # prints local URL (default http://127.0.0.1:8765) and starts local voice service
 ./scripts/status.sh      # status, ports, PID, health
 ./scripts/doctor.sh      # diagnostics
 ./scripts/stop.sh        # stops only m-agent

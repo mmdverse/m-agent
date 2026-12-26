@@ -11,4 +11,8 @@ if pid_alive "$PID"; then
 else
   echo "m-agent is not running"
 fi
+if [[ -f "$ROOT/magent-voice/start-voice.sh" ]]; then
+  pkill -f "[m]agent-voice/.venv/bin/python.*magent-voice serve" 2>/dev/null || true
+  echo "local voice service stopped"
+fi
 rm -f "$PID_FILE" "$PORT_FILE"
