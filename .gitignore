@@ -23,3 +23,6 @@ workspace/temp/*
 !**/.gitkeep
 
 data/logs/*.jsonl
+
+data/magent.pid
+data/magent.port
