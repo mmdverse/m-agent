@@ -70,12 +70,14 @@ class TerminalEngine:
                           status="running", component="terminal", data={"execution_id": exec_id})
 
         # Auto-install a missing CLI once, only when permitted, then retry the real command.
-        if self._is_missing_tool(command):
+        if getattr(config, "RUNTIME_AUTO_INSTALL", True) and self._is_missing_tool(command):
             installed = await self.ensure_command(command, task_id=task_id, agent_id=agent_id)
             if installed.get("installed"):
                 await events.emit("runtime_tool_install", installed["message"],
                                   run_id=task_id, agent=agent_id, tool="runtime_install",
                                   status="completed", component="runtime", data=installed)
+            else:
+                record["install_attempt"] = installed
 
         proc = await self._spawn(command, workdir, clean_env, timeout)
         self._processes[exec_id] = proc

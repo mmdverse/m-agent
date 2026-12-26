@@ -201,14 +201,23 @@ class BrowserEngine:
         if tab.mode == "playwright":
             from playwright.async_api import async_playwright
             pw = await async_playwright().start()
-            browser = await pw.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"], proxy=self._pw_proxy())
-            page = await browser.new_page()
-            await page.goto(tab.url, wait_until="domcontentloaded")
-            await page.click(selector)
-            html = await page.content()
-            self._parse_html(tab, html, page.url, 200)
-            await browser.close()
-            await pw.stop()
+            try:
+                browser = await pw.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"], proxy=self._pw_proxy())
+                page = await browser.new_page()
+                await page.goto(tab.url, wait_until="domcontentloaded", timeout=20000)
+                try:
+                    async with page.expect_navigation(wait_until="domcontentloaded", timeout=15000):
+                        await page.click(selector, timeout=8000, no_wait_after=True)
+                except Exception:
+                    await page.click(selector, timeout=8000, no_wait_after=True)
+                html = await page.content()
+                self._parse_html(tab, html, page.url, 200)
+                if page.url != (tab.history[tab.index] if tab.history else ""):
+                    tab.history = tab.history[:tab.index + 1] + [page.url]
+                    tab.index = len(tab.history) - 1
+                await browser.close()
+            finally:
+                await pw.stop()
             return tab.snapshot()
         # Honest HTTP-mode fallback: resolve selector as exact link text or href
         matches = [l for l in tab.links if selector in (l["text"], l["url"], selector)]
@@ -226,16 +235,50 @@ class BrowserEngine:
         tab = self._tab(tab_id)
         if tab.mode != "playwright":
             raise RuntimeError("Interactive form filling requires Playwright/Chromium; HTTP extraction mode is active")
+        from urllib.parse import urljoin
         from playwright.async_api import async_playwright
         pw = await async_playwright().start()
-        browser = await pw.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"], proxy=self._pw_proxy())
-        page = await browser.new_page()
-        await page.goto(tab.url, wait_until="domcontentloaded")
-        for k, v in fields.items():
-            await page.fill(f'[name="{k}"]', str(v))
-        await browser.close()
-        await pw.stop()
-        return {"submitted": action, "fields": list(fields.keys())}
+        try:
+            browser = await pw.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"], proxy=self._pw_proxy())
+            context = await browser.new_context()
+            page = await context.new_page()
+            await page.goto(tab.url, wait_until="domcontentloaded", timeout=20000)
+            for k, v in fields.items():
+                loc = page.locator(f'[name="{k}"]')
+                cnt = await loc.count()
+                if cnt == 0:
+                    raise ValueError(f"Form field '{k}' not found on {tab.url}")
+                first = loc.first
+                typ = (await first.get_attribute("type") or "").lower()
+                if typ in ("radio", "checkbox"):
+                    await loc.nth(0).check(timeout=8000) if str(v).lower() in ("true", "1", "on", "yes") else await loc.nth(0).uncheck(timeout=8000)
+                elif typ == "file":
+                    await first.set_input_files(str(v), timeout=8000)
+                elif await first.evaluate("el => el.tagName") == "SELECT":
+                    await first.select_option(str(v), timeout=8000)
+                else:
+                    await first.fill(str(v), timeout=8000)
+            submit = page.locator('form button:not([type="button"]):not([type="reset"]), form input[type="submit"], form input[type="image"]')
+            if await submit.count():
+                try:
+                    async with page.expect_navigation(wait_until="domcontentloaded", timeout=15000):
+                        await submit.first.click(timeout=8000, no_wait_after=True)
+                except Exception:
+                    pass
+                self._parse_html(tab, await page.content(), page.url, 200)
+                tab.history = tab.history[:tab.index + 1] + [page.url]
+                tab.index = len(tab.history) - 1
+                return {"submitted": action, "fields": list(fields.keys()),
+                        "url": page.url, "title": tab.title, "text": tab.text[:2000]}
+            # No submit button: perform a real HTTP request from the browser context.
+            target = urljoin(tab.url, action)
+            validate_public_url(target)
+            resp = await context.request.fetch(target, method=method, data=fields, timeout=15000)
+            body = (await resp.text())[:4000]
+            return {"submitted": target, "fields": list(fields.keys()),
+                    "status_code": resp.status, "text": body}
+        finally:
+            await pw.stop()
 
     async def scroll(self, direction: str = "down", *, tab_id: str | None = None) -> dict:
         tab = self._tab(tab_id)

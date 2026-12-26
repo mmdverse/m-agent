@@ -253,26 +253,26 @@ class ToolRegistry:
           {**p_url, "tab_id": {"type": "string"}}, ["url"], permission="network", category="browser", timeout=30,
           handler=lambda a, c: browser.navigate(a["url"], tab_id=a.get("tab_id"), run_id=c.get("run_id")))
         S("browser_back", "Browser Back", "Go back in browser history", {}, [], permission="network", category="browser",
-          handler=lambda a, c: browser.back(a.get("tab_id")))
+          handler=lambda a, c: browser.back(tab_id=a.get("tab_id")))
         S("browser_forward", "Browser Forward", "Go forward in browser history", {}, [], permission="network", category="browser",
-          handler=lambda a, c: browser.forward(a.get("tab_id")))
+          handler=lambda a, c: browser.forward(tab_id=a.get("tab_id")))
         S("browser_click", "Browser Click", "Click a link or element (interactive requires Playwright)",
           {"selector": {"type": "string"}, "tab_id": {"type": "string"}}, ["selector"],
-          permission="network", category="browser", timeout=30,
+          permission="network", category="browser", timeout=45,
           handler=lambda a, c: browser.click(a["selector"], tab_id=a.get("tab_id")))
         S("browser_type", "Browser Type", "Type into a form field (interactive requires Playwright)",
           {"selector": {"type": "string"}, "text": {"type": "string"}}, ["selector", "text"],
-          permission="network", category="browser", handler=lambda a, c: browser.type_text(a["selector"], a["text"], a.get("tab_id")))
+          permission="network", category="browser", handler=lambda a, c: browser.type_text(a["selector"], a["text"], tab_id=a.get("tab_id")))
         S("browser_scroll", "Browser Scroll", "Scroll the active page (interactive requires Playwright)",
           {"direction": {"type": "string"}}, [], permission="network", category="browser",
-          handler=lambda a, c: browser.scroll(a.get("direction", "down"), a.get("tab_id")))
+          handler=lambda a, c: browser.scroll(a.get("direction", "down"), tab_id=a.get("tab_id")))
         S("browser_screenshot", "Browser Screenshot", "Capture screenshot (requires verified Chromium)",
           {"path": {"type": "string"}}, ["path"], permission="network", category="browser", timeout=45,
-          handler=lambda a, c: browser.screenshot(a["path"], a.get("tab_id")))
+          handler=lambda a, c: browser.screenshot(a["path"], tab_id=a.get("tab_id")))
         S("browser_fill_form", "Browser Fill Form", "Fill and submit a form (requires Playwright)",
           {"action": {"type": "string"}, "fields": {"type": "object"}, "method": {"type": "string"}},
           ["action", "fields"], permission="network", category="browser",
-          handler=lambda a, c: browser.fill_form(a["action"], a["fields"], a.get("method", "POST"), a.get("tab_id")))
+          handler=lambda a, c: browser.fill_form(a["action"], a["fields"], method=a.get("method", "POST"), tab_id=a.get("tab_id")))
         S("browser_download", "Browser Download", "Download a file into the workspace",
           {**p_url, "dest": {"type": "string"}}, ["url"], permission="network", category="browser",
           handler=lambda a, c: browser.download(a["url"], a.get("dest", "uploads/download")))

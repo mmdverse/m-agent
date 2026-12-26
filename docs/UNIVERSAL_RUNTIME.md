@@ -62,14 +62,19 @@ or simulated output. Plain answers that are not tool JSON are accepted immediate
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `RUNTIME_CONTAINER` | `0` | Prefer container-first execution |
-| `RUNTIME_CONTAINER_ENGINE` | `auto` | `docker`, `podman` or `auto` |
-| `RUNTIME_IMAGE` | `python:3.12-slim` | Image for container execution |
-| `RUNTIME_NETWORK` | `none` | Container network mode |
-| `RUNTIME_CPU` / `RUNTIME_MEMORY` / `RUNTIME_PIDS` | `1` / `512m` / `128` | Container caps |
-| `RUNTIME_CPU_SECONDS` / `RUNTIME_FILE_MB` / `RUNTIME_MEMORY_MB` | `120` / `256` / `0` | POSIX rlimits (`0` disables AS cap) |
-| `RUNTIME_INSTALL_TIMEOUT` | `240` | Max seconds for CLI package install |
-| `RUNTIME_AUTO_INSTALL` | `1` | Allow missing-CLI auto-install |
+All flags are prefixed `M_AGENT_` in the environment (Python attributes in `app.core.config` drop the prefix).
+
+| Environment flag | Default | Meaning |
+| --- | --- | --- |
+| `M_AGENT_RUNTIME_CONTAINER` | `false` | Prefer container-first execution (uses `docker` or `podman` when present) |
+| `M_AGENT_RUNTIME_CONTAINER_IMAGE` | `python:3.12-slim` | Image for container execution |
+| `M_AGENT_RUNTIME_CONTAINER_NETWORK` | `false` | Container network enabled (`false` → `--network=none`) |
+| `M_AGENT_RUNTIME_MAX_CPU_SECONDS` | `300` | POSIX `RLIMIT_CPU` seconds |
+| `M_AGENT_RUNTIME_MAX_MEMORY_MB` | `1024` | POSIX `RLIMIT_AS` / container memory MB |
+| `M_AGENT_RUNTIME_MAX_FILE_MB` | `2048` | POSIX `RLIMIT_FSIZE` MB |
+| `M_AGENT_RUNTIME_LIMIT_MEMORY` | `true` | Enable address-space memory cap |
+| `M_AGENT_RUNTIME_INSTALL_TIMEOUT` | `420` | Max seconds for CLI package install |
+| `M_AGENT_RUNTIME_AUTO_INSTALL` | `true` | Allow missing-CLI auto-install via the device package manager |
 
 ## API & UI
 
@@ -94,4 +99,7 @@ or simulated output. Plain answers that are not tool JSON are accepted immediate
 - `tests/unit/test_universal_runtime.py`: real shell/streaming, ZIP extract, Python script,
   timeouts/exit codes/destructive guard, install builder, non-tool-calling model loop.
 - Practical live-backend tests verified real ZIP extraction, real Python execution with output
-  fed back to a model with **no native tool calling**, and UI runtime telemetry.
+  fed back to a model with **no native tool calling**, real Playwright browser navigation,
+  clicking links, real form submission (`https://httpbin.org/forms/post` → `/post`), tabs,
+  back/forward and screenshots, plus honest reporting when `nmap` auto-install is blocked by
+  missing package-manager permissions (`exit 100: Permission denied`) — no simulated success.
