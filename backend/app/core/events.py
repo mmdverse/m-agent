@@ -46,13 +46,10 @@ class EventBus:
             "data": json.loads(__import__("app.core.credentials", fromlist=["credentials"]).credentials.redact(
                 json.dumps(data or {}, ensure_ascii=False, default=str))) if data else {},
         }
-        # Persist real events (best-effort; never break execution due to logging)
+        # Persist real events off the event loop (best-effort; never break execution due to logging)
         if persist:
           try:
-              with SessionLocal() as db:
-                  db.add(ExecutionLog(level=level, component=component, run_id=run_id,
-                                      message=event["message"], data=event["data"]))
-                  db.commit()
+              await asyncio.to_thread(_persist_event, level, component, run_id, event["message"], event["data"])
           except Exception:
               pass
         targets = set(self._subs.get("global", set()))
@@ -82,6 +79,13 @@ class EventBus:
                     db.commit()
             except Exception:
                 pass
+
+
+def _persist_event(level: str, component: str, run_id: str | None, message: str, data: dict) -> None:
+    with SessionLocal() as db:
+        db.add(ExecutionLog(level=level, component=component, run_id=run_id,
+                            message=message, data=data))
+        db.commit()
 
 
 events = EventBus()

@@ -1,9 +1,9 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Plus, Copy, Clock, Cpu, Sparkles, Check, Paperclip, X,
   History, Activity, ChevronDown, ArrowDown, Brain, Zap, Search, Terminal, FileText, ShieldCheck } from 'lucide-react'
 import { get, post, del } from '../services/api'
-import { useApp } from '../stores/AppContext'
+import { useApp, useLive } from '../stores/AppContext'
 import { Btn, Card, Modal, Empty } from '../components/UI'
 import { Markdown } from '../components/Markdown'
 import { Orb } from '../animations/Orb'
@@ -19,7 +19,8 @@ const suggestions = [
 ]
 
 export const ChatPage: React.FC = () => {
-  const { tr, lang, events, streamText, reasoningText, clearStream, orbState, setActiveRunId, toast } = useApp()
+  const { tr, lang, clearStream, orbState, setActiveRunId, waitTaskDone, toast } = useApp()
+  const { events, streamText, reasoningText } = useLive()
   const [convs, setConvs] = useState<Conversation[]>([])
   const [active, setActive] = useState<Conversation | null>(null)
   const [messages, setMessages] = useState<Message[]>([])
@@ -48,8 +49,9 @@ export const ChatPage: React.FC = () => {
   }, [])
   useEffect(() => { load().catch(e => toast(e.message, 'err')) }, [load])
 
-  const scrollToBottom = useCallback((smooth = true) => {
-    endRef.current?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'end' })
+  // Instant scroll in rAF: smooth scroll restarted per delta is a major source of chat stutter.
+  const scrollToBottom = useCallback(() => {
+    requestAnimationFrame(() => endRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' }))
   }, [])
   const onScroll = () => {
     const el = scrollRef.current
@@ -90,25 +92,31 @@ export const ChatPage: React.FC = () => {
         auto_model: model === 'auto', attachments, stream: true,
       })
       setRunId(res.run_id); setActiveRunId(res.run_id)
-      await openConv(res.conversation_id)
-      // Poll real persisted task state until finished (live tokens arrive over WS)
-      let done = false
-      for (let i = 0; i < 180 && !done; i++) {
-        await new Promise(r => setTimeout(r, 1200))
-        const t = await get(`/tasks/${res.run_id}`).catch(() => null)
-        if (t && ['completed', 'failed', 'cancelled'].includes(t.status)) {
-          done = true
-          await openConv(res.conversation_id)
-          if (t.error) toast(t.error.slice(0, 180), 'err')
-          // Execution Timeline is opened only on demand — never auto-popped.
+      // Resolve immediately on the WS task_done event; poll is only a safety net.
+      let finished = false
+      const wsDone = waitTaskDone(res.run_id).then(s => { finished = true; return s })
+      const poll = (async () => {
+        for (let i = 0; i < 180 && !finished; i++) {
+          await new Promise(r => setTimeout(r, 1500))
+          if (finished) break
+          const t = await get(`/tasks/${res.run_id}`).catch(() => null)
+          if (t && ['completed', 'failed', 'cancelled'].includes(t.status)) {
+            finished = true
+            if (t.error) toast(t.error.slice(0, 180), 'err')
+            break
+          }
         }
-      }
+        return null
+      })()
+      await Promise.race([wsDone, poll])
+      await openConv(res.conversation_id)
+      get('/conversations').then(c => setConvs(c.conversations || [])).catch(() => {})
     } catch (e: any) {
       toast(e.message, 'err')
       setMessages(prev => prev.filter(m => m.id !== local.id))
     } finally {
       busyRef.current = false
-      setBusy(false); setActiveRunId(null); clearStream(); load().catch(() => {})
+      setBusy(false); setActiveRunId(null); clearStream()
     }
   }
 
@@ -147,7 +155,8 @@ export const ChatPage: React.FC = () => {
     setCopied(m.id); setTimeout(() => setCopied(null), 1600)
     toast(tr('copied'), 'ok')
   }
-  const currentRunEvents = events.filter(e => !runId || e.run_id === runId || !e.run_id)
+  const currentRunEvents = useMemo(
+    () => events.filter(e => !runId || e.run_id === runId || !e.run_id), [events, runId])
   const latestEvent = [...currentRunEvents].reverse().find(e => e.message && e.type !== 'stream_delta' && e.type !== 'reasoning_delta')
   const statusLabel = orbState === 'searching' ? tr('searching')
     : orbState === 'executing' ? tr('executing') : tr('thinking')
@@ -281,9 +290,9 @@ export const ChatPage: React.FC = () => {
               variant="default"
               colors={['#ECEEF2', '#B7C1CF', '#7D8796']}
               glowColor="#AAB4C2"
-              gap={5}
+              gap={6}
               pixelSize={2}
-              speed={35}
+              speed={30}
               opacity={0.35}
               fade={0.7}
               spotlight={0.5}

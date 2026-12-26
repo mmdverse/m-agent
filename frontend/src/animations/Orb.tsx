@@ -2,6 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react'
 import ReactBitsOrb from './ReactBitsOrb'
 import { useApp } from '../stores/AppContext'
 
+// Prevent unrelated AppContext updates from re-running the exact component's render effects.
+const OrbCanvas = React.memo(ReactBitsOrb)
+
 type OrbState = 'idle' | 'thinking' | 'searching' | 'executing' | 'completed' | 'error'
 
 interface MotionProfile {
@@ -63,7 +66,7 @@ export const Orb: React.FC<{ size?: number; showLabel?: boolean }> = ({ size = 6
     let raf = 0
     let last = 0
     const tick = (now: number) => {
-      if (now - last > 100) {
+      if (now - last > 250) {
         last = now
         setPhase(now / 1000)
       }
@@ -75,7 +78,7 @@ export const Orb: React.FC<{ size?: number; showLabel?: boolean }> = ({ size = 6
 
   const breath = reducedMotion ? 0.5 : (Math.sin(phase * 0.55) + 1) / 2
   const blue = clamp(profile.blueBias + (breath - 0.5) * 0.36, 0.06, 1)
-  const colors = blend(blue)
+  const colors = useMemo(() => blend(blue), [blue])
   const motionScale = reducedMotion ? 0 : 1
   const speed = profile.speed * (0.92 + 0.16 * breath) * motionScale
   const glow = profile.glow * (0.94 + 0.12 * breath)
@@ -99,7 +102,7 @@ export const Orb: React.FC<{ size?: number; showLabel?: boolean }> = ({ size = 6
         }}
       >
         {webgl ? (
-          <ReactBitsOrb
+          <OrbCanvas
             colors={colors}
             backgroundColor="#0B0E13"
             size={idleSize}

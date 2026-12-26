@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { Radio, Square, RefreshCw, Terminal, KeyRound, Server } from 'lucide-react'
 import { get, post } from '../services/api'
-import { useApp } from '../stores/AppContext'
+import { useApp, useLive } from '../stores/AppContext'
 import { Btn, Card, Pill, SectionTitle } from '../components/UI'
 import { ActivityPanel } from '../components/Timeline'
 
 export const OperationsPage: React.FC = () => {
-  const { lang, events, toast } = useApp()
+  const { lang, toast } = useApp()
+  const { events } = useLive()
   const [ops, setOps] = useState<any>(null)
   const load = useCallback(async () => {
     try { setOps(await get('/operations')) } catch (e: any) { toast(e.message, 'err') }

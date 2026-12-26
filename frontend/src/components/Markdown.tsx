@@ -18,11 +18,15 @@ const CodeBlock: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   </div>
 }
 
-export const Markdown: React.FC<{ content: string }> = ({ content }) => (
+// Stable plugin/component references avoid rebuilding the Markdown pipeline on every token.
+const REMARK_PLUGINS = [remarkGfm]
+const MD_COMPONENTS = {
+  a: ({ href, children }: any) => <a href={href} target="_blank" rel="noreferrer noopener">{children}</a>,
+  pre: ({ children }: any) => <CodeBlock>{children}</CodeBlock>,
+}
+
+export const Markdown: React.FC<{ content: string }> = React.memo(({ content }) => (
   <div className="prose-agent text-sm md:text-[15px]">
-    <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
-      a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer noopener">{children}</a>,
-      pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
-    }}>{content}</ReactMarkdown>
+    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={MD_COMPONENTS}>{content}</ReactMarkdown>
   </div>
-)
+))

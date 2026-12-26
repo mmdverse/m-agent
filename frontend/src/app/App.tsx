@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { AnimatePresence, motion } from 'framer-motion'
+import { motion } from 'framer-motion'
 import { AppProvider } from '../stores/AppContext'
 import { AppShell } from '../layouts/AppShell'
 import type { NavKey } from '../types'
@@ -27,10 +27,9 @@ const Inner: React.FC = () => {
     skills: <SkillsPage/>, files: <FilesPage/>, memory: <MemoryPage/>, settings: <SettingsPage/>,
   }
   return <AppShell active={nav} onSelect={setNav}>
-    <AnimatePresence mode="wait">
-      <motion.div key={nav} initial={{opacity:0, y:8}} animate={{opacity:1, y:0}} exit={{opacity:0, y:-4}}
-        transition={{duration:.18}} className="h-full">{pages[nav]}</motion.div>
-    </AnimatePresence>
+    <motion.div key={nav} initial={{opacity:.7}} animate={{opacity:1}} transition={{duration:.12}} className="h-full">
+      {pages[nav]}
+    </motion.div>
   </AppShell>
 }
 export const App: React.FC = () => <AppProvider><Inner/></AppProvider>

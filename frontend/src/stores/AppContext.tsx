@@ -1,37 +1,61 @@
-import React, { createContext, useContext, useEffect, useMemo, useState, useCallback } from 'react'
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState, useCallback } from 'react'
 import type { Event, Lang, ThemeMode } from '../types'
 import { get, put } from '../services/api'
 import { t as translate } from '../services/i18n'
 
 interface Toast { id: number; text: string; kind: 'ok'|'err'|'info' }
+type OrbState = 'idle'|'thinking'|'searching'|'executing'|'completed'|'error'
 interface Ctx {
   theme: ThemeMode; setTheme: (v: ThemeMode) => void
   lang: Lang; setLang: (v: Lang) => void
   tr: (k: string) => string
   settings: Record<string, any>; reloadSettings: () => void
-  events: Event[]; streamText: string; reasoningText: string;
-  orbState: 'idle'|'thinking'|'searching'|'executing'|'completed'|'error';
+  orbState: OrbState
   activeRunId: string | null; setActiveRunId: (id: string | null) => void
+  waitTaskDone: (runId: string, timeoutMs?: number) => Promise<string | null>
   clearStream: () => void
   toast: (text: string, kind?: 'ok'|'err'|'info') => void
   toasts: Toast[]
 }
+/** Fast-changing stream/event state lives in its own context so token deltas never re-render the whole app. */
+interface LiveCtx {
+  events: Event[]; streamText: string; reasoningText: string
+}
 const AppCtx = createContext<Ctx | null>(null)
+const LiveCtx = createContext<LiveCtx | null>(null)
 
 function detectSystem(): 'dark'|'light' {
   return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
 }
 
+const STREAM_BATCH_MS = 40 // ~25 UI updates/s max — visually instant, avoids Markdown parse storms
+
 export const AppProvider: React.FC<{children: React.ReactNode}> = ({ children }) => {
   const [theme, setThemeState] = useState<ThemeMode>(() => (localStorage.getItem('magent.theme') as ThemeMode) || 'dark')
   const [lang, setLangState] = useState<Lang>(() => (localStorage.getItem('magent.lang') as Lang) || 'en')
   const [settings, setSettings] = useState<Record<string, any>>({})
-  const [events, setEvents] = useState<Event[]>([])
-  const [streamText, setStreamText] = useState("")
-  const [reasoningText, setReasoningText] = useState("")
-  const [orbState, setOrbState] = useState<Ctx['orbState']>('idle')
+  const [orbState, setOrbState] = useState<OrbState>('idle')
   const [activeRunId, setActiveRunId] = useState<string | null>(null)
   const [toasts, setToasts] = useState<Toast[]>([])
+
+  // Live state (isolated context)
+  const [events, setEvents] = useState<Event[]>([])
+  const [streamText, setStreamText] = useState('')
+  const [reasoningText, setReasoningText] = useState('')
+
+  const activeRunIdRef = useRef(activeRunId); activeRunIdRef.current = activeRunId
+  const orbStateRef = useRef(orbState)
+  const doneWaiters = useRef(new Map<string, (status: string) => void>())
+  const buffer = useRef({ stream: '', reason: '', events: [] as Event[] })
+
+  const setOrb = useCallback((next: OrbState) => {
+    if (orbStateRef.current === next) return
+    orbStateRef.current = next
+    setOrbState(next)
+  }, [])
+  const pushOrb = useCallback((next: OrbState) => {
+    setTimeout(() => setOrb(next), 1600)
+  }, [setOrb])
 
   const resolved = theme === 'system' ? detectSystem() : theme
   useEffect(() => {
@@ -57,61 +81,134 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({ children })
   }, [])
   useEffect(() => { reloadSettings() }, [reloadSettings])
 
-  const setTheme = (v: ThemeMode) => {
+  const setTheme = useCallback((v: ThemeMode) => {
     setThemeState(v); put('/settings', { values: { theme: v } }).catch(() => {})
-  }
-  const setLang = (v: Lang) => {
+  }, [])
+  const setLang = useCallback((v: Lang) => {
     setLangState(v); put('/settings', { values: { language: v } }).catch(() => {})
-  }
+  }, [])
+  const waitTaskDone = useCallback((runId: string, timeoutMs = 360000) => new Promise<string | null>(resolve => {
+    const timer = window.setTimeout(() => { doneWaiters.current.delete(runId); resolve(null) }, timeoutMs)
+    doneWaiters.current.set(runId, status => { window.clearTimeout(timer); resolve(status) })
+  }), [])
 
-  // Live structured backend events over WebSocket
+  // Live structured backend events over a single stable WebSocket.
   useEffect(() => {
     let ws: WebSocket | null = null
-    let timer: number | undefined
+    let reconnect: number | undefined
+    let batchTimer: number | undefined
+    let batchRaf = 0
+    let alive = true
+    let backoff = 350
+    let lastFlush = 0
+
+    const flush = () => {
+      batchRaf = 0
+      lastFlush = performance.now()
+      const b = buffer.current
+      buffer.current = { stream: '', reason: '', events: [] }
+      if (b.stream) setStreamText(prev => (prev + b.stream).slice(-12000))
+      if (b.reason) setReasoningText(prev => (prev + b.reason).slice(-8000))
+      if (b.events.length) setEvents(prev => [...prev, ...b.events].slice(-200))
+    }
+    const schedule = () => {
+      if (batchTimer !== undefined || batchRaf) return
+      const wait = Math.max(0, STREAM_BATCH_MS - (performance.now() - lastFlush))
+      batchTimer = window.setTimeout(() => {
+        batchTimer = undefined
+        if (!alive) return
+        batchRaf = requestAnimationFrame(flush)
+      }, wait)
+    }
+    const onDone = (status: string | undefined) => {
+      // Apply any queued deltas before clearing the live stream.
+      if (batchTimer !== undefined) { clearTimeout(batchTimer); batchTimer = undefined }
+      if (batchRaf) { cancelAnimationFrame(batchRaf); batchRaf = 0 }
+      flush()
+      setStreamText('')
+      setReasoningText('')
+      setOrb(status === 'completed' ? 'completed' : 'error')
+      pushOrb('idle')
+    }
+
     const connect = () => {
+      if (!alive) return
       try {
         const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
         ws = new WebSocket(`${proto}//${location.host}/ws/events`)
-        ws.onmessage = (m) => {
+        ws.onopen = () => { backoff = 350 }
+        ws.onmessage = m => {
           try {
             const ev: Event = JSON.parse(m.data)
             if (ev.type === 'connected') return
-            if (ev.type === 'reasoning_delta') { setReasoningText(prev => (prev + ev.message).slice(-8000)); setOrbState('thinking'); return }
-            if (ev.type === 'stream_delta') { setStreamText(prev => (prev + ev.message).slice(-12000)); setOrbState('executing'); return }
-            if (activeRunId && ev.run_id && ev.run_id !== activeRunId) return
-            setEvents(prev => [...prev.slice(-199), ev])
+            if (activeRunIdRef.current && ev.run_id && ev.run_id !== activeRunIdRef.current) return
             const et = ev.type || ''
-            if (et.includes('credentials_detected') || et.includes('clarification_needed') || et.includes('deploy') || et.includes('ssh')) {
-              toast(ev.message.slice(0, 160), et.includes('failed') ? 'err' : 'info')
+            if (et === 'reasoning_delta') {
+              buffer.current.reason += ev.message || ''
+              setOrb('thinking')
+              schedule()
+              return
+            }
+            if (et === 'stream_delta') {
+              buffer.current.stream += ev.message || ''
+              setOrb('executing')
+              schedule()
+              return
             }
             if (et.includes('task_done')) {
-              setStreamText('')
-              setReasoningText('')
-              setOrbState(ev.status === 'completed' ? 'completed' : 'error')
-              setTimeout(() => setOrbState('idle'), 1600)
-            } else if (et.includes('search') || et.includes('browser')) setOrbState('searching')
+              const waiter = ev.run_id ? doneWaiters.current.get(ev.run_id) : undefined
+              if (ev.run_id) doneWaiters.current.delete(ev.run_id)
+              waiter?.(ev.status || (et.includes('failed') ? 'failed' : 'completed'))
+              onDone(ev.status)
+              return
+            }
+            buffer.current.events.push(ev)
+            schedule()
+            if (et.includes('credentials_detected') || et.includes('clarification_needed') || et.includes('deploy') || et.includes('ssh')) {
+              toast((ev.message || '').slice(0, 160), et.includes('failed') ? 'err' : 'info')
+            }
+            if (et.includes('search') || et.includes('browser')) setOrb('searching')
             else if (et.includes('tool') || et.includes('terminal') || et.includes('mcp') || et.includes('step') || et.includes('ssh') || et.includes('deploy') || et.includes('vision') || et.includes('research'))
-              setOrbState('executing')
-            else if (et.includes('task_started') || et.includes('planning')) setOrbState('thinking')
+              setOrb('executing')
+            else if (et.includes('task_started') || et.includes('planning')) setOrb('thinking')
           } catch {}
         }
-        ws.onclose = () => { timer = window.setTimeout(connect, 2500) }
+        ws.onclose = () => {
+          if (!alive) return
+          reconnect = window.setTimeout(connect, backoff)
+          backoff = Math.min(backoff * 2, 2000)
+        }
       } catch {}
     }
     connect()
-    return () => { if (timer) clearTimeout(timer); ws?.close() }
-  }, [activeRunId])
+    return () => {
+      alive = false
+      if (reconnect) clearTimeout(reconnect)
+      if (batchTimer !== undefined) clearTimeout(batchTimer)
+      if (batchRaf) cancelAnimationFrame(batchRaf)
+      ws?.close()
+    }
+  }, [setOrb, pushOrb, toast])
 
-  const clearStream = useCallback(() => { setStreamText(''); setReasoningText('') }, [])
+  const clearStream = useCallback(() => {
+    buffer.current = { stream: '', reason: '', events: [] }
+    setStreamText(''); setReasoningText('')
+  }, [])
   const tr = useCallback((k: string) => translate(lang, k), [lang])
 
-  const value = useMemo(() => ({ theme, setTheme, lang, setLang, tr, settings, reloadSettings,
-    events, streamText, reasoningText, clearStream, orbState, activeRunId, setActiveRunId, toast, toasts }),
-    [theme, lang, tr, settings, reloadSettings, events, streamText, reasoningText, clearStream, orbState, activeRunId, toast, toasts])
-  return <AppCtx.Provider value={value}>{children}</AppCtx.Provider>
+  const value = useMemo<Ctx>(() => ({ theme, setTheme, lang, setLang, tr, settings, reloadSettings,
+    orbState, activeRunId, setActiveRunId, waitTaskDone, clearStream, toast, toasts }),
+    [theme, setTheme, lang, setLang, tr, settings, reloadSettings, orbState, activeRunId, waitTaskDone, clearStream, toast, toasts])
+  const live = useMemo<LiveCtx>(() => ({ events, streamText, reasoningText }), [events, streamText, reasoningText])
+  return <AppCtx.Provider value={value}><LiveCtx.Provider value={live}>{children}</LiveCtx.Provider></AppCtx.Provider>
 }
 export const useApp = () => {
   const v = useContext(AppCtx)
   if (!v) throw new Error('useApp outside provider')
+  return v
+}
+export const useLive = () => {
+  const v = useContext(LiveCtx)
+  if (!v) throw new Error('useLive outside provider')
   return v
 }
