@@ -41,9 +41,13 @@ python -m venv --system-site-packages .venv
 .venv/bin/pip install --no-deps -e . pathvalidate
 .venv/bin/magent-voice install
 .venv/bin/magent-voice models
-.venv/bin/magent-voice serve   # mic button + Orb service (keep running)
+./start-voice.sh   # mic button + Orb service (keep running; also started by install-termux.sh)
 .venv/bin/magent-voice say "سلام، من ام‌جنت هستم" --orb
 ```
+
+`install-termux.sh` also registers a non-destructive `~/.termux/boot/magent-voice.sh`
+hook (when Termux:Boot is present) and starts the local voice service immediately,
+so the chat-box mic button works right after installation.
 
 Grant Termux microphone permission (`termux-setup-storage` / Android permission prompt).
 All downloaded weights live under `magent-voice/models/`; nothing outside this folder is modified.
