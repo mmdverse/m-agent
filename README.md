@@ -14,6 +14,7 @@ cd ~/m-agent
 ./scripts/doctor.sh      # diagnostics
 ./scripts/stop.sh        # stops only m-agent
 ./scripts/restart.sh     # graceful restart
+./scripts/update.sh      # safe in-place git pull + conditional setup + restart (never re-clones)
 ./scripts/backup.sh      # SQLite online backup (private, contains backend-stored keys)
 ```
 
