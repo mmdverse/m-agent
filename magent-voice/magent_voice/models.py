@@ -16,6 +16,13 @@ ROOT = Path(os.environ.get("MAGENT_VOICE_HOME") or Path(__file__).resolve().pare
 MODELS_DIR = ROOT / "models"
 CONFIG_DIR = ROOT / "config"
 CACHE_DIR = ROOT / ".cache"
+LIB_DIR = ROOT / "lib"
+# sherpa-onnx 2.0.4 Android wheel links against OrtGetApiBase@VERS_1.28.2.
+# Termux's onnxruntime 1.32.0 exports VERS_1.32.0 -> bionic linker fails.
+# Keep the matching 1.28.2 libonnxruntime.so inside magent-voice/lib/ (isolated).
+ORT_URL = "https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.28.2/onnxruntime-android-1.28.2.zip"
+ORT_SHA256 = "33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1"
+ORT_SO = "jni/arm64-v8a/libonnxruntime.so"
 
 
 @dataclass(frozen=True)
@@ -206,7 +213,45 @@ def install_model(model_id: str, *, force: bool = False) -> dict:
             "dir": str(dest), "sha256_archive": sha256(dest / spec.archive) if (dest / spec.archive).is_file() else ""}
 
 
+def is_android_arm64() -> bool:
+    import platform, sys
+    return (bool(os.environ.get("TERMUX_VERSION")) or Path("/system/build.prop").is_file()
+            or (sys.platform.startswith("linux") and platform.machine() in ("aarch64", "arm64")))
+
+
+def ort_lib_path() -> Path:
+    return LIB_DIR / "libonnxruntime.so"
+
+
+def install_ort(*, force: bool = False) -> dict:
+    """Install matching ONNX Runtime 1.28.2 arm64 lib inside magent-voice/lib/.
+
+    Only needed on Android/Termux: sherpa-onnx's Android wheel requires
+    OrtGetApiBase@VERS_1.28.2, while system onnxruntime exports a different version.
+    Does not modify Termux's system libraries or other projects.
+    """
+    target = ort_lib_path()
+    if target.is_file() and sha256(target) == ORT_SHA256 and not force:
+        return {"status": "already-installed", "path": str(target), "sha256": ORT_SHA256}
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    LIB_DIR.mkdir(parents=True, exist_ok=True)
+    zip_path = CACHE_DIR / "onnxruntime-android-1.28.2.zip"
+    if force or not zip_path.is_file():
+        _download(ORT_URL, zip_path)
+    import zipfile
+    with zipfile.ZipFile(zip_path) as zf:
+        data = zf.read(ORT_SO)
+    h = hashlib.sha256(data).hexdigest()
+    if h != ORT_SHA256:
+        raise RuntimeError(f"ONNX Runtime checksum mismatch: {h} != {ORT_SHA256}")
+    target.write_bytes(data)
+    target.chmod(0o644)
+    return {"status": "installed", "path": str(target), "sha256": h}
+
+
 def install_defaults(*, include_streaming: bool = True, include_mana: bool = False) -> list[dict]:
+    if is_android_arm64():
+        install_ort()
     ids = ["vad", "asr_multi", "asr_fa_lite", "tts_fa_amir", "tts_en_amy"]
     if include_streaming:
         ids.append("asr_fa_stream")

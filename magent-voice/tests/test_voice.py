@@ -221,3 +221,15 @@ def test_orb_ws_chatbox_mic_commands():
         c.close()
     finally:
         srv.stop()
+
+
+def test_android_ort_isolation_config():
+    """Android arm64 wheel needs VERS_1.28.2; isolated lib + wrapper prevent system conflicts."""
+    from pathlib import Path
+    from magent_voice.models import ORT_SHA256, ORT_SO, ORT_URL, ort_lib_path
+    assert "1.28.2" in ORT_URL and ORT_SO.endswith("arm64-v8a/libonnxruntime.so")
+    assert len(ORT_SHA256) == 64
+    assert ort_lib_path().name == "libonnxruntime.so"
+    root = Path(__file__).resolve().parents[1]
+    assert "LD_LIBRARY_PATH" in (root / "magent-voice.sh").read_text()
+    assert "LD_LIBRARY_PATH" in (root / "start-voice.sh").read_text()

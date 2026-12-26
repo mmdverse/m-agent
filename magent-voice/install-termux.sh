@@ -27,13 +27,16 @@ fi
 
 echo "[4/7] Install sherpa-onnx (Android arm64 wheel) + pure-Python magent-voice"
 .venv/bin/pip install "sherpa-onnx>=2.0.0,<3"
-# piper-tts is optional on Termux: sherpa-onnx + `espeak-ng` already do phonemization + VITS.
+# sherpa-onnx's Android wheel needs OrtGetApiBase@VERS_1.28.2; Termux's system
+# onnxruntime exports a newer version. Install matching libonnxruntime.so locally.
+.venv/bin/python -c "from magent_voice.models import install_ort, is_android_arm64; print(install_ort() if is_android_arm64() else 'ORT: using system runtime')"
+# piper-tts is optional on Termux: sherpa-onnx + `espeak` already do phonemization + VITS.
 .venv/bin/pip install --no-deps -e . || true
 .venv/bin/pip install --no-deps pathvalidate || true
 
 echo "[5/7] Download local models once (offline afterwards)"
-.venv/bin/magent-voice install
-.venv/bin/magent-voice models
+./magent-voice.sh install
+./magent-voice.sh models
 
 echo "[6/7] Enable local voice service launcher (chat-box mic button + Orb)"
 chmod +x "$HERE/start-voice.sh"
@@ -63,4 +66,4 @@ bash "$HERE/ensure-service.sh" || true
 echo "Done. Commands:"
 echo "  $HERE/start-voice.sh        # start/restart voice service (mic button + Orb)"
 echo "  pkill -f 'magent-voice serve'  # stop voice service"
-echo "  .venv/bin/magent-voice say 'سلام من ام جنت هستم' --orb"
+echo "  ./magent-voice.sh say 'سلام من ام جنت هستم' --orb"

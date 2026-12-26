@@ -22,7 +22,8 @@ Rejected: Vosk (old small Persian model, robotic), Coqui XTTS (needs ~2 GB RAM +
 - Female Persian persona (`niloofar`) is a local pitch-shifted variant of `amir`, not a separate recorded female voice.
 - Installed Shenava CTC models are Persian-only; auto FA/EN/mixed uses Whisper tiny.
 - Whisper tiny is a compact model: exact proper-noun spelling can vary (e.g. "Bitcoin" sometimes "bit coin"); pronunciation lexicon improves TTS→ASR round-trips.
-- Termux Python 3.14 + `sherpa-onnx` cp314 `android_24_arm64_v8a` wheels + `pkg install python-onnxruntime espeak` are the intended on-phone stack; **not yet executed on a phone**, so device-side install/RAM/latency remain unverified.
+- `sherpa-onnx` 2.0.4's Android arm64 wheel links against `OrtGetApiBase@VERS_1.28.2`, while Termux's `onnxruntime` 1.32.0 exports `VERS_1.32.0` (bionic linker error `cannot locate symbol "OrtGetApiBase"`). The installer downloads the matching ONNX Runtime 1.28.2 Android arm64 `libonnxruntime.so` (22 MB) into `magent-voice/lib/` and sets `LD_LIBRARY_PATH` only in `magent-voice.sh` / `start-voice.sh`; Termux system libraries and other projects are untouched.
+- Termux Python 3.14 + `sherpa-onnx` cp314 `android_24_arm64_v8a` wheels + `pkg install python-onnxruntime espeak` are the intended on-phone stack; device-side execution is now being validated live on Termux (first `setup.sh` run reached step [5/7] and exposed the ORT symbol mismatch above).
 
 ## Install (once, on Termux)
 
@@ -39,10 +40,11 @@ cd ~/m-agent/magent-voice
 python -m venv --system-site-packages .venv
 .venv/bin/pip install "sherpa-onnx>=2.0.0,<3"
 .venv/bin/pip install --no-deps -e . pathvalidate
-.venv/bin/magent-voice install
-.venv/bin/magent-voice models
+.venv/bin/python -c "from magent_voice.models import install_ort; install_ort()"
+./magent-voice.sh install
+./magent-voice.sh models
 ./start-voice.sh   # mic button + Orb service (keep running; also started by install-termux.sh)
-.venv/bin/magent-voice say "سلام، من ام‌جنت هستم" --orb
+./magent-voice.sh say "سلام، من ام‌جنت هستم" --orb
 ```
 
 From the repo root, `./scripts/setup.sh` now runs `install-termux.sh` automatically
