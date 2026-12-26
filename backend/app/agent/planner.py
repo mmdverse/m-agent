@@ -336,7 +336,7 @@ async def create_plan(request: str, *, selection, task_type: str = "",
     if not steps:
         steps = heuristic_plan(request, task_type or infer_task_type(request), budget, project_id,
                                cred=credential_summary, attachments=attachments,
-                               image_inline=bool(model and (model.capabilities or {}).get("image_input") is not False))
+                               image_inline=bool(model and ((getattr(model, "capabilities", None) or {}).get("image_input") is not False)))
         method = "heuristic"
     # Always guarantee a final natural-language synthesis step.
     # Without it, orchestrator falls back to dumping raw tool JSON as the answer.
