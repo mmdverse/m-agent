@@ -25,7 +25,6 @@ import {
   File02Icon,
   Globe02Icon,
   Mail01Icon,
-  Mic01Icon,
   PlusSignIcon,
   Tick02Icon
 } from '@hugeicons/core-free-icons';
@@ -68,7 +67,6 @@ export interface PromptBarProps {
   onSend?: (text: string, detail: PromptBarSendDetail) => void;
   onStop?: () => void;
   onAttach?: () => string | string[] | void | Promise<string | string[] | void>;
-  onDictate?: () => string | void | Promise<string | void>;
   background?: string;
   color?: string;
   menuBackground?: string;
@@ -93,7 +91,7 @@ type Row = {
   attach?: boolean;
 };
 type Token = { kind: 'at' | 'slash'; query: string; start: number };
-type Latest = Pick<PromptBarProps, 'onSend' | 'onStop' | 'onAttach' | 'onDictate' | 'onEffortChange'>;
+type Latest = Pick<PromptBarProps, 'onSend' | 'onStop' | 'onAttach' | 'onEffortChange'>;
 
 interface SendGlyphProps {
   busy: boolean;
@@ -246,7 +244,6 @@ const STYLE = `
 @keyframes prompt-bar-tide {
   to { background-position: 100% 50%; }
 }
-@keyframes prompt-bar-eq { 0%, 100% { transform: scaleY(0.35); } 50% { transform: scaleY(1); } }
 `;
 
 const PromptBar: React.FC<PromptBarProps> = ({
@@ -262,7 +259,6 @@ const PromptBar: React.FC<PromptBarProps> = ({
   onSend,
   onStop,
   onAttach,
-  onDictate,
   background = '#19191b',
   color = '#fafafa',
   menuBackground = '#19191b',
@@ -285,9 +281,8 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const charge = useRef(0);
   const rowRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const lastOpen = useRef<string | null>(null);
-  const dictation = useRef(0);
   const latest = useRef<Latest>({});
-  latest.current = { onSend, onStop, onAttach, onDictate, onEffortChange };
+  latest.current = { onSend, onStop, onAttach, onEffortChange };
 
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState<string[]>([]);
@@ -301,7 +296,6 @@ const PromptBar: React.FC<PromptBarProps> = ({
   });
   const [dismissed, setDismissed] = useState(false);
   const [active, setActive] = useState(0);
-  const [listening, setListening] = useState(false);
   const [pressed, setPressed] = useState(false);
 
   const model = models.find(m => m.key === modelKey) ?? models[0];
@@ -396,13 +390,6 @@ const PromptBar: React.FC<PromptBarProps> = ({
     el.style.height = `${Math.min(el.scrollHeight, max)}px`;
     el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden';
   }, [draft, maxRows]);
-
-  useEffect(
-    () => () => {
-      dictation.current += 1;
-    },
-    []
-  );
 
   useEffect(() => {
     const canvas = lightRef.current;
@@ -550,28 +537,6 @@ const PromptBar: React.FC<PromptBarProps> = ({
     setAttachments([]);
     setDismissed(false);
     closeMenus();
-  };
-
-  const toggleListen = () => {
-    closeMenus();
-    setDismissed(true);
-    if (listening) {
-      dictation.current += 1;
-      setListening(false);
-      return;
-    }
-    const seq = ++dictation.current;
-    setListening(true);
-    Promise.resolve(latest.current.onDictate?.()).then(
-      text => {
-        if (seq !== dictation.current) return;
-        setListening(false);
-        if (text) setDraft(d => (d.trim() ? `${d.trimEnd()} ${text}` : text));
-      },
-      () => {
-        if (seq === dictation.current) setListening(false);
-      }
-    );
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -799,7 +764,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
           className="block box-border w-full resize-none border-0 bg-transparent px-2 py-0 text-[15px] tracking-[-0.015em] leading-[22px] text-inherit outline-none [font-family:inherit] [overflow-wrap:anywhere] placeholder:[color:color-mix(in_srgb,var(--pb-ink)_58%,transparent)] [@media(pointer:coarse)]:text-[16px]"
           rows={1}
           value={draft}
-          placeholder={listening ? 'Listening…' : placeholder}
+          placeholder={placeholder}
           aria-label="Prompt"
           aria-autocomplete="list"
           aria-controls={open ? menuId : undefined}
@@ -879,30 +844,6 @@ const PromptBar: React.FC<PromptBarProps> = ({
             </button>
           ) : null}
           <span className="flex-auto" />
-          {onDictate ? (
-            <button
-              type="button"
-              className="inline-grid size-9 flex-none @max-[328px]/prompt:size-[34px] focus-visible:[outline:1px_solid_color-mix(in_srgb,var(--pb-ink)_40%,transparent)] focus-visible:[outline-offset:1px] cursor-pointer touch-manipulation place-items-center rounded-[var(--pb-inner)] border-0 bg-transparent p-0 outline-none select-none [color:color-mix(in_srgb,var(--pb-ink)_75%,transparent)] [font:inherit] [-webkit-tap-highlight-color:transparent] [transition:background-color_150ms_ease,color_150ms_ease,transform_160ms_cubic-bezier(0.23,1,0.32,1)] active:[transform:scale(0.94)] data-[on]:[background:color-mix(in_srgb,var(--pb-ink)_8%,transparent)] data-[on]:[color:var(--pb-ink)] motion-reduce:active:[transform:none] [@media(hover:hover)_and_(pointer:fine)]:hover:[background:color-mix(in_srgb,var(--pb-ink)_8%,transparent)] [@media(hover:hover)_and_(pointer:fine)]:hover:[color:var(--pb-ink)]"
-              aria-label={listening ? 'Stop dictation' : 'Dictate'}
-              aria-pressed={listening}
-              data-on={listening ? '' : undefined}
-              onMouseDown={e => e.preventDefault()}
-              onClick={toggleListen}
-            >
-              {listening ? (
-                <span
-                  className="flex h-3.5 items-center gap-[2.5px] [&>i]:block [&>i]:h-full [&>i]:w-[2.5px] [&>i]:origin-center [&>i]:rounded-full [&>i]:bg-current motion-safe:[&>i]:[animation:prompt-bar-eq_900ms_ease-in-out_infinite] [&>i:nth-child(2)]:[animation-delay:150ms] [&>i:nth-child(3)]:[animation-delay:300ms]"
-                  aria-hidden="true"
-                >
-                  <i />
-                  <i />
-                  <i />
-                </span>
-              ) : (
-               <HugeiconsIcon icon={Mic01Icon} size={19} strokeWidth={2} />
-              )}
-            </button>
-          ) : null}
           <button
             type="button"
             className="relative inline-grid size-9 flex-none @max-[328px]/prompt:size-[34px] focus-visible:[outline:1px_solid_color-mix(in_srgb,var(--pb-ink)_40%,transparent)] focus-visible:[outline-offset:1px] cursor-pointer touch-manipulation place-items-center rounded-[var(--pb-inner)] border-0 p-0 outline-none select-none [background:color-mix(in_srgb,var(--pb-ink)_10%,var(--pb-bg))] [color:color-mix(in_srgb,var(--pb-ink)_54%,var(--pb-bg))] [font:inherit] [-webkit-tap-highlight-color:transparent] motion-safe:[transition:background-color_200ms_ease,color_200ms_ease,transform_160ms_cubic-bezier(0.23,1,0.32,1)] disabled:cursor-default data-[armed]:[background:color-mix(in_srgb,var(--pb-ink)_18%,var(--pb-bg))] data-[armed]:[color:var(--pb-ink)] data-[pressed]:[transform:scale(var(--pb-press))] motion-reduce:data-[pressed]:[transform:none]"

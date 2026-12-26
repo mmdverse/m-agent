@@ -27,14 +27,14 @@ echo "  Updated: ${OLD:0:7} → ${NEW:0:7}"
 
 # Re-run setup only when dependency/install scripts actually changed (fast on normal pushes).
 CHANGED="$(git diff --name-only "$OLD" "$NEW" || true)"
-if grep -Eq '^(requirements|scripts/setup\.sh|magent-voice/(pyproject\.toml|install-termux\.sh|ensure-service\.sh|start-voice\.sh))' <<< "$CHANGED"; then
+if grep -Eq '^(requirements|scripts/setup\.sh)' <<< "$CHANGED"; then
   echo "◆ Dependencies/install scripts changed — running ./scripts/setup.sh (idempotent)"
   ./scripts/setup.sh
 else
-  echo "  No dependency changes; keeping existing .venv and downloaded models."
+  echo "  No dependency changes; keeping existing .venv and data."
 fi
 
-echo "◆ Restarting m-agent + local voice service"
+echo "◆ Restarting m-agent"
 ./scripts/restart.sh
 ./scripts/status.sh || true
 echo "◆ Done — no re-clone, no data loss. HEAD: $(git rev-parse --short HEAD)"

@@ -1,21 +1,17 @@
 import React from 'react'
 import SignalOrb from '../micro/SignalOrb'
-import { useVoiceOrb } from '../micro/useVoiceOrb'
 import { useApp } from '../stores/AppContext'
 
 type OrbState = 'idle' | 'thinking' | 'searching' | 'executing' | 'completed' | 'error'
 
-/** Exact React Bits Signal Orb with its own sky-blue cloud palette.
- *  Home sits in `listening`; chat moves between `thinking` and `speaking`.
- */
+/** React Bits Signal Orb driven by the app's local agent state. */
 export const Orb: React.FC<{
   size?: number; showLabel?: boolean; chat?: boolean; streaming?: boolean
 }> = ({ size = 92, showLabel = true, chat = false, streaming = false }) => {
   const { orbState, tr } = useApp()
-  const voice = useVoiceOrb()
-  const phase = voice.phase ?? (!chat ? 'listening'
-    : (streaming || orbState === 'completed') ? 'speaking'
-    : 'thinking')
+  const phase = chat
+    ? ((streaming || orbState === 'completed') ? 'speaking' : 'thinking')
+    : (orbState === 'idle' || orbState === 'completed' || orbState === 'error' ? 'listening' : 'thinking')
   const labelKey = phase === 'listening' ? 'listening'
     : phase === 'speaking' ? 'speaking'
     : orbState === 'idle' ? 'thinking' : orbState
@@ -25,7 +21,6 @@ export const Orb: React.FC<{
     <div className="flex flex-col items-center gap-2 select-none" aria-label={label} role="img">
       <SignalOrb
         state={phase}
-        level={voice.phase === 'speaking' ? voice.level ?? undefined : undefined}
         size={size}
         color="#2852f5"
         highlight="#7ec9ff"

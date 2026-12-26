@@ -8,6 +8,7 @@ from app.core.config import redact_secrets
 from app.core.security import validate_base_url, obfuscate_key, deobfuscate_key, mask_key, key_fingerprint
 from app.database.models import Provider, ModelConfig, UsageStat
 from app.providers.client import OpenAICompatibleClient, ProviderError
+from app.providers.agentrouter import AgentRouterClient, is_agentrouter
 from app.schemas import ProviderCreate, ProviderUpdate, ModelCreate, ModelUpdate
 
 
@@ -25,8 +26,12 @@ def _default_advanced() -> dict:
 
 def get_client(db: Session, provider: Provider) -> OpenAICompatibleClient:
     adv = _default_advanced() | (provider.advanced or {})
-    return OpenAICompatibleClient(provider.base_url, deobfuscate_key(provider.api_key_enc),
-                                  advanced=adv, timeout=int(adv.get("timeout", 30)))
+    key = deobfuscate_key(provider.api_key_enc)
+    if is_agentrouter(provider.name, provider.base_url):
+        return AgentRouterClient(provider.base_url, key, advanced=adv,
+                                 timeout=int(adv.get("timeout", 30)))
+    return OpenAICompatibleClient(provider.base_url, key, advanced=adv,
+                                  timeout=int(adv.get("timeout", 30)))
 
 
 def serialize_provider(db: Session, p: Provider) -> dict:
