@@ -5,8 +5,15 @@ from sqlalchemy.orm import Session
 from app.api.deps import api_error, get_db
 from app.database.models import ToolDefinition, ToolExecution
 from app.tools.registry import registry
+from app.providers.manager import get_client, get_model
+from app.database.models import ModelConfig, Provider
+from app.toolcall.mode import detect_tool_call_mode
 
 router = APIRouter(prefix="/api/tools", tags=["tools"])
+
+
+class DetectRequest(BaseModel):
+    model_id: str
 
 
 class ToolCall(BaseModel):
@@ -18,6 +25,42 @@ class ToolCall(BaseModel):
 @router.get("")
 def list_tools(category: str | None = None):
     return {"tools": registry.list(category=category)}
+
+
+@router.get("/capabilities")
+def tool_call_capabilities(db: Session = Depends(get_db)):
+    """Report detected tool-calling method per configured model."""
+    rows = []
+    for m in db.query(ModelConfig).all():
+        caps = m.capabilities or {}
+        rows.append({"model_id": m.id, "model": m.model_id,
+                     "tool_call_mode": caps.get("tool_call_mode"),
+                     "tool_calling": bool(caps.get("tool_calling")),
+                     "structured_output": bool(caps.get("structured_output")),
+                     "probed_at": caps.get("tool_call_probed_at")})
+    return {"models": rows, "engine": "universal", "supported_modes": ["native_openai", "structured_json", "text_json"]}
+
+
+@router.post("/detect")
+async def detect_model_tool_calling(req: DetectRequest, db: Session = Depends(get_db)):
+    m = get_model(db, req.model_id)
+    if not m:
+        raise api_error(KeyError("Model not found"))
+    p = db.get(Provider, m.provider_id)
+    if not p:
+        raise api_error(KeyError("Provider not found"))
+    try:
+        mode = await detect_tool_call_mode(get_client(db, p), m.model_id)
+    except Exception as e:
+        raise api_error(e)
+    import time
+    caps = dict(m.capabilities or {})
+    caps.update({"tool_call_mode": mode.value, "tool_calling": True,
+                 "structured_output": mode == "structured_json",
+                 "tool_call_probed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+    m.capabilities = caps
+    db.commit()
+    return {"model_id": m.id, "model": m.model_id, "tool_call_mode": mode.value, "capabilities": caps}
 
 
 @router.get("/executions")
