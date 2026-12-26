@@ -12,7 +12,7 @@ and tool calls flow through the existing OpenAI-compatible protocol.
 """
 from __future__ import annotations
 import platform
-from typing import Any
+from typing import Any, AsyncIterator
 import httpx
 
 from app.providers.client import OpenAICompatibleClient, ProviderError
@@ -24,6 +24,9 @@ ANTHROPIC_BETA = (
     "claude-code-20250219,interleaved-thinking-2025-05-14,"
     "effort-2025-11-24,redact-thinking-2026-02-12"
 )
+# Claude Opus 4.x supports 64k output tokens; downgrade only if a specific
+# model on AgentRouter advertises a lower ceiling (400 max_tokens error).
+TOKEN_CAP_LADDER = (65536, 32768, 16384, 8192, 4096)
 
 
 def is_agentrouter(name: str, base_url: str) -> bool:
@@ -85,6 +88,7 @@ class AgentRouterClient(OpenAICompatibleClient):
                     self.headers[str(k)] = str(v)
         if isinstance(compat.get("extra_body"), dict):
             self.extra_body = compat["extra_body"]
+        self._token_cap = TOKEN_CAP_LADDER[0]
 
     def _client(self) -> httpx.AsyncClient:
         async def guard(resp: httpx.Response) -> None:
@@ -117,11 +121,71 @@ class AgentRouterClient(OpenAICompatibleClient):
             )
         return OpenAICompatibleClient._err(resp)
 
+    @staticmethod
+    def _max_tokens_rejected(err: ProviderError) -> bool:
+        msg = str(err).lower()
+        return (err.status_code == 400 and (
+            "max_tokens" in msg or "max_output_tokens" in msg or "too large" in msg
+            or "exceed" in msg or "maximum" in msg))
+
     def _body(self, model_id, messages, *, tools, temperature, max_tokens, stream, extra):
+        # Keep small explicit limits (capability probes: 16/96/128) intact,
+        # but give reasoning + long answers the maximum available headroom.
+        if max_tokens is None or int(max_tokens) >= TOKEN_CAP_LADDER[-1]:
+            max_tokens = self._token_cap
         body = super()._body(model_id, messages, tools=tools, temperature=temperature,
                              max_tokens=max_tokens, stream=stream, extra=extra)
         # Claude Code sends an explicit max_tokens on every request.
-        body.setdefault("max_tokens", 4096)
+        body.setdefault("max_tokens", self._token_cap)
         if stream:
             body.setdefault("stream_options", {"include_usage": True})
         return body
+
+    async def chat(self, model_id: str, messages: list[dict], *, tools: list[dict] | None = None,
+                   temperature: float | None = None, max_tokens: int | None = None,
+                   stream: bool = False, extra: dict | None = None) -> Any:
+        for cap in TOKEN_CAP_LADDER:
+            self._token_cap = cap
+            try:
+                return await super().chat(model_id, messages, tools=tools,
+                                          temperature=temperature, max_tokens=max_tokens,
+                                          stream=stream, extra=extra)
+            except ProviderError as e:
+                if self._max_tokens_rejected(e) and cap > TOKEN_CAP_LADDER[-1]:
+                    continue
+                raise
+        raise ProviderError("All max_tokens caps rejected by AgentRouter")
+
+    async def stream_chat(self, model_id: str, messages: list[dict], *, tools: list[dict] | None = None,
+                          temperature: float | None = None, max_tokens: int | None = None,
+                          extra: dict | None = None) -> AsyncIterator[dict]:
+        url = self.base_url + self.path
+        for cap in TOKEN_CAP_LADDER:
+            self._token_cap = cap
+            body = self._body(model_id, messages, tools=tools, temperature=temperature,
+                              max_tokens=max_tokens, stream=True, extra=extra)
+            client = self._client()
+            try:
+                resp = await client.post(url, headers=self.headers, json=body)
+                if resp.status_code >= 400:
+                    err = self._err(resp)
+                    await client.aclose()
+                    if self._max_tokens_rejected(err) and cap > TOKEN_CAP_LADDER[-1]:
+                        continue
+                    raise err
+                if "text/event-stream" in resp.headers.get("content-type", "").lower():
+                    async for chunk in self._stream_from_response(client, resp):
+                        yield chunk
+                    return
+                data = resp.json()
+                await client.aclose()
+                yield {"type": "delta", "content": self._extract_content(data),
+                       "tool_calls": self._extract_tool_calls(data), "usage": data.get("usage") or {}}
+                return
+            except ProviderError:
+                await client.aclose()
+                raise
+            except httpx.HTTPError as e:
+                await client.aclose()
+                raise ProviderError(f"Network error: {type(e).__name__}: {e}", retryable=True)
+        raise ProviderError("All max_tokens caps rejected by AgentRouter")

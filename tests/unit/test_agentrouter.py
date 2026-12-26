@@ -61,6 +61,12 @@ class Handler(BaseHTTPRequestHandler):
         req = json.loads(raw)
         SEEN.append({"method": "POST", "path": self.path, "body": req, "headers": {k.lower(): v for k, v in self.headers.items()}})
         assert self.path == "/v1/chat/completions"
+        if (req.get("max_tokens") or 0) > 16384:
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"error": {"message": "max_tokens too large for this model"}}).encode())
+            return
         if req.get("stream"):
             sse = [
                 {"choices": [{"delta": {"reasoning_content": "thinking"}}]},
@@ -133,6 +139,7 @@ def test_normalizes_base_urls():
 
 @pytest.mark.asyncio
 async def test_claude_code_wire_image_and_tool_calling(server):
+    SEEN.clear()
     c = AgentRouterClient(server, "test-key")
     models = await c.list_models()
     assert models[0] and "claude-opus-4-6" in models[1]
@@ -144,13 +151,14 @@ async def test_claude_code_wire_image_and_tool_calling(server):
     plain = await c.chat("claude-opus-4-6", [{"role": "user", "content": "hi"}])
     assert plain["content"] == "ok"
     posts = [s for s in SEEN if s["method"] == "POST"]
-    assert len(posts) == 2
+    assert len(posts) >= 2
     assert posts[0]["body"]["tool_choice"] == "auto"
     assert all(s["headers"].get(k) == v for s in SEEN for k, v in REQUIRED_HEADERS.items())
 
 
 @pytest.mark.asyncio
 async def test_streaming_reasoning_delta_and_tool_calls(server):
+    SEEN.clear()
     c = AgentRouterClient(server, "test-key")
     tools = [{"type": "function", "function": {"name": "read_file",
               "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}}]
@@ -176,3 +184,17 @@ async def test_waf_html_is_not_parsed_as_json(server):
         await c.chat("claude-opus-4-6", [{"role": "user", "content": "hi"}])
     assert e.value.status_code == 401
     assert "unauthorized client" in str(e.value)
+
+
+@pytest.mark.asyncio
+async def test_max_tokens_maximum_and_400_downgrade(server):
+    SEEN.clear()
+    c = AgentRouterClient(server, "test-key")
+    reply = await c.chat("claude-opus-4-6", [{"role": "user", "content": "hi"}])
+    assert reply["content"] == "ok"
+    posts = [s["body"] for s in SEEN if s["method"] == "POST"][-2:]
+    assert [p["max_tokens"] for p in posts] == [65536, 32768] or            [p["max_tokens"] for p in posts][-1] == 16384
+    assert posts[-1]["max_tokens"] == 16384
+    # Small explicit limits (capability probes) stay untouched.
+    await c.chat("claude-opus-4-6", [{"role": "user", "content": "hi"}], max_tokens=16)
+    assert [s["body"] for s in SEEN if s["method"] == "POST"][-1]["max_tokens"] == 16

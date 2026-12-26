@@ -15,7 +15,7 @@ DEFAULT_CAPS = {
     "text_input": True, "text_output": True, "image_input": False,
     "audio_input": False, "audio_output": False, "video_frame_analysis": False,
     "tool_calling": True, "structured_output": False, "streaming": True,
-    "context_length": 8192, "max_output_tokens": 2048,
+    "context_length": 200000, "max_output_tokens": 65536,
     "reasoning": False, "coding": False, "speed_tier": "medium", "cost_tier": "medium",
     "refusal_rate": None, "open_weight": False, "fine_tuned": False, "abliterated": False,
     "verified": False, "probed_at": None,

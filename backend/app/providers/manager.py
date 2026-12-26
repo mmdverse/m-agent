@@ -18,7 +18,7 @@ def _uid() -> str:
 
 def _default_advanced() -> dict:
     return {
-        "context_length": 8192, "max_output_tokens": 2048, "temperature": 0.7,
+        "context_length": 200000, "max_output_tokens": 65536, "temperature": 0.7,
         "timeout": 30, "retry_count": 1, "priority": 50, "custom_headers": {},
         "custom_api_path": "", "compatibility": {},
     }
@@ -26,6 +26,12 @@ def _default_advanced() -> dict:
 
 def get_client(db: Session, provider: Provider) -> OpenAICompatibleClient:
     adv = _default_advanced() | (provider.advanced or {})
+    # Upgrade legacy defaults (2048 output / 8192 context) on existing providers,
+    # so deep reasoning models never run out of output tokens mid-answer.
+    if int(adv.get("max_output_tokens") or 0) <= 2048:
+        adv["max_output_tokens"] = 65536
+    if int(adv.get("context_length") or 0) <= 8192:
+        adv["context_length"] = 200000
     key = deobfuscate_key(provider.api_key_enc)
     if is_agentrouter(provider.name, provider.base_url):
         return AgentRouterClient(provider.base_url, key, advanced=adv,

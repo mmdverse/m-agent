@@ -283,7 +283,7 @@ class Orchestrator:
                             *_prior,
                             {"role": "user", "content":
                              f"User asked: {req.message}\n\nVerified evidence:\n{evidence or 'No structured evidence.'}"},
-                        ], temperature=0.3, max_tokens=600)
+                        ], temperature=0.3, max_tokens=65536)
                         cand = (reply.get("content") or "").strip()
                         if cand and not _looks_like_log(cand):
                             final_content = cand
