@@ -17,6 +17,7 @@ export interface BranchedMenuChild {
   value: string;
   label: string;
   icon?: ReactNode | IconSvgElement;
+  trailing?: ReactNode;
 }
 
 export interface BranchedMenuItem {
@@ -261,6 +262,11 @@ const BranchedMenu: React.FC<BranchedMenuProps> = ({
                           </span>
                         ) : null}
                         <span className="truncate">{kid.label}</span>
+                        {kid.trailing ? (
+                          <span className="relative z-10 ms-auto flex-none" onClick={e => e.stopPropagation()}>
+                            {kid.trailing}
+                          </span>
+                        ) : null}
                       </button>
                     ))}
                   </div>

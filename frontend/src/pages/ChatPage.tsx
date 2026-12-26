@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Copy, Clock, Sparkles, Check, Paperclip,
-  ChevronDown, ArrowDown, Brain, Zap, Search, FileText, ShieldCheck } from 'lucide-react'
+  ChevronDown, ArrowDown, Brain, Zap, Search, FileText, ShieldCheck, X } from 'lucide-react'
 import { get, post } from '../services/api'
 import { useApp, useLive } from '../stores/AppContext'
 import { Card, Modal } from '../components/UI'
@@ -40,6 +40,27 @@ export const ChatPage: React.FC = () => {
   const busyRef = useRef(false)
   const voice = useVoiceOrb()
   const voiceOnRef = useRef(false)
+  const [voiceOpen, setVoiceOpen] = useState(false)
+  const [voiceTranscript, setVoiceTranscript] = useState('')
+  const voiceSpoke = useRef(false)
+  const voiceOpenRef = useRef(false)
+  voiceOpenRef.current = voiceOpen
+  const lastVoiceError = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (voice.error && voice.error !== lastVoiceError.current) {
+      lastVoiceError.current = voice.error
+      if (!voiceOpenRef.current) toast(voice.error, 'err')
+    } else if (!voice.error) lastVoiceError.current = null
+  }, [voice.error, toast])
+
+  useEffect(() => {
+    if (voice.phase === 'speaking') { voiceSpoke.current = true; return }
+    if (!voiceSpoke.current || voice.phase) return
+    voiceSpoke.current = false
+    const t = setTimeout(() => setVoiceOpen(false), 700)
+    return () => clearTimeout(t)
+  }, [voice.phase])
 
 
   // Instant scroll in rAF: smooth scroll restarted per delta is a major source of chat stutter.
@@ -114,6 +135,8 @@ export const ChatPage: React.FC = () => {
   // Chat-box mic button: local magent-voice VAD + STT (no cloud Web Speech API),
   // then send transcript through m-agent's normal chat pipeline and speak the reply locally.
   const onVoiceDictate = useCallback(async () => {
+    setVoiceOpen(true)
+    setVoiceTranscript('')
     if (!voice.connected) {
       toast(lang === 'fa'
         ? 'موتور صوتی محلی در دسترس نیست: ./scripts/start.sh را اجرا کنید یا magent-voice/voice-service.log را ببینید'
@@ -123,8 +146,12 @@ export const ChatPage: React.FC = () => {
     voice.stop()
     const text = await voice.dictate()
     if (text) {
+      setVoiceTranscript(text)
       voiceOnRef.current = true
       send(text)
+    } else {
+      // Nothing captured (no speech / mic unavailable): show status briefly, then close.
+      setTimeout(() => setVoiceOpen(o => (voice.dictating || voice.speaking ? o : false)), 1800)
     }
     return '' // send() already added the transcript to chat; avoid duplicate draft text
   }, [voice, lang, toast, send])
@@ -365,5 +392,35 @@ export const ChatPage: React.FC = () => {
     <Modal open={!!timeline} onClose={() => setTimeline(null)} title={tr('timeline')} wide>
       {timeline && <TaskTimeline task={timeline} onClose={() => setTimeline(null)}/>}
     </Modal>
+
+    {/* Live local voice conversation window with SignalOrb */}
+    <AnimatePresence>{voiceOpen && <motion.div
+      initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/55 backdrop-blur-sm p-4"
+      onClick={() => { voice.stop(); setVoiceOpen(false) }}>
+      <motion.div initial={{ scale: 0.92, y: 12 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.95, opacity: 0 }}
+        className="relative w-full max-w-xs flex flex-col items-center gap-4 rounded-3xl surface-2 px-6 py-8 text-center shadow-2xl"
+        onClick={e => e.stopPropagation()}>
+        <button onClick={() => { voice.stop(); setVoiceOpen(false) }}
+          className="absolute top-3 end-3 p-2 rounded-xl surface muted" aria-label={tr('close')}><X size={16}/></button>
+        <Orb size={128} showLabel={false}/>
+        <div className="space-y-1">
+          <div className="text-sm font-medium">
+            {voice.error ? (lang === 'fa' ? 'خطای موتور صوتی' : 'Voice engine error')
+              : voice.phase === 'speaking' ? (lang === 'fa' ? 'در حال پاسخگویی…' : 'Speaking…')
+              : (lang === 'fa' ? 'در حال گوش دادن…' : 'Listening…')}
+          </div>
+          <div className="text-xs muted leading-relaxed break-words">
+            {voice.error || voiceTranscript || (lang === 'fa'
+              ? 'میکروفون محلی روی دستگاه شما گوش می‌دهد'
+              : 'Listening on your device’s local microphone')}
+          </div>
+        </div>
+        <button onClick={() => { voice.stop(); setVoiceOpen(false) }}
+          className="px-5 py-2 rounded-xl surface text-xs font-medium">
+          {lang === 'fa' ? 'توقف' : 'Stop'}
+        </button>
+      </motion.div>
+    </motion.div>}</AnimatePresence>
   </div>
 }

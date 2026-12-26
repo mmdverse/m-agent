@@ -203,6 +203,20 @@ export const Sidebar: React.FC<{ active: NavKey; onSelect: (k: NavKey) => void }
                 value: `conv:${c.id}`,
                 label: c.title,
                 icon: React.createElement(MessageSquare, { size: 14 }),
+                trailing: (
+                  <span role="button" tabIndex={0}
+                    aria-label={`${lang === 'fa' ? 'حذف گفتگو' : 'Delete conversation'}: ${c.title}`}
+                    title={lang === 'fa' ? 'حذف گفتگو' : 'Delete conversation'}
+                    className="inline-flex items-center justify-center rounded p-1 muted hover:text-rose focus-visible:[outline:1px_solid_var(--accent)]"
+                    onClick={e => { e.stopPropagation(); deleteConversation(c.id) }}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault(); e.stopPropagation(); deleteConversation(c.id)
+                      }
+                    }}>
+                    <Trash2 size={13}/>
+                  </span>
+                ),
               })),
             },
             { label: lang === 'fa' ? 'اصلی' : 'Core', children: groups[0].keys.map(k => ({ value: k, label: t(lang, k), icon: React.createElement(icons[k], { size: 14 }) })) },
