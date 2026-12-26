@@ -8,6 +8,8 @@ import type { NavKey } from '../types'
 import { t } from '../services/i18n'
 import { useApp } from '../stores/AppContext'
 import { get } from '../services/api'
+import Dock from '../reactbits/Dock'
+import BranchedMenu, { type BranchedMenuItem } from '../reactbits/BranchedMenu'
 
 const icons: Record<NavKey, LucideIcon> = {
   chat: MessageSquare, projects: FolderKanban, agents: Bot, providers: PlugZap,
@@ -154,39 +156,87 @@ export const Sidebar: React.FC<{ active: NavKey; onSelect: (k: NavKey) => void }
       </button>
     </div>
 
-    {/* Mobile bottom navigation */}
-    <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 glass border-t hairline pb-safe-nav"
-      style={{ height: 'calc(var(--mobile-nav-h) + env(safe-area-inset-bottom, 0px))' }}>
-      <div className="flex items-stretch h-[66px]">
-        {mobilePrimary.map(k => {
-          const Icon = icons[k]; const isAct = active === k
-          return <button key={k} onClick={() => choose(k)}
-            className="flex-1 flex flex-col items-center justify-center gap-1 relative min-w-0">
-            {isAct && <motion.span layoutId="mobile-nav-active" transition={{ type: 'spring', stiffness: 400, damping: 30 }}
-              className="absolute top-1.5 w-10 h-1 rounded-full" style={{ background: 'var(--accent)' }}/>}
-            <Icon size={19} style={{ color: isAct ? 'var(--accent)' : undefined }}
-              className={isAct ? '' : 'muted'}/>
-            <span className={`text-[10px] truncate ${isAct ? 'font-medium accent-text' : 'muted'}`}>{t(lang, k)}</span>
-          </button>
-        })}
-        <button onClick={() => setOpen(true)}
-          className="flex-1 flex flex-col items-center justify-center gap-1 min-w-0">
-          <MoreHorizontal size={19} className="muted"/>
-          <span className="text-[10px] muted truncate">{tr('more')}</span>
-        </button>
-      </div>
-    </nav>
+    {/* Mobile bottom navigation — React Bits Dock, bare cards only (no enclosing bar) */}
+    <div className="md:hidden fixed bottom-0 inset-x-0 z-30 flex justify-center pb-safe-nav pointer-events-none"
+      style={{ height: 'calc(66px + env(safe-area-inset-bottom, 0px))' }}>
+      <Dock
+        position="bottom"
+        theme={theme === 'dark' ? 'dark' : 'light'}
+        items={[
+          ...mobilePrimary.map(k => ({
+            icon: React.createElement(icons[k], { size: 20 }),
+            label: t(lang, k),
+            onClick: () => choose(k),
+            active: active === k,
+          })),
+          { icon: <MoreHorizontal size={20}/>, label: tr('more'), onClick: () => setOpen(true) },
+        ]}
+        baseItemSize={38}
+        magnification={38}
+        panelHeight={52}
+        gap={6}
+        roundness={0.55}
+        bounce={false}
+        showLabels={false}
+        showIndicators={false}
+        showBadges={false}
+        className="pointer-events-auto"
+        style={{
+          '--dock-panel': 'transparent',
+          '--dock-panel-edge': 'transparent',
+          '--dock-panel-highlight': 'transparent',
+          '--dock-panel-shadow': 'none',
+          background: 'transparent',
+          boxShadow: 'none',
+          backdropFilter: 'none',
+        } as React.CSSProperties}
+      />
+    </div>
 
-    {/* Hamburger drawer */}
+    {/* Hamburger menu — React Bits BranchedMenu */}
     <AnimatePresence>{open && <>
       <motion.div className="fixed inset-0 bg-black/45 backdrop-blur-[2px] z-40 md:hidden"
         initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setOpen(false)}/>
       <motion.aside initial={{ x: lang === 'fa' ? '-100%' : '100%' }} animate={{ x: 0 }}
         exit={{ x: lang === 'fa' ? '-100%' : '100%' }}
         transition={{ type: 'spring', damping: 28, stiffness: 280 }}
-        className="fixed top-0 bottom-0 w-[82vw] max-w-[330px] surface-2 z-50 md:hidden shadow-luxury safe-top">
-        <button onClick={() => setOpen(false)} className="absolute top-4 end-4 p-2 rounded-xl surface z-10" aria-label={tr('close')}><X size={17}/></button>
-        {content}
+        className="fixed top-0 bottom-0 w-[82vw] max-w-[330px] z-50 md:hidden safe-top px-5 py-6 overflow-y-auto"
+        style={{ background: 'var(--bg)' }}>
+        <div className="flex items-center justify-between mb-5">
+          <span className="font-semibold tracking-tight">m-agent</span>
+          <button onClick={() => setOpen(false)} className="p-2 rounded-xl surface" aria-label={tr('close')}><X size={17}/></button>
+        </div>
+        <button onClick={() => { newConversation(); choose('chat') }}
+          className="w-full mb-5 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl text-xs font-medium text-white bg-gradient-to-br from-[#3B424F] to-[#252A33]">
+          <Plus size={15}/>{tr('newChat')}
+        </button>
+        <BranchedMenu
+          items={([
+            { label: lang === 'fa' ? 'اصلی' : 'Core', children: groups[0].keys.map(k => ({ value: k, label: t(lang, k), icon: React.createElement(icons[k], { size: 14 }) })) },
+            { label: lang === 'fa' ? 'فضای کار' : 'Workspace', children: groups[1].keys.map(k => ({ value: k, label: t(lang, k), icon: React.createElement(icons[k], { size: 14 }) })) },
+            { label: lang === 'fa' ? 'سیستم' : 'System', children: groups[2].keys.map(k => ({ value: k, label: t(lang, k), icon: React.createElement(icons[k], { size: 14 }) })) },
+          ] as BranchedMenuItem[])}
+          defaultOpen={0}
+          defaultActive={active}
+          onSelect={v => choose(v as NavKey)}
+          color={theme === 'dark' ? '#ECEEF2' : '#1B1E24'}
+          accentColor={theme === 'dark' ? '#7EC9FF' : '#2852F5'}
+          lineColor={theme === 'dark' ? '#3A4250' : '#C9D0DA'}
+          width={260}
+          rowHeight={36}
+          className="mb-6"
+        />
+        <div className="flex gap-2 pt-2 border-t hairline">
+          <button onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+            className="flex-1 py-2 rounded-xl surface text-xs flex items-center justify-center gap-1.5">
+            {theme === 'dark' ? <Sun size={14}/> : <Moon size={14}/>}
+            {theme === 'dark' ? tr('light') : tr('dark')}
+          </button>
+          <button onClick={() => setLang(lang === 'fa' ? 'en' : 'fa')}
+            className="flex-1 py-2 rounded-xl surface text-xs flex items-center justify-center gap-1.5">
+            <Languages size={14}/>{tr('language')}
+          </button>
+        </div>
       </motion.aside>
     </>}</AnimatePresence>
   </>

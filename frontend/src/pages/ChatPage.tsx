@@ -9,7 +9,8 @@ import { Markdown } from '../components/Markdown'
 import { Orb } from '../animations/Orb'
 import PromptBar, { type PromptBarSource } from '../micro/PromptBar'
 import { useVoiceOrb } from '../micro/useVoiceOrb'
-import PixelCard from '../components/PixelCard'
+import SwarmCursor from '../reactbits/SwarmCursor'
+import SlingButton from '../reactbits/SlingButton'
 import { ActivityPanel, TaskTimeline } from '../components/Timeline'
 import type { Message } from '../types'
 
@@ -258,24 +259,20 @@ export const ChatPage: React.FC = () => {
           <AnimatePresence>{(busy || streamText || reasoningText) && <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
             className="flex items-start gap-2.5">
             <Orb size={40} showLabel={false} chat streaming={Boolean(streamText)}/>
-            <PixelCard
-              trigger="always"
-              variant="default"
-              colors={dark ? ['#ECEEF2', '#B7C1CF', '#7D8796'] : ['#2A2F38', '#4B525E', '#8A93A1']}
-              glowColor={dark ? '#AAB4C2' : '#646D7B'}
-              gap={6}
-              pixelSize={2}
-              speed={30}
-              opacity={0.35}
-              fade={0.7}
-              spotlight={0.5}
-              glow={0.45}
+            <SwarmCursor
+              count={160}
+              size={2.1}
+              color={dark ? '#9FB3D9' : '#2852f5'}
+              accentColor={dark ? '#7EC9FF' : '#2852f5'}
+              spread={68}
+              swirl={0.55}
+              idle="gather"
+              targets=""
+              clickEffect="pulse"
               intro={false}
-              clickPulse={false}
-              theme={dark ? 'dark' : 'light'}
-              radius={18}
-              className="!w-full !h-auto text-start"
-              style={{ width: '100%', height: 'auto' }}>
+              lightMode={!dark}
+              className="!w-full rounded-2xl"
+            >
               <div className="w-full px-4 py-3">
                 <div className="flex items-center gap-2 mb-2">
                   <span className="text-[11px] font-medium accent-text flex items-center gap-1.5">
@@ -299,7 +296,7 @@ export const ChatPage: React.FC = () => {
                       <span className="truncate">{latestEvent?.message?.slice(0, 110) || `${tr('thinking')}…`}</span>
                     </div>}
               </div>
-            </PixelCard>
+            </SwarmCursor>
           </motion.div>}</AnimatePresence>
           <div ref={endRef}/>
         </div>
@@ -313,7 +310,7 @@ export const ChatPage: React.FC = () => {
       </div>}
 
       {/* Composer — exact React Bits PromptBar */}
-      <div className="border-t hairline glass px-3 md:px-8 py-2.5 md:py-3 pb-safe-nav shrink-0 z-20">
+      <div className="px-3 md:px-8 py-2.5 md:py-3 pb-safe-nav shrink-0 z-20">
         <div className="max-w-3xl mx-auto"
           onKeyDownCapture={e => {
             // Enter always inserts a newline; sending is only via the arrow tile.
@@ -344,6 +341,23 @@ export const ChatPage: React.FC = () => {
             onStop={stop}
             onAttach={pickFile}
             onDictate={onVoiceDictate}
+            SendComponent={({ busy: isBusy, armed, onSend, onStop }) => (
+              <SlingButton
+                onSend={() => (isBusy ? onStop() : onSend())}
+                disabled={!armed && !isBusy}
+                ariaLabel={isBusy ? 'Stop' : 'Send'}
+                size={42}
+                armAt={32}
+                maxPull={90}
+                particles={10}
+                tapSends
+                padColor={dark ? '#ECEEF2' : '#1B1E24'}
+                iconColor={dark ? '#1B1E24' : '#F5F6F8'}
+                accentColor={dark ? '#7EC9FF' : '#2852F5'}
+                wellColor={dark ? '#191C22' : '#F5F6F8'}
+                bandColor={dark ? '#4B525E' : '#9AA3B0'}
+              />
+            )}
             className="mx-auto"
           />
           <div className="hidden sm:flex items-center justify-between text-[10px] muted mt-1.5 px-1">

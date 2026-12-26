@@ -69,6 +69,7 @@ export interface PromptBarProps {
   onStop?: () => void;
   onAttach?: () => string | string[] | void | Promise<string | string[] | void>;
   onDictate?: () => string | void | Promise<string | void>;
+  SendComponent?: React.FC<{ busy: boolean; armed: boolean; onSend: () => void; onStop: () => void }>;
   background?: string;
   color?: string;
   menuBackground?: string;
@@ -263,6 +264,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   onStop,
   onAttach,
   onDictate,
+  SendComponent,
   background = '#19191b',
   color = '#fafafa',
   menuBackground = '#19191b',
@@ -550,7 +552,6 @@ const PromptBar: React.FC<PromptBarProps> = ({
     setAttachments([]);
     setDismissed(false);
     closeMenus();
-    focusInput();
   };
 
   const toggleListen = () => {
@@ -568,7 +569,6 @@ const PromptBar: React.FC<PromptBarProps> = ({
         if (seq !== dictation.current) return;
         setListening(false);
         if (text) setDraft(d => (d.trim() ? `${d.trimEnd()} ${text}` : text));
-        focusInput();
       },
       () => {
         if (seq === dictation.current) setListening(false);
@@ -757,13 +757,10 @@ const PromptBar: React.FC<PromptBarProps> = ({
       ) : null}
 
       <div
-        className="relative isolate flex cursor-text flex-col gap-[18px] px-2.5 pt-4 pb-2.5 shadow-[inset_0_0_0_1px_light-dark(color-mix(in_srgb,var(--pb-ink)_8%,transparent),transparent),inset_0_1px_0_light-dark(rgb(255_255_255/5%),transparent),0_1px_2px_rgb(0_0_0/8%),0_6px_16px_-6px_rgb(0_0_0/16%)] [background:var(--pb-bg)] [border-radius:var(--pb-radius)]"
+        className="relative isolate flex cursor-default flex-col gap-[18px] px-2.5 pt-4 pb-2.5 [background:var(--pb-bg)] [border-radius:var(--pb-radius)]"
         role="presentation"
         onPointerDown={e => {
           if (e.target === e.currentTarget || e.target === inputRef.current) closeMenus();
-        }}
-        onClick={e => {
-          if (!(e.target as Element).closest('button')) focusInput();
         }}
       >
         <canvas
@@ -834,7 +831,6 @@ const PromptBar: React.FC<PromptBarProps> = ({
               setEffortOpen(false);
               setActive(0);
               setPlusOpen(v => !v);
-              focusInput();
             }}
           >
             <HugeiconsIcon icon={PlusSignIcon} size={20} strokeWidth={2} />
@@ -856,7 +852,6 @@ const PromptBar: React.FC<PromptBarProps> = ({
                 setEffortOpen(false);
                 setActive(Math.max(0, models.indexOf(model)));
                 setModelOpen(v => !v);
-                focusInput();
               }}
             >
               <span>{model.name}</span>
@@ -910,6 +905,9 @@ const PromptBar: React.FC<PromptBarProps> = ({
               )}
             </button>
           ) : null}
+          {SendComponent ? (
+            <SendComponent busy={busy} armed={armed} onSend={send} onStop={() => latest.current.onStop?.()} />
+          ) : (
           <button
             type="button"
             className="relative inline-grid size-9 flex-none @max-[328px]/prompt:size-[34px] focus-visible:[outline:1px_solid_color-mix(in_srgb,var(--pb-ink)_40%,transparent)] focus-visible:[outline-offset:1px] cursor-pointer touch-manipulation place-items-center rounded-[var(--pb-inner)] border-0 p-0 outline-none select-none [background:color-mix(in_srgb,var(--pb-ink)_10%,var(--pb-bg))] [color:color-mix(in_srgb,var(--pb-ink)_54%,var(--pb-bg))] [font:inherit] [-webkit-tap-highlight-color:transparent] motion-safe:[transition:background-color_200ms_ease,color_200ms_ease,transform_160ms_cubic-bezier(0.23,1,0.32,1)] disabled:cursor-default data-[armed]:[background:color-mix(in_srgb,var(--pb-ink)_18%,var(--pb-bg))] data-[armed]:[color:var(--pb-ink)] data-[pressed]:[transform:scale(var(--pb-press))] motion-reduce:data-[pressed]:[transform:none]"
@@ -929,6 +927,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
           >
             <SendGlyph busy={busy} morphDuration={morphDuration} squash={squash} tilt={tilt} />
           </button>
+          )}
         </div>
       </div>
     </div>
