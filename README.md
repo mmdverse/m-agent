@@ -40,3 +40,7 @@ API keys never leave the backend: masked in UI, obfuscated at rest, redacted fro
 ```
 
 See `docs/` for architecture, Termux notes, API reference, and testing details.
+
+## Universal Tool Calling Engine
+
+هستهٔ م-agent دارای موتور فراخوانی ابزار یکپارچه و مستقل از مدل/Provider در `backend/app/toolcall/` است. ایجنت‌ها تنها `available_tools` و بودجه می‌دهند و `ToolCallRequest` می‌سازند؛ انتخاب روش ارتباطی به‌صورت خودکار با probe واقعی انجام می‌شود: `native_openai` ← `structured_json` ← `text_json` (parser و self-repair برای خروجی نامعتبر). تمام مدل‌ها از طریق `ToolRegistry.execute` مرکزی، با اجرای هم‌زمان چند فراخوانی، زنجیره‌سازی، بازگشت نتیجه و downgrade خودکار اجرا می‌شوند. جزئیات ممیزی و معماری: `docs/UNIVERSAL_TOOL_CALLING.md`. وضعیت هر مدل از `GET /api/tools/capabilities` و تشخیص آنی از `POST /api/tools/detect` دردسترس است.

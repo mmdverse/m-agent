@@ -14,6 +14,8 @@ from app.brain.refusal import classify_provider_error, is_unnecessary_refusal
 from app.router.model_router import fallback_order
 from app.skills.manager import skills
 from app.tools.registry import registry as tool_registry
+from app.toolcall import universal_engine
+from app.toolcall.models import ToolCallRequest
 
 
 def _infer_args(tool_name: str, args: dict, description: str, request: str) -> dict:
@@ -241,96 +243,67 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
         with SessionLocal() as _db:
             _prov = _db.get(Provider, model_candidate.provider_id)
             client = get_client(_db, _prov)
-        calls = 0
         try:
-            for _round in range(max_calls + 1):
-                tool_calls: list = []
-                usage: dict = {}
-                chunks: list[str] = []
-                reasoning_chunks: list[str] = []
-                pending_delta = ""
-                pending_reasoning = ""
-                async for part in client.stream_chat(
-                    model_candidate.model_id, messages,
-                    tools=tool_schemas if calls < max_calls else None,
-                    temperature=temperature, max_tokens=max_tokens,
-                ):
-                    if part.get("type") == "reasoning":
-                        piece = part.get("content") or ""
-                        if piece:
-                            reasoning_chunks.append(piece)
-                            pending_reasoning += piece
-                            if len(pending_reasoning) >= 24:
-                                await events.emit("reasoning_delta", pending_reasoning, run_id=run_id,
-                                                  agent=agent_id, status="thinking", component="provider",
-                                                  persist=False)
-                                pending_reasoning = ""
-                    elif part.get("type") == "delta":
-                        piece = part.get("content") or ""
-                        if piece:
-                            chunks.append(piece)
-                            pending_delta += piece
-                            if len(pending_delta) >= 24:
-                                await events.emit("stream_delta", pending_delta, run_id=run_id,
-                                                  agent=agent_id, status="streaming", component="provider",
-                                                  persist=False)
-                                pending_delta = ""
-                    elif part.get("type") == "tool_calls":
-                        tool_calls = part.get("tool_calls") or []
-                    elif part.get("type") == "usage":
-                        usage = part.get("usage") or {}
-                if pending_reasoning:
-                    await events.emit("reasoning_delta", pending_reasoning, run_id=run_id,
-                                      agent=agent_id, status="thinking", component="provider",
-                                      persist=False)
-                if pending_delta:
+            pending_delta = ""
+            pending_reasoning = ""
+
+            async def emit_delta(piece: str) -> None:
+                nonlocal pending_delta
+                pending_delta += piece
+                if len(pending_delta) >= 24:
                     await events.emit("stream_delta", pending_delta, run_id=run_id,
                                       agent=agent_id, status="streaming", component="provider",
                                       persist=False)
-                content = "".join(chunks)
-                reply = {"content": content, "tool_calls": tool_calls, "usage": usage}
-                if not tool_calls:
-                    intent = ctx.get("brain", {}).get("intent") or {}
-                    refusal = classify_response(content, intent=intent) if is_unnecessary_refusal(content, intent=intent) else {"source": "none", "is_refusal": False, "unnecessary": False}
-                    if refusal["unnecessary"] and model_candidate != candidates[-1]:
-                        fallback_reason = (fallback_reason + f" | Unnecessary refusal from {model_candidate.model_id}; switching model").strip(" |")
-                        await events.emit("refusal_detected", fallback_reason, run_id=run_id,
-                                          agent=agent_id, status="warning", component="brain",
-                                          data={"source": refusal["source"], "marker": refusal.get("marker", "")})
-                        continue
-                    return {"status": "completed", "output": content, "content": content,
-                            "error": "", "model_used": model_candidate.id,
-                            "selection_reason": selection_reason, "fallback_reason": fallback_reason,
-                            "usage": usage, "refusal": refusal, "prompt_version": compiled["version"],
-                            "reasoning": "".join(reasoning_chunks)[:8000],
-                            "duration_ms": round((time.perf_counter() - started) * 1000, 1)}
-                assistant_msg = {"role": "assistant", "content": content or None, "tool_calls": tool_calls}
-                messages.append(assistant_msg)
-                for tc in tool_calls:
-                    calls += 1
-                    fn = tc.get("function") or {}
-                    name = fn.get("name", "")
-                    raw_args = fn.get("arguments") or "{}"
-                    try:
-                        args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-                    except json.JSONDecodeError:
-                        args = {}
-                    args = _infer_expansion_args(name, args, "", ctx, request)
-                    args = _inject_prior_args(name, args, prior_results)
-                    res = await tool_registry.execute(name, args, ctx=ctx)
-                    _collect_artifacts(name, res.get("output"), ctx.setdefault("artifacts", []))
-                    tool_content = _compact_output(res.get("output", res))[:6000]
-                    messages.append({"role": "tool", "tool_call_id": tc.get("id", uuid.uuid4().hex[:8]),
-                                     "name": name, "content": tool_content})
-                if calls >= max_calls:
-                    break
-            # Budget reached: ask for final answer without tools
-            final = await client.chat(model_candidate.model_id, messages, temperature=temperature, max_tokens=max_tokens)
-            text = final.get("content") or ""
-            return {"status": "completed" if text else "failed", "output": text, "content": text,
-                    "error": "" if text else "Empty model response after tool budget",
-                    "model_used": model_candidate.id, "selection_reason": selection_reason,
-                    "fallback_reason": fallback_reason, "usage": final.get("usage", {}),
+                    pending_delta = ""
+
+            async def emit_reasoning(piece: str) -> None:
+                nonlocal pending_reasoning
+                pending_reasoning += piece
+                if len(pending_reasoning) >= 24:
+                    await events.emit("reasoning_delta", pending_reasoning, run_id=run_id,
+                                      agent=agent_id, status="thinking", component="provider",
+                                      persist=False)
+                    pending_reasoning = ""
+
+            def collect_artifact(tool: str, output: Any) -> None:
+                _collect_artifacts(tool, output, ctx.setdefault("artifacts", []))
+
+            engine_req = ToolCallRequest(
+                messages=messages, tools=universal_engine.descriptors(allowed),
+                client=client, model_id=model_candidate.model_id,
+                max_calls=max_calls, max_repairs=2,
+                temperature=temperature, max_tokens=max_tokens,
+                allowed_tools=allowed, run_id=run_id, agent_id=agent_id, ctx=ctx,
+                on_artifact=collect_artifact, on_stream=emit_delta, on_reasoning=emit_reasoning,
+            )
+            eng = await universal_engine.run(engine_req)
+            if pending_reasoning:
+                await events.emit("reasoning_delta", pending_reasoning, run_id=run_id,
+                                  agent=agent_id, status="thinking", component="provider",
+                                  persist=False)
+            if pending_delta:
+                await events.emit("stream_delta", pending_delta, run_id=run_id,
+                                  agent=agent_id, status="streaming", component="provider",
+                                  persist=False)
+            content = eng.content or ""
+            intent = ctx.get("brain", {}).get("intent") or {}
+            refusal = classify_response(content, intent=intent) if is_unnecessary_refusal(content, intent=intent) else {"source": "none", "is_refusal": False, "unnecessary": False}
+            if refusal["unnecessary"] and model_candidate != candidates[-1]:
+                fallback_reason = (fallback_reason + f" | Unnecessary refusal from {model_candidate.model_id}; switching model").strip(" |")
+                await events.emit("refusal_detected", fallback_reason, run_id=run_id,
+                                  agent=agent_id, status="warning", component="brain",
+                                  data={"source": refusal["source"], "marker": refusal.get("marker", "")})
+                continue
+            return {"status": "completed" if content else "failed", "output": content, "content": content,
+                    "error": "" if content else (eng.errors[0] if eng.errors else "Empty model response after tool budget"),
+                    "model_used": model_candidate.id,
+                    "selection_reason": selection_reason, "fallback_reason": fallback_reason,
+                    "usage": eng.usage, "refusal": refusal, "prompt_version": compiled["version"],
+                    "reasoning": eng.reasoning[:8000],
+                    "tool_calling_method": eng.method.value,
+                    "tool_calls": [{"tool": e.tool_name, "status": e.status, "error": e.error}
+                                   for e in eng.tool_calls],
+                    "tool_call_downgrades": eng.downgrades, "tool_call_repairs": eng.repairs,
                     "duration_ms": round((time.perf_counter() - started) * 1000, 1)}
         except (ProviderError, Exception) as e:
             err = str(e)

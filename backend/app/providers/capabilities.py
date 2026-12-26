@@ -73,15 +73,17 @@ async def probe_model(db, model: ModelConfig) -> dict:
         if "400" not in msg and "unsupported" not in msg and "image" not in msg:
             errors.append("vision:" + str(e)[:120])
 
-    # Tool calling probe
+    # Tool calling probe: real detection of best communication method
     try:
-        r = await client.chat(model.model_id, [{"role": "user", "content": "Say ok"}],
-                              tools=[{"type": "function", "function": {"name": "noop",
-                                      "description": "No operation", "parameters": {"type": "object", "properties": {}}}}],
-                              max_tokens=16)
+        from app.toolcall.mode import detect_tool_call_mode
+        mode = await detect_tool_call_mode(client, model.model_id)
+        probed["tool_call_mode"] = mode.value
         probed["tool_calling"] = True
+        probed["structured_output"] = mode == "structured_json"
     except (ProviderError, Exception) as e:
+        probed["tool_call_mode"] = "text_json"
         probed["tool_calling"] = False
+        probed["structured_output"] = False
         errors.append("tools:" + str(e)[:120])
 
     # Streaming probe
