@@ -3,7 +3,7 @@
 import { useEffect, useRef, type CSSProperties, type HTMLAttributes, type ReactNode } from 'react';
 
 export type SwarmShape = 'dot' | 'streak' | 'square';
-export type SwarmIdle = 'roam' | 'gather' | 'hide';
+export type SwarmIdle = 'roam' | 'gather' | 'hide' | 'card';
 export type SwarmClickEffect = 'burst' | 'pulse' | 'none';
 
 export interface SwarmCursorProps extends Omit<HTMLAttributes<HTMLDivElement>, 'style' | 'color'> {
@@ -423,7 +423,7 @@ const SwarmCursor = ({
       const moving = Math.hypot(anchor.moveX, anchor.moveY);
       const grab = (1 - Math.exp(-dt * 20)) * clamp(moving / 240, 0, 1) * presence;
       const whirl = ring.active ? 0 : radius * (0.5 + 4 * (1 - ease)) * (0.35 + 0.65 * s.speed);
-      const churn = s.wander * radius * 14 * (0.4 + 0.6 * s.speed);
+      const churn = s.wander * radius * (s.idle === 'card' ? 22 : 14) * (0.4 + 0.6 * s.speed);
       const fk = 1.4 / radius;
       const ft = time * 0.75 * (0.4 + 0.6 * s.speed);
       for (let j = j0; j <= j1; j++) {
@@ -574,10 +574,11 @@ const SwarmCursor = ({
 
     const move = (s: Settings, dt: number, ease: number) => {
       const n = s.count;
-      const radius = s.spread;
+      const radius = s.idle === 'card' ? s.spread * 1.1 : s.spread;
       const loose = 1 - 0.6 * s.tail;
-      const gather = 12 * loose * (0.2 + 0.8 * ease);
-      const pull = 30 * loose * (0.2 + 0.8 * ease);
+      const card = s.idle === 'card';
+      const gather = (card ? 5 : 12) * loose * (0.2 + 0.8 * ease);
+      const pull = (card ? 12 : 30) * loose * (0.2 + 0.8 * ease);
       const band = Math.max(4, radius * 0.16);
       const w = view.width;
       const h = view.height;
@@ -716,6 +717,12 @@ const SwarmCursor = ({
         anchor.y = h * 0.5;
       } else if (s.idle === 'hide') {
         goal = 0;
+      } else if (s.idle === 'card') {
+        // Cohesive swarm meandering slowly across the full card (no fixed orbit).
+        const t = time * 0.3;
+        const phase = Math.sin(t * 0.41) * Math.cos(t * 0.27);
+        anchor.x += (w * (0.5 + 0.40 * Math.sin(t * 0.37 + phase * 1.3)) - anchor.x) * Math.min(1, dt * 1.6);
+        anchor.y += (h * (0.5 + 0.38 * Math.cos(t * 0.43 + phase * 1.5)) - anchor.y) * Math.min(1, dt * 1.6);
       } else {
         anchor.x = w * (0.5 + 0.3 * Math.sin(time * 0.21) + 0.06 * Math.sin(time * 0.53 + 1.7));
         anchor.y = h * (0.5 + 0.24 * Math.sin(time * 0.29 + 0.8) + 0.05 * Math.sin(time * 0.71));
@@ -840,6 +847,8 @@ const SwarmCursor = ({
         }
         anchor.lastX = anchor.x;
         anchor.lastY = anchor.y;
+        place(introClock >= 1);
+      } else if (!pointer.inside && settingsRef.current.idle === 'card') {
         place(introClock >= 1);
       }
       draw();

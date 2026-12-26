@@ -235,11 +235,11 @@ export const ChatPage: React.FC = () => {
               size={2.1}
               color={dark ? '#9FB3D9' : '#2852f5'}
               accentColor={dark ? '#7EC9FF' : '#2852f5'}
-              spread={220}
+              spread={260}
               swirl={0.8}
-              wander={1.2}
-              speed={1.1}
-              idle="roam"
+              wander={1.1}
+              speed={1.0}
+              idle="card"
               targets=""
               clickEffect="pulse"
               intro={false}
