@@ -21,3 +21,5 @@ workspace/outputs/*
 workspace/temp/*
 *.tsbuildinfo
 !**/.gitkeep
+
+data/logs/*.jsonl
