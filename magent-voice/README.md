@@ -18,11 +18,11 @@ After the one-time model install, everything runs offline on the phone.
 Rejected: Vosk (old small Persian model, robotic), Coqui XTTS (needs ~2 GB RAM + GPU, incompatible with Termux limits), Whisper base/small (2-5x RAM/latency), cloud APIs (violates 100% local).
 
 ### Known limits (honest)
-- sherpa-onnx 2.0.4's VITS frontend cannot phonemize Piper Persian without a lexicon; `magent-voice` passes espeak-ng phoneme codepoints via `GenerationConfig.phoneme_codepoints` to `OfflineTts.generate`, so **sherpa-onnx alone** renders Piper VITS audio. Phonemes come from `piper-tts` (bundled espeak-ng data) or from Termux `espeak-ng -x -v fa` — both 100% local.
+- sherpa-onnx 2.0.4's VITS frontend cannot phonemize Piper Persian without a lexicon; `magent-voice` passes espeak-ng phoneme codepoints via `GenerationConfig.phoneme_codepoints` to `OfflineTts.generate`, so **sherpa-onnx alone** renders Piper VITS audio. Phonemes come from `piper-tts` (bundled espeak-ng data) or from Termux `espeak -x -v fa` — both 100% local.
 - Female Persian persona (`niloofar`) is a local pitch-shifted variant of `amir`, not a separate recorded female voice.
 - Installed Shenava CTC models are Persian-only; auto FA/EN/mixed uses Whisper tiny.
 - Whisper tiny is a compact model: exact proper-noun spelling can vary (e.g. "Bitcoin" sometimes "bit coin"); pronunciation lexicon improves TTS→ASR round-trips.
-- Termux Python 3.14 + `sherpa-onnx` cp314 `android_24_arm64_v8a` wheels + `pkg install python-onnxruntime espeak-ng` are the intended on-phone stack; **not yet executed on a phone**, so device-side install/RAM/latency remain unverified.
+- Termux Python 3.14 + `sherpa-onnx` cp314 `android_24_arm64_v8a` wheels + `pkg install python-onnxruntime espeak` are the intended on-phone stack; **not yet executed on a phone**, so device-side install/RAM/latency remain unverified.
 
 ## Install (once, on Termux)
 
@@ -32,7 +32,7 @@ bash install-termux.sh
 ```
 Or manually:
 ```sh
-pkg install python python-onnxruntime espeak-ng pulseaudio termux-api
+pkg install python python-onnxruntime espeak pulseaudio termux-api
 pulseaudio --start --exit-idle-time=-1
 pactl load-module module-sles-source
 cd ~/m-agent/magent-voice

@@ -10,7 +10,9 @@ cd "$HERE"
 
 echo "[1/7] Termux packages: live mic (PulseAudio), ONNX Runtime, espeak-ng phonemizer"
 pkg update -y || true
-pkg install -y python python-onnxruntime espeak-ng pulseaudio termux-api
+pkg install -y python python-onnxruntime pulseaudio termux-api
+# Termux termux-main ships `espeak` (espeak-ng 1.52), not `espeak-ng`.
+pkg install -y espeak || pkg install -y espeak-ng || true
 
 echo "[2/7] Start local PulseAudio with Android SLES capture module"
 pulseaudio --start --exit-idle-time=-1 2>/dev/null || true
