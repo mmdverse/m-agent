@@ -1,0 +1,61 @@
+{
+  "sample_rate": 16000,
+  "num_threads": 2,
+  "vad": {
+    "model": "vad",
+    "threshold": 0.5,
+    "min_speech_duration_ms": 180,
+    "min_silence_duration_ms": 620,
+    "window_size_ms": 32,
+    "max_utterance_seconds": 18
+  },
+  "asr": {
+    "profile": "auto",
+    "profiles": {
+      "auto": "asr_multi",
+      "lite": "asr_fa_lite",
+      "streaming": "asr_fa_stream",
+      "accurate": "asr_fa_high"
+    },
+    "language": "",
+    "hotwords": "m-agent/مgent/ترماکس/Termux/ ssh / github / دیپلوی / بیت کوین"
+  },
+  "tts": {
+    "default_persona": "amir",
+    "personas": {
+      "amir":       { "label": "امیر ·male", "model": "tts_fa_amir", "lang": "fa", "speed": 1.00, "pitch": 1.00, "tone": "calm" },
+      "ganji":      { "label": "گنجی ·male", "model": "tts_fa_ganji", "lang": "fa", "speed": 0.95, "pitch": 0.96, "tone": "formal" },
+      "gyro":       { "label": "ژیرو ·male", "model": "tts_fa_gyro", "lang": "fa", "speed": 1.02, "pitch": 1.08, "tone": "bright" },
+      "mana":       { "label": "مانا ·male", "model": "tts_fa_mana", "lang": "fa", "speed": 1.05, "pitch": 1.00, "tone": "warm" },
+      "niloofar":   { "label": "نیلوفر ·female (local pitch-shift of amir)", "model": "tts_fa_amir", "lang": "fa", "speed": 1.06, "pitch": 1.30, "tone": "warm" },
+      "sara_en":    { "label": "Sara ·female", "model": "tts_en_amy", "lang": "en", "speed": 1.03, "pitch": 1.00, "tone": "warm" },
+      "alex_en":    { "label": "Alex ·male", "model": "tts_en_lessac", "lang": "en", "speed": 1.02, "pitch": 1.00, "tone": "calm" }
+    },
+    "tone_profiles": {
+      "neutral":     { "speed": 1.00, "pitch": 1.00, "length_scale": 1.00 },
+      "calm":        { "speed": 0.96, "pitch": 0.99, "length_scale": 1.04 },
+      "warm":        { "speed": 0.98, "pitch": 1.02, "length_scale": 1.02 },
+      "curious":     { "speed": 1.04, "pitch": 1.06, "length_scale": 0.97 },
+      "positive":    { "speed": 1.05, "pitch": 1.07, "length_scale": 0.96 },
+      "frustrated":  { "speed": 0.94, "pitch": 0.97, "length_scale": 1.05 },
+      "sympathetic": { "speed": 0.93, "pitch": 0.98, "length_scale": 1.06 },
+      "formal":      { "speed": 0.96, "pitch": 0.98, "length_scale": 1.03 }
+    }
+  },
+  "streaming": {
+    "chunk_sentences": true,
+    "max_first_chunk_chars": 90,
+    "level_interval_ms": 45
+  },
+  "termux": {
+    "audio_backend": "auto",
+    "pulseaudio_source": "module-sles-source",
+    "record_timeout_seconds": 12
+  },
+  "bridge": {
+    "backend_url": "http://127.0.0.1:8765",
+    "ws_port": 8766,
+    "use_direct_import": false,
+    "auto_bridge": false
+  }
+}

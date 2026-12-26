@@ -1,0 +1,8 @@
+.venv/
+models/
+.cache/
+*.egg-info/
+__pycache__/
+.pytest_cache/
+*.wav
+*.part

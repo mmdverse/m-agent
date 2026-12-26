@@ -1,5 +1,6 @@
 import React from 'react'
 import SignalOrb from '../micro/SignalOrb'
+import { useVoiceOrb } from '../micro/useVoiceOrb'
 import { useApp } from '../stores/AppContext'
 
 type OrbState = 'idle' | 'thinking' | 'searching' | 'executing' | 'completed' | 'error'
@@ -11,9 +12,10 @@ export const Orb: React.FC<{
   size?: number; showLabel?: boolean; chat?: boolean; streaming?: boolean
 }> = ({ size = 92, showLabel = true, chat = false, streaming = false }) => {
   const { orbState, tr } = useApp()
-  const phase = !chat ? 'listening'
+  const voice = useVoiceOrb()
+  const phase = voice.phase ?? (!chat ? 'listening'
     : (streaming || orbState === 'completed') ? 'speaking'
-    : 'thinking'
+    : 'thinking')
   const labelKey = phase === 'listening' ? 'listening'
     : phase === 'speaking' ? 'speaking'
     : orbState === 'idle' ? 'thinking' : orbState
@@ -23,6 +25,7 @@ export const Orb: React.FC<{
     <div className="flex flex-col items-center gap-2 select-none" aria-label={label} role="img">
       <SignalOrb
         state={phase}
+        level={voice.phase === 'speaking' ? voice.level ?? undefined : undefined}
         size={size}
         color="#2852f5"
         highlight="#7ec9ff"
