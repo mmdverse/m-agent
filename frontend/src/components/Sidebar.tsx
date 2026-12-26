@@ -3,9 +3,9 @@ import { motion, AnimatePresence } from 'framer-motion'
 import type { LucideIcon } from 'lucide-react'
 import { MessageSquare, FolderKanban, Bot, PlugZap, Globe, Network, Sparkles, Files,
   Brain, Settings, Menu, X, Sun, Moon, Monitor, Languages, Radio, Server,
-  Layers, Stethoscope, MoreHorizontal, ShieldCheck } from 'lucide-react'
+  Layers, Stethoscope, MoreHorizontal, Plus, Trash2, Activity, Cpu } from 'lucide-react'
 import type { NavKey } from '../types'
-import { navKeys, t } from '../services/i18n'
+import { t } from '../services/i18n'
 import { useApp } from '../stores/AppContext'
 import { get } from '../services/api'
 
@@ -23,7 +23,9 @@ const groups: { label: string; keys: NavKey[] }[] = [
 const mobilePrimary: NavKey[] = ['chat', 'operations', 'providers', 'files']
 
 export const Sidebar: React.FC<{ active: NavKey; onSelect: (k: NavKey) => void }> = ({ active, onSelect }) => {
-  const { lang, setLang, theme, setTheme, tr } = useApp()
+  const { lang, setLang, theme, setTheme, tr,
+    conversations, activeConvId, openConversation, deleteConversation, newConversation,
+    providers, model, setModel, setShowActivity } = useApp()
   const [open, setOpen] = useState(false)
   const [health, setHealth] = useState<any>(null)
   useEffect(() => { get('/system/health').then(setHealth).catch(() => {}) }, [active])
@@ -31,13 +33,12 @@ export const Sidebar: React.FC<{ active: NavKey; onSelect: (k: NavKey) => void }
 
   const choose = (k: NavKey) => { onSelect(k); setOpen(false) }
 
+  const models = providers.flatMap(p => (p.models || []).filter((m: any) => m.enabled).map((m: any) => ({
+    id: m.id, label: `${p.name} · ${m.display_name}`,
+  })))
+
   const brand = (
     <div className="px-4 py-5 flex items-center gap-3">
-      <div className="relative w-10 h-10 rounded-full flex items-center justify-center shrink-0"
-        style={{ background: 'linear-gradient(145deg, #C9D0DA 0%, #7F8998 45%, #3E4551 100%)',
-                 boxShadow: '0 6px 20px -8px rgba(0,0,0,.65), inset 0 1px 2px rgba(255,255,255,.25)' }}>
-        <div className="w-3 h-3 rounded-full bg-white/60 blur-[.5px]" />
-      </div>
       <div className="min-w-0">
         <div className="font-semibold tracking-tight text-base leading-tight">m-agent</div>
         <div className="tracking-lux muted mt-0.5">{lang === 'fa' ? 'فضای کاری مستقل' : 'autonomous workspace'}</div>
@@ -45,8 +46,49 @@ export const Sidebar: React.FC<{ active: NavKey; onSelect: (k: NavKey) => void }
     </div>
   )
 
+  // Chat manager lives here (desktop sidebar + hamburger drawer), replacing the extra header panel.
+  const chatManager = (
+    <div className="px-3 pb-3 space-y-2 border-b hairline">
+      <div className="flex gap-1.5">
+        <button onClick={() => { newConversation(); choose('chat') }}
+          className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl text-xs font-medium text-white bg-gradient-to-br from-[#3B424F] to-[#252A33] shadow-warm active:scale-[.98] transition">
+          <Plus size={15}/>{tr('newChat')}
+        </button>
+        <button onClick={() => { setShowActivity(true); choose('chat') }} title={tr('activity')} aria-label={tr('activity')}
+          className="p-2.5 rounded-xl surface muted hover:text-ink dark:hover:text-ivory transition">
+          <Activity size={15}/>
+        </button>
+      </div>
+      <div className="relative">
+        <Cpu size={13} className="pointer-events-none absolute top-1/2 -translate-y-1/2 start-2.5 muted"/>
+        <select value={model} onChange={e => setModel(e.target.value)} aria-label={tr('autoModel')}
+          className="w-full surface rounded-xl text-xs py-2 ps-7 pe-2 outline-none focus:border-copper transition">
+          <option value="auto">{lang === 'fa' ? 'خودکار' : 'Auto'}</option>
+          {models.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+        </select>
+      </div>
+      <div className="max-h-48 overflow-y-auto no-scrollbar space-y-0.5">
+        {conversations.map(c => <div key={c.id}
+          className={`flex items-center gap-1 rounded-xl text-xs transition ${
+            activeConvId === c.id ? 'surface-2 font-medium' : 'hover:bg-copper-soft/40 dark:hover:bg-copper/10'}`}
+          style={activeConvId === c.id ? { boxShadow: 'inset 3px 0 0 var(--accent)' } : undefined}>
+          <button onClick={async () => { await openConversation(c.id); choose('chat') }}
+            className="flex-1 min-w-0 text-start px-3 py-2 truncate muted hover:text-ink dark:hover:text-ivory">
+            {c.title}
+          </button>
+          <button onClick={() => deleteConversation(c.id)} title={lang === 'fa' ? 'حذف گفتگو' : 'Delete conversation'}
+            aria-label={`delete ${c.title}`}
+            className="muted hover:text-rose p-2 shrink-0 transition"><Trash2 size={13}/></button>
+        </div>)}
+        {!conversations.length && <div className="text-[11px] muted px-3 py-2 text-center">
+          {lang === 'fa' ? 'تاریخچه‌ای نیست' : 'No conversations yet'}
+        </div>}
+      </div>
+    </div>
+  )
+
   const nav = (
-    <nav className="flex-1 px-3 space-y-4 overflow-y-auto no-scrollbar">
+    <nav className="flex-1 px-3 pt-3 space-y-4 overflow-y-auto no-scrollbar">
       {groups.map(g => <div key={g.label} className="space-y-1">
         <div className="px-3 pb-1 tracking-lux muted">{g.label === 'core' ? (lang === 'fa' ? 'اصلی' : 'Core')
           : g.label === 'workspace' ? (lang === 'fa' ? 'فضای کار' : 'Workspace')
@@ -96,7 +138,7 @@ export const Sidebar: React.FC<{ active: NavKey; onSelect: (k: NavKey) => void }
     </div>
   )
 
-  const content = <div className="flex flex-col h-full">{brand}{nav}{footer}</div>
+  const content = <div className="flex flex-col h-full">{brand}{chatManager}{nav}{footer}</div>
 
   return <>
     {/* Desktop sidebar */}
@@ -105,11 +147,7 @@ export const Sidebar: React.FC<{ active: NavKey; onSelect: (k: NavKey) => void }
     {/* Mobile top bar */}
     <div className="md:hidden flex items-center justify-between px-3 safe-top min-h-14 shrink-0 border-b hairline glass z-30">
       <button onClick={() => setOpen(true)} className="p-2.5 rounded-xl surface active:scale-95 transition" aria-label="Menu"><Menu size={19}/></button>
-      <button onClick={() => choose('chat')} className="flex items-center gap-2">
-        <span className="w-6 h-6 rounded-full" style={{ background: 'linear-gradient(145deg, #C9D0DA 0%, #7F8998 45%, #3E4551 100%)' }}/>
-        <span className="font-semibold tracking-tight">m-agent</span>
-        {health?.status === 'ok' && <ShieldCheck size={13} style={{ color: 'var(--ok)' }}/>}
-      </button>
+      <button onClick={() => choose('chat')} className="font-semibold tracking-tight">m-agent</button>
       <button onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
         className="p-2.5 rounded-xl surface active:scale-95 transition" aria-label="Toggle theme">
         {theme === 'dark' ? <Sun size={18}/> : <Moon size={18}/>}
@@ -139,14 +177,14 @@ export const Sidebar: React.FC<{ active: NavKey; onSelect: (k: NavKey) => void }
       </div>
     </nav>
 
-    {/* Mobile drawer */}
+    {/* Hamburger drawer */}
     <AnimatePresence>{open && <>
       <motion.div className="fixed inset-0 bg-black/45 backdrop-blur-[2px] z-40 md:hidden"
         initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setOpen(false)}/>
       <motion.aside initial={{ x: lang === 'fa' ? '-100%' : '100%' }} animate={{ x: 0 }}
         exit={{ x: lang === 'fa' ? '-100%' : '100%' }}
         transition={{ type: 'spring', damping: 28, stiffness: 280 }}
-        className="fixed top-0 bottom-0 w-[78vw] max-w-[320px] surface-2 z-50 md:hidden shadow-luxury safe-top">
+        className="fixed top-0 bottom-0 w-[82vw] max-w-[330px] surface-2 z-50 md:hidden shadow-luxury safe-top">
         <button onClick={() => setOpen(false)} className="absolute top-4 end-4 p-2 rounded-xl surface z-10" aria-label={tr('close')}><X size={17}/></button>
         {content}
       </motion.aside>

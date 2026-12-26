@@ -1,16 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Plus, Copy, Clock, Cpu, Sparkles, Check, Paperclip, X,
-  History, Activity, ChevronDown, ArrowDown, Brain, Zap, Search, Terminal, FileText, ShieldCheck } from 'lucide-react'
-import { get, post, del } from '../services/api'
+import { Copy, Clock, Sparkles, Check, Paperclip,
+  ChevronDown, ArrowDown, Brain, Zap, Search, FileText, ShieldCheck } from 'lucide-react'
+import { get, post } from '../services/api'
 import { useApp, useLive } from '../stores/AppContext'
-import { Btn, Card, Modal, Empty } from '../components/UI'
+import { Card, Modal } from '../components/UI'
 import { Markdown } from '../components/Markdown'
 import { Orb } from '../animations/Orb'
 import PromptBar, { type PromptBarSource } from '../micro/PromptBar'
 import PixelCard from '../components/PixelCard'
 import { ActivityPanel, TaskTimeline } from '../components/Timeline'
-import type { Conversation, Message, Provider } from '../types'
+import type { Message } from '../types'
 
 const suggestions = [
   { fa: 'وضعیت سیستم را بررسی کن', en: 'Check system health', icon: ShieldCheck },
@@ -19,21 +19,16 @@ const suggestions = [
 ]
 
 export const ChatPage: React.FC = () => {
-  const { tr, lang, theme, clearStream, orbState, setActiveRunId, waitTaskDone, toast } = useApp()
+  const { tr, lang, theme, clearStream, orbState, setActiveRunId, waitTaskDone, toast,
+    activeConvId, setActiveConvId, messages, setMessages, providers, model, setModel,
+    showActivity, setShowActivity, refreshConversations } = useApp()
   const dark = theme === 'dark' || (theme === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches)
   const { events, streamText, reasoningText } = useLive()
-  const [convs, setConvs] = useState<Conversation[]>([])
-  const [active, setActive] = useState<Conversation | null>(null)
-  const [messages, setMessages] = useState<Message[]>([])
-  const [providers, setProviders] = useState<Provider[]>([])
-  const [model, setModel] = useState('auto')
   const [busy, setBusy] = useState(false)
   const [runId, setRunId] = useState<string | null>(null)
   const [startedAt, setStartedAt] = useState<number>(0)
   const [elapsed, setElapsed] = useState(0)
   const [timeline, setTimeline] = useState<any>(null)
-  const [showHistory, setShowHistory] = useState(false)
-  const [showActivity, setShowActivity] = useState(false)
   const [showReason, setShowReason] = useState(true)
   const [atBottom, setAtBottom] = useState(true)
   const [copied, setCopied] = useState<string | null>(null)
@@ -43,12 +38,6 @@ export const ChatPage: React.FC = () => {
   const uploadResolve = useRef<((files: string[]) => void) | null>(null)
   const busyRef = useRef(false)
 
-  const load = useCallback(async () => {
-    const [c, p] = await Promise.all([get('/conversations'), get('/providers')])
-    setConvs(c.conversations || [])
-    setProviders(p.providers || [])
-  }, [])
-  useEffect(() => { load().catch(e => toast(e.message, 'err')) }, [load])
 
   // Instant scroll in rAF: smooth scroll restarted per delta is a major source of chat stutter.
   const scrollToBottom = useCallback(() => {
@@ -66,16 +55,8 @@ export const ChatPage: React.FC = () => {
     return () => clearInterval(id)
   }, [busy, startedAt])
 
-  const openConv = async (id: string) => {
-    const c = await get(`/conversations/${id}`)
-    setActive(c); setMessages(c.messages || []); setShowHistory(false)
-  }
-  const newChat = () => {
-    setActive(null); setMessages([]); setShowHistory(false)
-    setRunId(null); setActiveRunId(null); clearStream(); setTimeline(null)
-  }
 
-  const models = providers.flatMap(p => p.models.filter(m => m.enabled).map(m => ({
+  const models = providers.flatMap(p => (p.models || []).filter((m: any) => m.enabled).map((m: any) => ({
     id: m.id, label: `${p.name} · ${m.display_name}`, default: m.is_default })))
 
   const send = async (override?: string, files?: string[]) => {
@@ -89,7 +70,7 @@ export const ChatPage: React.FC = () => {
     setMessages(prev => [...prev, local])
     try {
       const res = await post('/conversations/chat', {
-        message: content, conversation_id: active?.id, model_id: model === 'auto' ? null : model,
+        message: content, conversation_id: activeConvId, model_id: model === 'auto' ? null : model,
         auto_model: model === 'auto', attachments, stream: true,
       })
       setRunId(res.run_id); setActiveRunId(res.run_id)
@@ -110,8 +91,10 @@ export const ChatPage: React.FC = () => {
         return null
       })()
       await Promise.race([wsDone, poll])
-      await openConv(res.conversation_id)
-      get('/conversations').then(c => setConvs(c.conversations || [])).catch(() => {})
+      const c = await get(`/conversations/${res.conversation_id}`)
+      setActiveConvId(res.conversation_id)
+      setMessages(c.messages || [])
+      refreshConversations().catch(() => {})
     } catch (e: any) {
       toast(e.message, 'err')
       setMessages(prev => prev.filter(m => m.id !== local.id))
@@ -161,48 +144,8 @@ export const ChatPage: React.FC = () => {
   const latestEvent = [...currentRunEvents].reverse().find(e => e.message && e.type !== 'stream_delta' && e.type !== 'reasoning_delta')
   const statusLabel = orbState === 'searching' ? tr('searching')
     : orbState === 'executing' ? tr('executing') : tr('thinking')
-  const timeStr = new Date().toLocaleTimeString(lang === 'fa' ? 'fa-IR' : 'en-US', { hour: '2-digit', minute: '2-digit' })
-
   return <div className="flex h-full min-h-0">
-    {/* Conversation history rail (desktop) */}
-    <aside className="hidden lg:flex w-64 shrink-0 flex-col border-e hairline">
-      <div className="p-3"><Btn variant="primary" className="w-full shadow-warm" onClick={newChat}><Plus size={16}/>{tr('newChat')}</Btn></div>
-      <div className="flex-1 overflow-y-auto px-2 space-y-1 no-scrollbar">
-        {convs.map(c => <button key={c.id} onClick={() => openConv(c.id)}
-          className={`w-full text-start px-3 py-2.5 rounded-xl text-sm truncate transition ${
-            active?.id === c.id ? 'surface-2 font-medium border-s-[3px]' : 'hover:bg-copper-soft/40 dark:hover:bg-copper/10 muted'}`}
-          style={active?.id === c.id ? { borderInlineStartColor: 'var(--accent)' } : undefined}>
-          {c.title}
-        </button>)}
-        {!convs.length && <div className="text-xs muted px-3 py-6 text-center">{lang === 'fa' ? 'تاریخچه‌ای نیست' : 'No history yet'}</div>}
-      </div>
-    </aside>
-
     <div className="flex-1 flex flex-col min-w-0 min-h-0">
-      {/* Header */}
-      <header className="flex items-center gap-2 px-3 md:px-6 py-2.5 border-b hairline glass shrink-0 z-20">
-        <Btn variant="ghost" size="sm" className="lg:hidden shrink-0" onClick={() => setShowHistory(true)} aria-label={tr('chat')}><History size={17}/></Btn>
-        <div className="min-w-0 flex-1">
-          <div className="text-sm font-medium truncate">{active?.title || (lang === 'fa' ? 'گفتگوی جدید' : 'New conversation')}</div>
-          <div className="text-[10px] tracking-lux muted flex items-center gap-1.5">
-            <span className="w-1.5 h-1.5 rounded-full pulse-dot" style={{ background: 'var(--ok)' }}/>{tr('autonomy')}
-          </div>
-        </div>
-        <div className="relative shrink-0">
-          <Cpu size={13} className="pointer-events-none absolute top-1/2 -translate-y-1/2 start-2.5 muted"/>
-          <select value={model} onChange={e => setModel(e.target.value)} aria-label={tr('autoModel')}
-            className="surface rounded-xl text-xs py-2 ps-7 pe-2 outline-none max-w-[38vw] md:max-w-xs focus:border-copper transition">
-            <option value="auto">{lang === 'fa' ? 'خودکار' : 'Auto'}</option>
-            {models.map(m => <option key={m.id} value={m.id}>{m.label}{m.default ? ' ★' : ''}</option>)}
-          </select>
-        </div>
-        <Btn variant="ghost" size="sm" onClick={() => setShowActivity(true)} title={tr('activity')} className="hidden sm:inline-flex shrink-0 relative">
-          <Activity size={17}/>
-          {currentRunEvents.length > 0 && <span className="absolute top-0 end-0 w-2 h-2 rounded-full" style={{ background: 'var(--accent)' }}/>}
-        </Btn>
-        <Btn variant="ghost" size="sm" onClick={newChat} title={tr('newChat')} className="shrink-0"><Plus size={17}/></Btn>
-      </header>
-
       {/* Messages */}
       <div ref={scrollRef} onScroll={onScroll} className="flex-1 min-h-0 overflow-y-auto px-3 md:px-8 py-5 md:py-7">
         <div className="max-w-3xl mx-auto space-y-5">
@@ -386,18 +329,7 @@ export const ChatPage: React.FC = () => {
       <ActivityPanel events={currentRunEvents}/>
     </aside>
 
-    {/* On-demand history / activity / timeline sheets */}
-    <Modal open={showHistory} onClose={() => setShowHistory(false)} title={tr('chat')}>
-      <div className="space-y-2">
-        <Btn variant="primary" className="w-full mb-2" onClick={newChat}><Plus size={16}/>{tr('newChat')}</Btn>
-        {convs.map(c => <div key={c.id} className="flex items-center gap-2 surface rounded-xl px-3 py-2">
-          <button onClick={() => openConv(c.id)} className="flex-1 min-w-0 text-start truncate text-sm">{c.title}</button>
-          <button onClick={async () => { await del(`/conversations/${c.id}`); load() }} className="muted hover:text-rose p-1" aria-label="delete"><X size={14}/></button>
-        </div>)}
-        {!convs.length && <Empty title={lang === 'fa' ? 'تاریخچه‌ای نیست' : 'No history yet'}/>}
-      </div>
-    </Modal>
-
+    {/* On-demand activity / timeline sheets */}
     <Modal open={showActivity} onClose={() => setShowActivity(false)} title={tr('activity')}>
       <ActivityPanel events={currentRunEvents}/>
     </Modal>

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import ReactBitsOrb from './ReactBitsOrb'
 import { useApp } from '../stores/AppContext'
 
@@ -59,15 +59,32 @@ export const Orb: React.FC<{ size?: number; showLabel?: boolean }> = ({ size = 6
   const [webgl] = useState(supportsWebGL2)
   const [phase, setPhase] = useState(0)
   const [pulse, setPulse] = useState(false)
+  const pulseTimer = useRef<number | undefined>(undefined)
   const lastState = useRef(orbState)
+  const firePulse = useCallback((ms: number) => {
+    if (reducedMotion) return
+    if (pulseTimer.current) clearTimeout(pulseTimer.current)
+    setPulse(true)
+    pulseTimer.current = window.setTimeout(() => { setPulse(false); pulseTimer.current = undefined }, ms)
+  }, [reducedMotion])
+
   // Every state change triggers the exact component's hover swell / awakening pulse.
   useEffect(() => {
-    if (lastState.current === orbState || reducedMotion) return
+    if (lastState.current === orbState) return
     lastState.current = orbState
-    setPulse(true)
-    const id = window.setTimeout(() => setPulse(false), 700)
-    return () => clearTimeout(id)
-  }, [orbState, reducedMotion])
+    firePulse(760)
+  }, [orbState, firePulse])
+
+  // Automatic pulse: calm visible rhythm on home, faster during active chat tasks.
+  // Never requires a click; the shader awakens and the orb gently swells on its own.
+  useEffect(() => {
+    if (reducedMotion) return
+    const isWorking = orbState !== 'idle'
+    const period = isWorking ? 1900 : 3200
+    firePulse(isWorking ? 820 : 760)
+    const id = window.setInterval(() => firePulse(isWorking ? 820 : 760), period)
+    return () => { clearInterval(id); if (pulseTimer.current) clearTimeout(pulseTimer.current) }
+  }, [orbState, reducedMotion, firePulse])
 
   // Slow breathing cycle continuously shifts the palette between sky blue and luxury gray,
   // and gently modulates motion parameters without ever leaving the circle.
@@ -103,7 +120,13 @@ export const Orb: React.FC<{ size?: number; showLabel?: boolean }> = ({ size = 6
     <div className="flex flex-col items-center gap-2 select-none" aria-label={label} role="img">
       <div
         className="relative rounded-full overflow-hidden shrink-0"
-        style={{ width: size, height: size }}
+        style={{
+          width: size, height: size,
+          transform: pulse ? 'scale(1.085)' : 'scale(1)',
+          filter: pulse ? 'brightness(1.22) contrast(1.05)' : 'brightness(1)',
+          transition: 'transform 340ms cubic-bezier(.22,1,.36,1), filter 340ms ease',
+          willChange: 'transform, filter',
+        }}
       >
         {webgl ? (
           <OrbCanvas

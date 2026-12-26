@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState, useCallback } from 'react'
-import type { Event, Lang, ThemeMode } from '../types'
-import { get, put } from '../services/api'
+import type { Event, Lang, Message, ThemeMode } from '../types'
+import { get, post, put, del } from '../services/api'
 import { t as translate } from '../services/i18n'
 
 interface Toast { id: number; text: string; kind: 'ok'|'err'|'info' }
@@ -10,6 +10,15 @@ interface Ctx {
   lang: Lang; setLang: (v: Lang) => void
   tr: (k: string) => string
   settings: Record<string, any>; reloadSettings: () => void
+  conversations: any[]; activeConvId: string | null
+  messages: Message[]; setMessages: React.Dispatch<React.SetStateAction<Message[]>>
+  setActiveConvId: (id: string | null) => void
+  refreshConversations: () => Promise<void>
+  openConversation: (id: string) => Promise<void>
+  deleteConversation: (id: string) => Promise<void>
+  newConversation: () => void
+  providers: any[]; model: string; setModel: (m: string) => void
+  showActivity: boolean; setShowActivity: (v: boolean) => void
   orbState: OrbState
   activeRunId: string | null; setActiveRunId: (id: string | null) => void
   waitTaskDone: (runId: string, timeoutMs?: number) => Promise<string | null>
@@ -34,6 +43,12 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({ children })
   const [theme, setThemeState] = useState<ThemeMode>(() => (localStorage.getItem('magent.theme') as ThemeMode) || 'dark')
   const [lang, setLangState] = useState<Lang>(() => (localStorage.getItem('magent.lang') as Lang) || 'en')
   const [settings, setSettings] = useState<Record<string, any>>({})
+  const [conversations, setConversations] = useState<any[]>([])
+  const [activeConvId, setActiveConvId] = useState<string | null>(null)
+  const [messages, setMessages] = useState<Message[]>([])
+  const [providers, setProviders] = useState<any[]>([])
+  const [model, setModel] = useState('auto')
+  const [showActivity, setShowActivity] = useState(false)
   const [orbState, setOrbState] = useState<OrbState>('idle')
   const [activeRunId, setActiveRunId] = useState<string | null>(null)
   const [toasts, setToasts] = useState<Toast[]>([])
@@ -194,11 +209,53 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({ children })
     buffer.current = { stream: '', reason: '', events: [] }
     setStreamText(''); setReasoningText('')
   }, [])
+
+  const refreshConversations = useCallback(async () => {
+    const c = await get('/conversations')
+    const list = c.conversations || []
+    setConversations(list)
+    setActiveConvId(prev => (prev && list.some((x: any) => x.id === prev)) ? prev : null)
+    const p = await get('/providers').catch(() => ({ providers: [] }))
+    setProviders(p.providers || [])
+  }, [])
+
+  const openConversation = useCallback(async (id: string) => {
+    const c = await get(`/conversations/${id}`)
+    setActiveConvId(id)
+    setMessages(c.messages || [])
+    setShowActivity(false)
+  }, [])
+
+  const newConversation = useCallback(() => {
+    setActiveConvId(null); setMessages([]); setActiveRunId(null)
+    clearStream(); setShowActivity(false)
+  }, [clearStream, setActiveRunId])
+
+  useEffect(() => { refreshConversations().catch(() => {}) }, [refreshConversations])
+
+  const deleteConversation = useCallback(async (id: string) => {
+    await del(`/conversations/${id}`)
+    await refreshConversations()
+    if (activeRunIdRef.current) setActiveRunId(null)
+    setActiveConvId(prev => {
+      if (prev === id) { setMessages([]); clearStream(); return null }
+      return prev
+    })
+    toast(lang === 'fa' ? 'گفتگو و تمام حافظه آن پاک شد' : 'Conversation and all its memory erased', 'ok')
+  }, [refreshConversations, clearStream, setActiveRunId, toast, lang])
+
   const tr = useCallback((k: string) => translate(lang, k), [lang])
 
   const value = useMemo<Ctx>(() => ({ theme, setTheme, lang, setLang, tr, settings, reloadSettings,
+    conversations, activeConvId, messages, setMessages, setActiveConvId,
+    refreshConversations, openConversation, deleteConversation, newConversation,
+    providers, model, setModel, showActivity, setShowActivity,
     orbState, activeRunId, setActiveRunId, waitTaskDone, clearStream, toast, toasts }),
-    [theme, setTheme, lang, setLang, tr, settings, reloadSettings, orbState, activeRunId, waitTaskDone, clearStream, toast, toasts])
+    [theme, setTheme, lang, setLang, tr, settings, reloadSettings,
+      conversations, activeConvId, messages, setActiveConvId,
+      refreshConversations, openConversation, deleteConversation, newConversation,
+      providers, model, showActivity,
+      orbState, activeRunId, setActiveRunId, waitTaskDone, clearStream, toast, toasts])
   const live = useMemo<LiveCtx>(() => ({ events, streamText, reasoningText }), [events, streamText, reasoningText])
   return <AppCtx.Provider value={value}><LiveCtx.Provider value={live}>{children}</LiveCtx.Provider></AppCtx.Provider>
 }

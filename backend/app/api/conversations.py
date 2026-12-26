@@ -4,8 +4,12 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from app.agent.orchestrator import orchestrator
+from app.core import config
 from app.core.events import events
-from app.database.models import Conversation, Message, Task, utcnow
+from app.database.models import (
+    BrainDecision, Conversation, ExecutionLog, Memory, Message, Task,
+    ToolExecution, WebSource, utcnow,
+)
 from app.schemas import ChatRequest
 from app.api.deps import api_error, get_db
 
@@ -69,13 +73,44 @@ def rename_conversation(conv_id: str, req: RenameReq, db: Session = Depends(get_
     return _serialize_conv(c, db)
 
 
+def _scrub_logs(conv_id: str, run_ids: set[str]) -> None:
+    """Remove any lingering references from append-only log files."""
+    needles = [conv_id, *(r for r in run_ids if r)]
+    if not needles:
+        return
+    for name in ("policy.jsonl", "m-agent.log"):
+        path = config.LOG_DIR / name
+        if not path.is_file():
+            continue
+        try:
+            lines = path.read_text(encoding="utf8", errors="replace").splitlines(keepends=True)
+            kept = [ln for ln in lines if not any(n in ln for n in needles)]
+            if len(kept) != len(lines):
+                tmp = path.with_suffix(path.suffix + ".tmp")
+                tmp.write_text("".join(kept), encoding="utf8")
+                tmp.replace(path)
+        except OSError:
+            pass
+
+
 @router.delete("/{conv_id}")
 def delete_conversation(conv_id: str, db: Session = Depends(get_db)):
+    """Erase the chat session completely: messages, tasks, logs, memories, file traces."""
     c = db.get(Conversation, conv_id)
     if not c:
         return {"deleted": False}
-    db.delete(c)
+    run_ids = {t.id for t in db.query(Task.id).filter(Task.conversation_id == conv_id).all()}
+    run_ids |= {m.run_id for m in db.query(Message.run_id).filter(Message.conversation_id == conv_id).all() if m.run_id}
+    if run_ids:
+        db.query(ExecutionLog).filter(ExecutionLog.run_id.in_(run_ids)).delete(synchronize_session=False)
+        db.query(BrainDecision).filter(BrainDecision.run_id.in_(run_ids)).delete(synchronize_session=False)
+        db.query(ToolExecution).filter(ToolExecution.task_id.in_(run_ids)).delete(synchronize_session=False)
+        db.query(WebSource).filter(WebSource.run_id.in_(run_ids)).delete(synchronize_session=False)
+    db.query(Memory).filter(Memory.conversation_id == conv_id).delete(synchronize_session=False)
+    db.query(Task).filter(Task.conversation_id == conv_id).delete(synchronize_session=False)
+    db.delete(c)  # cascades messages
     db.commit()
+    _scrub_logs(conv_id, run_ids)
     return {"deleted": True}
 
 

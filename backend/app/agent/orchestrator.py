@@ -204,7 +204,8 @@ class Orchestrator:
 
             results: dict[str, dict] = {}
             cred_bundle = credentials.get(run_id, req.conversation_id)
-            ctx: dict = {"project_id": req.project_id, "artifacts": [], "brain": brain,
+            ctx: dict = {"project_id": req.project_id, "conversation_id": req.conversation_id,
+                         "artifacts": [], "brain": brain,
                          "policy_turn": policy_turn,
                          "authorized_destructive": False,
                          "credential_summary": cred_bundle.sanitized_summary() if cred_bundle else {},

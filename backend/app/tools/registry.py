@@ -447,6 +447,13 @@ class ToolRegistry:
           permission="read", category="skills", handler=lambda a, c: skills.test(a["skill_id"], a.get("input", "")))
 
         # --- Memory tools
+        from app.memory.recall import search as chat_recall_search
+        S("chat_recall", "Search Past Chats", "Find relevant facts from previous conversations",
+          {"query": {"type": "string"}, "limit": {"type": "integer"}}, ["query"],
+          permission="read", category="memory",
+          handler=lambda a, c: chat_recall_search(
+              a["query"], exclude_conversation_id=c.get("conversation_id"),
+              limit=int(a.get("limit", 4))))
         S("memory_add", "Save Memory", "Persist useful context to memory",
           {"category": {"type": "string", "enum": list(memory.CATEGORIES)}, "content": {"type": "string"},
            "importance": {"type": "number"}, "tags": {"type": "array", "items": {"type": "string"}}},
