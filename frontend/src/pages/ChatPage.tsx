@@ -116,8 +116,8 @@ export const ChatPage: React.FC = () => {
   const onVoiceDictate = useCallback(async () => {
     if (!voice.connected) {
       toast(lang === 'fa'
-        ? 'موتور صوتی محلی اجرا نیست: magent-voice/install-termux.sh را اجرا کنید'
-        : 'Local voice engine not running: run magent-voice/install-termux.sh', 'err')
+        ? 'موتور صوتی محلی در دسترس نیست: ./scripts/start.sh را اجرا کنید یا magent-voice/voice-service.log را ببینید'
+        : 'Local voice engine unreachable: run ./scripts/start.sh or check magent-voice/voice-service.log', 'err')
       return ''
     }
     voice.stop()
@@ -309,7 +309,7 @@ export const ChatPage: React.FC = () => {
       </div>}
 
       {/* Composer — exact React Bits PromptBar */}
-      <div className="border-t hairline glass px-3 md:px-8 py-2.5 md:py-3 pb-safe-nav shrink-0 z-20">
+      <div className="px-3 md:px-8 py-2.5 md:py-3 pb-safe-nav shrink-0 z-20">
         <div className="max-w-3xl mx-auto"
           onKeyDownCapture={e => {
             // Enter always inserts a newline; sending is only via the arrow tile.

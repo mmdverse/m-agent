@@ -218,6 +218,8 @@ def test_orb_ws_chatbox_mic_commands():
                 break
         assert b"dictation_done" in got and "قیمت بیت کوین".encode() in got
         assert b"speaking" in got
+        # RFC 6455: server-to-client frames MUST NOT be masked (Chromium rejects masked frames).
+        assert (got[0] == 0x81 or got[0] == 0x89) and (got[1] & 0x80) == 0
         c.close()
     finally:
         srv.stop()

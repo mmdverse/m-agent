@@ -105,7 +105,7 @@ class OrbEventServer:
                 if opcode == 8:  # close
                     break
                 if opcode == 9:  # ping -> pong
-                    conn.sendall(bytes([0x8A, 0x80]) + b"\x00\x00\x00\x00")
+                    conn.sendall(bytes([0x8A, 0x00]))  # empty unmasked pong
                     continue
                 if opcode == 1 and self.on_command:
                     try:
@@ -131,12 +131,12 @@ class OrbEventServer:
         frame = bytearray([0x81])
         n = len(raw)
         if n < 126:
-            frame.append(0x80 | n)
+            frame.append(n)
         elif n < 65536:
-            frame.append(0x80 | 126)
+            frame.append(126)
             frame.extend(struct.pack("!H", n))
         else:
-            frame.append(0x80 | 127)
+            frame.append(127)
             frame.extend(struct.pack("!Q", n))
         frame.extend(raw)
         with self._lock:

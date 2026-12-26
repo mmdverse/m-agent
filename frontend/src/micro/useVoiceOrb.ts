@@ -22,7 +22,7 @@ export type VoiceOrb = {
  *  - listening/speaking -> calm listening waves in silence
  *  - dictate() drives local VAD + STT for the chat-box mic button (no cloud Web Speech API)
  */
-export function useVoiceOrb(port = 8766): VoiceOrb {
+export function useVoiceOrb(): VoiceOrb {
   const [level, setLevel] = useState<number | null>(null)
   const [phase, setPhase] = useState<'listening' | 'speaking' | null>(null)
   const [connected, setConnected] = useState(false)
@@ -37,7 +37,8 @@ export function useVoiceOrb(port = 8766): VoiceOrb {
     const connect = () => {
       if (closed) return
       try {
-        ws = new WebSocket(`ws://127.0.0.1:${port}/voice-events`)
+        const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+        ws = new WebSocket(`${scheme}//${window.location.host}/ws/voice-events`)
       } catch {
         timer = setTimeout(connect, 2500)
         return
@@ -70,7 +71,7 @@ export function useVoiceOrb(port = 8766): VoiceOrb {
     }
     connect()
     return () => { closed = true; if (timer) clearTimeout(timer); ws?.close(); wsRef.current = null }
-  }, [port])
+  }, [])
 
   const send = useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current
