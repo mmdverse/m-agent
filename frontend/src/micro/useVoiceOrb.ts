@@ -35,6 +35,7 @@ export function useVoiceOrb(): VoiceOrb {
   const wsRef = useRef<WebSocket | null>(null)
   const pending = useRef<((text: string) => void) | null>(null)
   const speakingRef = useRef(false)
+  const cancelCapture = useRef<((abort: boolean) => void) | null>(null)
 
   useEffect(() => {
     let ws: WebSocket | null = null
@@ -65,6 +66,7 @@ export function useVoiceOrb(): VoiceOrb {
           else if (msg.kind === 'interrupted') { speakingRef.current = false; setSpeaking(false); setDictating(false); setPhase(null); setLevel(0) }
           else if (msg.kind === 'error') { setError(msg.text || 'Local voice engine error'); setDictating(false); setPhase(null) }
           else if (msg.kind === 'dictation_done') {
+            cancelCapture.current = null
             setDictating(false)
             if (!speakingRef.current) setPhase(null)
             const done = pending.current
@@ -75,6 +77,8 @@ export function useVoiceOrb(): VoiceOrb {
       }
       ws.onclose = () => {
         setConnected(false)
+        cancelCapture.current?.(true)
+        cancelCapture.current = null
         setDictating(false)
         speakingRef.current = false
         setSpeaking(false)
@@ -93,20 +97,114 @@ export function useVoiceOrb(): VoiceOrb {
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload))
   }, [])
 
+  // Browser microphone capture (getUserMedia + Web Audio) -> local 16kHz PCM over
+  // the same-origin WS to magent-voice's on-device Silero VAD + sherpa-onnx Whisper.
+  // No Web Speech API and no cloud: recognition and TTS run entirely on the device.
   const dictate = useCallback(() => new Promise<string>((resolve) => {
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) { resolve(''); return }
     setError(null)
     setDictating(true)
     setPhase('listening')
     pending.current = resolve
-    send({ cmd: 'dictate' })
-    setTimeout(() => {
-      if (pending.current === resolve) { pending.current = null; resolve('') }
-    }, 20000)
+
+    let ended = false
+    let stream: MediaStream | null = null
+    let ac: AudioContext | null = null
+    let src: MediaStreamAudioSourceNode | null = null
+    let proc: ScriptProcessorNode | null = null
+    let sink: GainNode | null = null
+
+    const finish = (text: string) => {
+      const done = pending.current
+      pending.current = null
+      done?.(text)
+    }
+    const cleanup = () => {
+      try { proc?.disconnect(); src?.disconnect(); sink?.disconnect(); ac?.close() } catch { /* ignore */ }
+      stream?.getTracks().forEach(t => t.stop())
+      proc = null; src = null; sink = null; ac = null; stream = null
+    }
+    const stopCapture = (abort: boolean) => {
+      if (ended) return
+      ended = true
+      cleanup()
+      cancelCapture.current = null
+      if (abort) { send({ cmd: 'stop' }); finish('') }
+      else send({ cmd: 'dictate_end' })
+    }
+    cancelCapture.current = stopCapture
+
+    setTimeout(() => { if (pending.current === resolve) stopCapture(true) }, 22000)
+
+    if (!navigator.mediaDevices?.getUserMedia || typeof AudioContext === 'undefined') {
+      // No browser mic available: fall back to Termux PulseAudio capture on the host.
+      cancelCapture.current = null
+      send({ cmd: 'dictate' })
+      return
+    }
+
+    navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    }).then(async s => {
+      if (ended) { s.getTracks().forEach(t => t.stop()); return }
+      stream = s
+      ac = new AudioContext()
+      await ac.resume()
+      if (ended) { cleanup(); return }
+      src = ac.createMediaStreamSource(s)
+      proc = ac.createScriptProcessor(4096, 1, 1)
+      sink = ac.createGain()
+      sink.gain.value = 0
+      src.connect(proc)
+      proc.connect(sink)
+      sink.connect(ac.destination)
+      send({ cmd: 'dictate_start' })
+
+      let speechSeen = false
+      let silenceMs = 0
+      const started = Date.now()
+      const rate = ac.sampleRate
+      proc.onaudioprocess = e => {
+        if (ended || !ac) return
+        const input = e.inputBuffer.getChannelData(0)
+        const ratio = rate / 16000
+        const n = Math.max(1, Math.round(input.length / ratio))
+        const out = new Int16Array(n)
+        let sum = 0
+        for (let i = 0; i < n; i++) {
+          const v = Math.max(-1, Math.min(1, input[Math.min(input.length - 1, Math.floor(i * ratio))]))
+          sum += v * v
+          out[i] = v < 0 ? v * 0x8000 : v * 0x7fff
+        }
+        const level = Math.min(1, Math.sqrt(sum / n) * 6)
+        setLevel(level)
+        send({ cmd: 'level', level })
+        if (level > 0.06) { speechSeen = true; silenceMs = 0 }
+        else silenceMs += (n / 16000) * 1000
+        let bin = ''
+        for (let i = 0; i < n; i++) bin += String.fromCharCode(out[i] & 255, (out[i] >> 8) & 255)
+        if (bin) send({ cmd: 'pcm', data: btoa(bin) })
+        if ((speechSeen && silenceMs > 850) || Date.now() - started > 12000) stopCapture(false)
+      }
+    }).catch(err => {
+      cancelCapture.current = null
+      setError(err?.name === 'NotAllowedError'
+        ? 'Microphone permission denied in browser'
+        : err?.message || 'Browser microphone unavailable')
+      finish('')
+    })
   }), [send])
 
   const speak = useCallback((text: string) => { setError(null); send({ cmd: 'speak', text }) }, [send])
-  const stop = useCallback(() => { speakingRef.current = false; setSpeaking(false); setDictating(false); setPhase(null); send({ cmd: 'stop' }) }, [send])
+  const stop = useCallback(() => {
+    cancelCapture.current?.(true)
+    cancelCapture.current = null
+    speakingRef.current = false
+    setSpeaking(false)
+    setDictating(false)
+    setPhase(null)
+    send({ cmd: 'stop' })
+  }, [send])
 
   return { level, phase, connected, dictating, speaking, error, dictate, speak, stop }
 }

@@ -235,3 +235,57 @@ def test_android_ort_isolation_config():
     root = Path(__file__).resolve().parents[1]
     assert "LD_LIBRARY_PATH" in (root / "magent-voice.sh").read_text()
     assert "LD_LIBRARY_PATH" in (root / "start-voice.sh").read_text()
+
+
+def test_browser_pcm_dictation_commands():
+    """Browser mic PCM is recognized locally (Silero/Whisper on device), no Web Speech API."""
+    import base64, os, socket
+    from magent_voice.engine import VoiceEngine
+    from magent_voice.orb import OrbEventServer
+
+    e = VoiceEngine()
+    e.transcribe_pcm = lambda pcm, profile=None: "سلام دنیا" if len(pcm) > 1000 else ""
+    srv = OrbEventServer(port=18779, on_command=e._on_orb_command)
+    e.orb_server = srv
+    srv.start()
+    try:
+        c = socket.create_connection(("127.0.0.1", 18779), timeout=3)
+        key = base64.b64encode(os.urandom(16)).decode()
+        c.sendall((f"GET /voice-events HTTP/1.1\r\nHost: 127.0.0.1:18779\r\n"
+                   f"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                   f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+        assert b"101 Switching Protocols" in c.recv(1024)
+
+        def send(obj):
+            import struct
+            raw = json.dumps(obj).encode()
+            mask = os.urandom(4)
+            hdr = bytearray([0x81])
+            if len(raw) < 126:
+                hdr.append(0x80 | len(raw))
+            elif len(raw) < 65536:
+                hdr.append(0x80 | 126)
+                hdr.extend(struct.pack("!H", len(raw)))
+            else:
+                hdr.append(0x80 | 127)
+                hdr.extend(struct.pack("!Q", len(raw)))
+            c.sendall(bytes(hdr) + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(raw)))
+
+        send({"cmd": "dictate_start"})
+        send({"cmd": "pcm", "data": base64.b64encode(b"\x01\x00" * 800).decode()})
+        send({"cmd": "dictate_end"})
+        got = b""
+        for _ in range(6):
+            c.settimeout(1.5)
+            try:
+                got += c.recv(4096)
+            except socket.timeout:
+                break
+            if b"dictation_done" in got:
+                break
+        assert b'"listening"' in got and b"dictation_done" in got
+        assert "سلام دنیا".encode() in got
+        assert b'"source": "browser"' in got
+        c.close()
+    finally:
+        srv.stop()

@@ -50,6 +50,7 @@ class VoiceEngine:
         self._speech_frames = 0
         self._silence_frames = 0
         self._listening = False
+        self._browser_pcm = bytearray()
         self._lock = threading.RLock()
         self.persona = self.cfg["tts"].get("default_persona", "amir")
         self.tone = "neutral"
@@ -86,12 +87,40 @@ class VoiceEngine:
             finally:
                 self.stop_listening()
             self.emit("dictation_done", text=text, data={"lang": detect_language(text) if text else ""})
+        elif action == "dictate_start":
+            # Browser-captured microphone stream (getUserMedia -> local 16kHz PCM).
+            # Recognition/TTS stay 100% on-device; no Web Speech API or cloud.
+            self._browser_pcm = bytearray()
+            self._barge.clear()
+            self.emit("listening", text="listening")
+        elif action == "pcm":
+            import base64
+            try:
+                chunk = base64.b64decode(cmd.get("data") or "", validate=True)
+                if len(self._browser_pcm) < 16_000 * 2 * 20:  # cap 20s
+                    self._browser_pcm.extend(chunk)
+            except Exception:  # noqa: BLE001
+                pass
+        elif action == "level":
+            self.emit("level", level=float(cmd.get("level") or 0.0))
+        elif action == "dictate_end":
+            pcm = bytes(self._browser_pcm)
+            self._browser_pcm = bytearray()
+            try:
+                text = self.transcribe_pcm(pcm) if not self._barge.is_set() else ""
+            except Exception as exc:  # noqa: BLE001
+                self.emit("error", text=str(exc))
+                text = ""
+            self.emit("listening", text="idle")
+            self.emit("dictation_done", text=text,
+                      data={"lang": detect_language(text) if text else "", "source": "browser"})
         elif action == "speak":
             text = cmd.get("text") or ""
             if text:
                 threading.Thread(target=self.speak, args=(text,), daemon=True).start()
         elif action == "stop":
             self._barge.set()
+            self._browser_pcm = bytearray()
             self.speaker.stop()
             self.emit("interrupted", text="stop")
 
