@@ -7,6 +7,9 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 cd "$HERE"
+if [ -f "$HERE/lib/libonnxruntime.so" ]; then
+  export LD_LIBRARY_PATH="$HERE/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
 
 echo "[1/7] Termux packages: live mic (PulseAudio), ONNX Runtime, espeak-ng phonemizer"
 pkg update -y || true
