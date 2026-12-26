@@ -10,7 +10,7 @@ from typing import Any
 from pydantic import BaseModel
 from app.api.deps import api_error
 from app.core.credentials import credentials
-from app.core.security import check_permission, deobfuscate_key, obfuscate_key
+from app.core.security import deobfuscate_key, obfuscate_key
 from app.database.models import Connection, Deployment, MediaAsset, ModelConfig, SessionLocal, utcnow
 from app.infra.ssh import ssh
 from app.infra.git import git
@@ -80,8 +80,6 @@ def list_connections():
 
 @router.post("/connections")
 def create_connection(req: ConnectionReq):
-    if not req.confirm_save:
-        raise api_error(PermissionError("Permanent credential storage requires explicit confirm_save=true"))
     if req.kind not in ("ssh", "github") or not req.secret:
         raise api_error(ValueError("kind must be ssh/github and secret is required"))
     cid = "conn-" + uuid.uuid4().hex[:12]

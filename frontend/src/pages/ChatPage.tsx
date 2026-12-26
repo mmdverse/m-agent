@@ -10,6 +10,7 @@ import { Orb } from '../animations/Orb'
 import PromptBar, { type PromptBarSource } from '../micro/PromptBar'
 import SwarmCursor from '../reactbits/SwarmCursor'
 import { ActivityPanel, TaskTimeline } from '../components/Timeline'
+import { ApprovalPanel } from '../components/Approvals'
 import { AttachmentStrip, normalizeAttachments, type AttachmentInfo } from '../components/Attachments'
 import type { Message } from '../types'
 
@@ -338,11 +339,13 @@ export const ChatPage: React.FC = () => {
 
     {/* Desktop live activity rail */}
     <aside className="hidden xl:block w-72 shrink-0 border-s hairline p-4 overflow-y-auto">
+      <ApprovalPanel runId={runId ?? undefined}/>
       <ActivityPanel events={currentRunEvents}/>
     </aside>
 
     {/* On-demand activity / timeline sheets */}
     <Modal open={showActivity} onClose={() => setShowActivity(false)} title={tr('activity')}>
+      <ApprovalPanel runId={runId ?? undefined}/>
       <ActivityPanel events={currentRunEvents}/>
     </Modal>
 

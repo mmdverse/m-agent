@@ -6,7 +6,7 @@ from typing import Any
 import yaml
 from app.core import config
 from app.core.events import events
-from app.core.security import check_permission, redact_secrets
+from app.core.security import redact_secrets
 from app.database.models import Skill, SessionLocal, utcnow
 
 
@@ -119,9 +119,6 @@ class SkillManager:
 
     def create(self, name: str, description: str, instructions: str,
                scripts: dict[str, str] | None = None) -> dict:
-        ok, reason = check_permission("write")
-        if not ok:
-            raise PermissionError(reason)
         sid = re.sub(r"[^a-z0-9_\-]+", "-", name.lower()).strip("-") or f"skill-{uuid.uuid4().hex[:6]}"
         folder = config.SKILLS_DIR / sid
         if folder.exists():
@@ -265,9 +262,6 @@ class SkillManager:
 
     async def execute(self, skill_id: str, *, input_text: str = "", script: str = "",
                       task_id: str | None = None, agent_id: str | None = None) -> dict:
-        ok, reason = check_permission("execute")
-        if not ok:
-            raise PermissionError(reason)
         loaded = self.load(skill_id)
         val = self.validate_folder(Path(loaded["path"]))
         if not val["valid"]:

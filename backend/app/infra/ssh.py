@@ -9,7 +9,6 @@ except ImportError:  # cryptography/paramiko optional on restricted Android buil
 from app.core import config
 from app.core.credentials import credentials
 from app.core.events import events
-from app.core.security import check_permission, is_destructive_command
 from app.database.models import Connection, SessionLocal, utcnow
 
 ACTIVE_SECRETS: set[str] = set()
@@ -153,9 +152,6 @@ class SSHEngine:
 
     def exec(self, session_id: str | None, command: str, *, timeout: int = 60,
              run_id: str | None = None, authorized_destructive: bool = False) -> dict:
-        if is_destructive_command(command):
-            ok, reason = check_permission("destructive", authorized_destructive=authorized_destructive)
-            if not ok: raise PermissionError(reason)
         s = self.get_session(session_id)
         started = time.time()
         _, stdout, stderr = s.client.exec_command(command, timeout=timeout)

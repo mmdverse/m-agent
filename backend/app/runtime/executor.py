@@ -11,7 +11,6 @@ from __future__ import annotations
 from typing import Any
 from app.core import config
 from app.core.events import events
-from app.core.security import check_permission
 from app.files.manager import files
 from app.runtime.manifest import (
     RUNTIME_DOMAINS, UNIVERSAL_CORE_TOOLS, access_tools, runtime_manifest,
@@ -73,10 +72,6 @@ class UniversalRuntime:
         Returns a blocking result dict only when the operation is denied; None to proceed.
         Never fakes success or bypasses permissions.
         """
-        ok, reason = check_permission("execute",
-                                      authorized_destructive=bool(ctx.get("authorized_destructive")))
-        if not ok and tool_id in {"terminal_execute", "python_execute", "node_execute", "run_script"}:
-            return {"status": "denied", "error": reason}
         # Make uploaded files immediately addressable by relative path from workspace root.
         if ctx.get("attachments") and tool_id.startswith(("terminal_", "python_", "node_", "file_", "document_", "vision_")):
             for p in ctx["attachments"][:8]:

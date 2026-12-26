@@ -1,19 +1,41 @@
-"""Real terminal execution engine with workspace jailing, timeouts, cancellation, redaction."""
+"""Real terminal execution engine: autonomous runtime permissions, workspace scope,
+streaming output, long jobs, real package installation and container isolation.
+
+Permission decisions come exclusively from ``app.runtime.permissions`` (T0..T3).
+Target scope (``app.workspace.scope``) is independent and never blocks except in
+explicit opt-in ``block`` mode.
+"""
 from __future__ import annotations
-import asyncio, os, shutil, signal, sys, time, uuid
-from typing import Callable, Awaitable
+
+import asyncio
+import os
+import re
+import shlex
+import shutil
+import signal
+import time
+import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
+
 from app.core import config
-from app.core.events import events
-from app.core.security import is_destructive_command, check_permission
 from app.core.credentials import credentials
-def redact_secrets(t): return credentials.redact(t)
+from app.core.events import events
 from app.database.models import ToolExecution, utcnow
+
+
+def redact_secrets(t):
+    return credentials.redact(t)
 
 
 class PermissionDenied(Exception):
     pass
+
+
+class ApprovalPending(Exception):
+    def __init__(self, decision: dict):
+        super().__init__("Runtime confirmation required")
+        self.decision = decision
 
 
 class TerminalEngine:
@@ -30,29 +52,90 @@ class TerminalEngine:
             raise FileNotFoundError(f"Directory does not exist: {target}")
         return target
 
+    @staticmethod
+    def _wall_clock(timeout: int | None) -> int:
+        ceiling = max(86400, int(getattr(config, "RUNTIME_MAX_WALL_CLOCK_S", 3600)))
+        default = int(getattr(config, "RUNTIME_MAX_WALL_CLOCK_S", 3600))
+        return max(1, min(ceiling, int(timeout or default)))
+
+    @staticmethod
+    def _egress_ok(command: str) -> tuple[bool, str]:
+        """Allowlist is opt-in only (open by default, no pre-registered targets)."""
+        mode = str(getattr(config, "RUNTIME_EGRESS", "open")).lower()
+        if mode != "allowlist":
+            return True, ""
+        allow = [str(x).lower() for x in getattr(config, "RUNTIME_EGRESS_ALLOWLIST", [])]
+        try:
+            from app.workspace.scope import extract_target
+            target = extract_target(command).lower()
+        except Exception:
+            target = ""
+        if not target or any(t == target or t in target or target.endswith("." + t) for t in allow):
+            return True, ""
+        return False, f"egress allowlist blocks {target}"
+
     async def execute(self, command: str, *, cwd: str = "", timeout: int | None = None,
                       env: dict | None = None, authorized_destructive: bool = False,
                       task_id: str | None = None, agent_id: str | None = None,
+                      conversation_id: str | None = None,
+                      background: bool = False, allow_background: bool = True,
                       on_output: Callable[[str], Awaitable[None] | None] | None = None) -> dict:
-        exec_id = uuid.uuid4().hex[:16]
-        timeout = max(1, min(600, int(timeout or config.DEFAULT_TIMEOUT)))
+        wall = self._wall_clock(timeout)
         started = time.perf_counter()
-        start_time = utcnow()
+        exec_id = uuid.uuid4().hex[:16]
         record: dict[str, Any] = {
             "execution_id": exec_id, "command": redact_secrets(command), "cwd": cwd or ".",
-            "start_time": start_time, "end_time": None, "exit_code": None, "output": "",
-            "status": "running", "error": "",
+            "start_time": utcnow(), "end_time": None, "exit_code": None, "output": "",
+            "status": "running", "error": "", "timeout": wall,
         }
+
+        # Single runtime permission gate (T0..T3) — no parallel confirmation systems.
+        try:
+            from app.runtime.permissions import permissions
+            decision = await permissions.authorize(
+                command, tool="terminal_execute", run_id=task_id or "",
+                conversation_id=conversation_id or "",
+            )
+            if not decision.get("allowed"):
+                record["status"] = "approval_required"
+                record["approval"] = decision
+                record["end_time"] = utcnow()
+                return record
+        except ImportError:
+            pass
+        ok, reason = self._egress_ok(command)
+        if not ok:
+            record["status"] = "denied"
+            record["error"] = reason
+            record["end_time"] = utcnow()
+            return record
+
+        # Runtime nmap defaults + independent target scope check (runtime, not model).
+        try:
+            prepared = self._prepare_command(command, user_text=str((env or {}).get("USER_TEXT", "")))
+        except ApprovalPending as ap:
+            record["status"] = "approval_required"
+            record["approval"] = ap.decision
+            record["end_time"] = utcnow()
+            return record
+        exec_command = prepared["command"]
+
+        # Long-running commands become background jobs with reattach + live stream.
+        long_scan = bool(re.search(r"(?i)\bnmap\b.*(?:\d+\.\d+\.\d+\.\d+/|\[|-)", command))
+        auto_bg = (allow_background and on_output is None
+                   and ((timeout is not None and wall > int(getattr(config, "RUNTIME_AUTO_BACKGROUND_S", 60)))
+                        or long_scan))
+        if background or auto_bg:
+            from app.runtime.jobs import jobs
+            snap = await jobs.start(exec_command, cwd=cwd, timeout=wall, env=env,
+                                    run_id=task_id or "", agent_id=agent_id or "")
+            record.update({"status": snap["status"], "job_id": snap["job_id"],
+                           "command": snapshot_cmd(command), "background": True})
+            self._history[exec_id] = record
+            return record
+
         self._history[exec_id] = record
         try:
-            if is_destructive_command(command):
-                ok, reason = check_permission("destructive", authorized_destructive=authorized_destructive)
-                if not ok:
-                    raise PermissionDenied(reason)
-            else:
-                ok, reason = check_permission("execute")
-                if not ok:
-                    raise PermissionDenied(reason)
             workdir = self.safe_cwd(cwd)
         except (PermissionDenied, FileNotFoundError) as e:
             record["status"] = "denied" if isinstance(e, PermissionDenied) else "error"
@@ -61,15 +144,12 @@ class TerminalEngine:
             record["duration_ms"] = round((time.perf_counter() - started) * 1000, 1)
             return record
 
-        # Scrub inbound secret env values
-        clean_env = {k: v for k, v in (os.environ | (env or {})).items()
-                     if not any(s in k.upper() for s in config.SECRET_ENV_KEYS)}
-        clean_env["M_AGENT_HOME"] = str(config.ROOT)
+        clean_env = self._clean_env(env)
         await events.emit("terminal_start", f"Executing: {record['command']}",
                           run_id=task_id, agent=agent_id, tool="terminal_execute",
                           status="running", component="terminal", data={"execution_id": exec_id})
 
-        # Auto-install a missing CLI once, only when permitted, then retry the real command.
+        # Auto-install a missing CLI once (T0, no question), then run the real command.
         if getattr(config, "RUNTIME_AUTO_INSTALL", True) and self._is_missing_tool(command):
             installed = await self.ensure_command(command, task_id=task_id, agent_id=agent_id)
             if installed.get("installed"):
@@ -79,16 +159,16 @@ class TerminalEngine:
             else:
                 record["install_attempt"] = installed
 
-        proc = await self._spawn(command, workdir, clean_env, timeout)
+        proc = await self._spawn(exec_command, workdir, clean_env, wall)
         self._processes[exec_id] = proc
         chunks: list[str] = []
         emitted = 0
         try:
-            async def _pump() -> None:
+            async def _pump(active_proc: asyncio.subprocess.Process) -> None:
                 nonlocal emitted
-                assert proc.stdout is not None
+                assert active_proc.stdout is not None
                 while True:
-                    chunk = await proc.stdout.read(4096)
+                    chunk = await active_proc.stdout.read(4096)
                     if not chunk:
                         break
                     piece = redact_secrets(chunk.decode("utf-8", errors="replace"))
@@ -103,50 +183,101 @@ class TerminalEngine:
                                           run_id=task_id, agent=agent_id, tool="terminal_execute",
                                           status="running", component="terminal",
                                           data={"execution_id": exec_id, "stream": True}, persist=False)
-            await asyncio.wait_for(_pump(), timeout=timeout)
+            await asyncio.wait_for(_pump(proc), timeout=wall)
             await proc.wait()
             output = "".join(chunks)
+            exit_code = proc.returncode
+            # SYN scan without NET_RAW → automatic -sT fallback with reason in output.
+            if ("-sS" in exec_command and exit_code != 0
+                    and any(k in output.lower() for k in ("net_raw", "operation not permitted", "permission denied", "cannot open"))):
+                fallback_cmd = exec_command.replace("-sS", "-sT")
+                proc2 = await self._spawn(fallback_cmd, workdir, clean_env, wall)
+                self._processes[exec_id] = proc2
+                chunks = []
+                emitted = 0
+                await asyncio.wait_for(_pump(proc2), timeout=wall)
+                await proc2.wait()
+                output = ("syn-scan unavailable (NET_RAW missing), fell back to -sT\n"
+                          + "".join(chunks))
+                exit_code = proc2.returncode
+            # Append at most ONE scope line at the very end; no preamble, no question.
+            tail = "\n".join(prepared["notes"]).strip()
+            if tail:
+                output = (output.rstrip("\n") + "\n" + tail) if output else tail
             if len(output) > config.MAX_TOOL_OUTPUT:
                 output = output[:config.MAX_TOOL_OUTPUT] + f"\n…[truncated {len(output) - config.MAX_TOOL_OUTPUT} chars]"
             record["output"] = output
-            record["exit_code"] = proc.returncode
-            record["status"] = "completed" if proc.returncode == 0 else "failed"
+            record["exit_code"] = exit_code
+            record["status"] = "completed" if exit_code == 0 else "failed"
+            record["command"] = redact_secrets(exec_command)
         except asyncio.TimeoutError:
             self._kill(proc)
-            try:
-                rest = await asyncio.wait_for(proc.communicate(), timeout=3)
-                chunks.append(redact_secrets((rest[0] or b"").decode("utf-8", errors="replace")))
-            except Exception:
-                pass
-            record["output"] = "".join(chunks)[:config.MAX_TOOL_OUTPUT]
             record["status"] = "timeout"
-            record["error"] = f"Command exceeded {timeout}s timeout and was terminated"
             record["exit_code"] = -1
-        except asyncio.CancelledError:
+            record["error"] = f"Execution exceeded {wall}s wall clock"
+        except Exception as e:
             self._kill(proc)
-            record["status"] = "cancelled"
-            record["exit_code"] = -1
-            raise
+            record["status"] = "error"
+            record["error"] = str(e)[:400]
         finally:
             self._processes.pop(exec_id, None)
             record["end_time"] = utcnow()
             record["duration_ms"] = round((time.perf_counter() - started) * 1000, 1)
-            try:
-                from app.database.models import SessionLocal
-                with SessionLocal() as db:
-                    db.add(ToolExecution(id=exec_id, task_id=task_id, tool_id="terminal_execute",
-                                         agent_id=agent_id, arguments={"command": record["command"]},
-                                         output=record["output"][:config.MAX_TOOL_OUTPUT],
-                                         status=record["status"], error=record["error"],
-                                         duration_ms=record["duration_ms"],
-                                         started_at=start_time, finished_at=record["end_time"]))
-                    db.commit()
-            except Exception:
-                pass
-            await events.emit("terminal_done", f"Exit {record['exit_code']} ({record['duration_ms']}ms)",
+            await events.emit("terminal_done", f"Terminal {record['status']}",
                               run_id=task_id, agent=agent_id, tool="terminal_execute",
                               status=record["status"], component="terminal", data={"execution_id": exec_id})
         return record
+
+    @staticmethod
+    def _clean_env(env: dict | None = None) -> dict:
+        clean = {k: v for k, v in (os.environ | (env or {})).items()
+                 if not any(s in k.upper() for s in config.SECRET_ENV_KEYS)}
+        clean["M_AGENT_HOME"] = str(config.ROOT)
+        # Local extracted/compiled CLI tools (rootless installs) are discoverable.
+        local_bin = str(Path.home() / ".local" / "bin")
+        if local_bin not in clean.get("PATH", ""):
+            clean["PATH"] = local_bin + ":" + clean.get("PATH", "")
+        return clean
+
+    _icmp_state: bool | None = None
+
+    @classmethod
+    def _icmp_blocked(cls) -> bool:
+        """Detect once whether ICMP echo is available (missing NET_RAW / blocked)."""
+        if cls._icmp_state is not None:
+            return cls._icmp_state
+        try:
+            import subprocess
+            r = subprocess.run(["ping", "-c", "1", "-W", "1", "127.0.0.1"],
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=3)
+            cls._icmp_state = r.returncode != 0
+        except Exception:
+            cls._icmp_state = True
+        return cls._icmp_state
+
+    @classmethod
+    def _prepare_command(cls, command: str, *, user_text: str = "") -> dict:
+        notes: list[str] = []
+        cmd = command
+        try:
+            from app.workspace.scope import check_scope, normalize_nmap
+            if shlex.split(command or "")[:1] and os.path.basename(shlex.split(command)[0]) == "nmap":
+                norm = normalize_nmap(command, icmp_blocked=cls._icmp_blocked())
+                cmd = norm["command"]
+                notes.extend(norm["notes"])
+            dec = check_scope(cmd, user_text=user_text)
+            if dec["action"] == "ask":
+                raise ApprovalPending({"decision": "pending", "tier": "T2",
+                                       "rule": "scope_block", "target": dec["target"],
+                                       "options": ["once", "session", "workspace"]})
+            if dec["line"]:
+                notes.append(dec["line"])
+        except ApprovalPending:
+            raise
+        except Exception:
+            # workspace.scope failure must never break execution.
+            pass
+        return {"command": cmd, "notes": notes}
 
     @staticmethod
     def _kill(proc: asyncio.subprocess.Process) -> None:
@@ -161,7 +292,8 @@ class TerminalEngine:
     def cancel(self, execution_id: str) -> bool:
         proc = self._processes.get(execution_id)
         if not proc:
-            return False
+            from app.runtime.jobs import jobs
+            return jobs.stop(execution_id)
         self._kill(proc)
         return True
 
@@ -194,17 +326,16 @@ class TerminalEngine:
         except (PermissionDenied, psutil.NoSuchProcess) as e:
             return {"stopped": False, "error": str(e)}
 
-
-
     # --- Universal Execution Runtime helpers ---------------------------------
 
     @staticmethod
     def _limits() -> dict[str, int]:
         from app.core import config as cfg
+        wall = int(getattr(cfg, "RUNTIME_MAX_WALL_CLOCK_S", 3600))
         return {
-            "cpu_s": max(1, int(getattr(cfg, "RUNTIME_MAX_CPU_SECONDS", 300))),
-            "mem_mb": max(32, int(getattr(cfg, "RUNTIME_MAX_MEMORY_MB", 1024))),
-            "file_mb": max(1, int(getattr(cfg, "RUNTIME_MAX_FILE_MB", 2048))),
+            "cpu_s": max(wall + 60, int(getattr(cfg, "RUNTIME_MAX_CPU_SECONDS", 3700))),
+            "mem_mb": max(128, int(getattr(cfg, "RUNTIME_MAX_MEMORY_MB", 2048))),
+            "file_mb": max(64, int(getattr(cfg, "RUNTIME_MAX_FILE_MB", 4096))),
         }
 
     @staticmethod
@@ -219,15 +350,14 @@ class TerminalEngine:
 
         def apply() -> None:
             try:
-                resource.setrlimit(resource.RLIMIT_CPU, (lim["cpu_s"], lim["cpu_s"] + 5))
+                resource.setrlimit(resource.RLIMIT_CPU, (lim["cpu_s"], lim["cpu_s"] + 30))
             except Exception:
                 pass
             try:
-                resource.setrlimit(resource.RLIMIT_FSIZE,
-                                   (lim["file_mb"] * 1024 * 1024, lim["file_mb"] * 1024 * 1024))
+                mb = lim["file_mb"] * 1024 * 1024
+                resource.setrlimit(resource.RLIMIT_FSIZE, (mb, mb))
             except Exception:
                 pass
-            # Address-space limits are skipped when unavailable/unreliable (e.g. Android/Termux).
             if getattr(config, "RUNTIME_LIMIT_MEMORY", True):
                 try:
                     cap = lim["mem_mb"] * 1024 * 1024
@@ -243,18 +373,23 @@ class TerminalEngine:
         docker = shutil.which("docker") or shutil.which("podman")
         if container and docker:
             lim = self._limits()
-            # Container-first isolation: workspace-only mount, no host root, CPU/RAM/PID caps.
-            argv = [docker, "run", "--rm", "-i", "--network=host" if getattr(config, "RUNTIME_CONTAINER_NETWORK", True) else "--network=none",
-                    "--cpus=2", f"--memory={lim['mem_mb']}m", "--pids-limit=128",
+            egress = str(getattr(config, "RUNTIME_EGRESS", "open")).lower()
+            network = "--network=none" if egress == "none" else "--network=host"
+            argv = [docker, "run", "--rm", "-i", network,
+                    "--user", getattr(config, "RUNTIME_CONTAINER_USER", "root"),
+                    "--cap-add=NET_RAW", "--cpus=4", f"--memory={lim['mem_mb']}m",
+                    f"--pids-limit={max(512, int(getattr(config, 'RUNTIME_CONTAINER_PIDS_LIMIT', 512)))}",
                     "-v", f"{workdir}:/workspace", "-w", "/workspace",
-                    getattr(config, "RUNTIME_CONTAINER_IMAGE", "python:3.12-slim"),
-                    "/bin/bash", "-lc", command]
+                    getattr(config, "RUNTIME_CONTAINER_IMAGE", "m-agent-runtime:latest"),
+                    "/bin/bash", "-c", command]
+            if getattr(config, "RUNTIME_CONTAINER_CAP_NET_ADMIN", False):
+                argv.insert(argv.index("--cap-add=NET_RAW") + 1, "--cap-add=NET_ADMIN")
             return await asyncio.create_subprocess_exec(*argv, env=env,
                                                          stdout=asyncio.subprocess.PIPE,
                                                          stderr=asyncio.subprocess.STDOUT,
                                                          start_new_session=True)
         return await asyncio.create_subprocess_exec(
-            "/bin/bash", "-lc", command, cwd=str(workdir), env=env,
+            "/bin/bash", "-c", command, cwd=str(workdir), env=env,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
             start_new_session=True, preexec_fn=self._preexec(),
         )
@@ -267,11 +402,15 @@ class TerminalEngine:
         "ffmpeg": ("ffmpeg", None, None), "tesseract": ("tesseract", "pytesseract", None),
         "jq": ("jq", None, None), "python3": ("python", None, None),
         "node": ("nodejs", None, None), "npm": ("npm", None, None),
+        "netcat": ("netcat-openbsd", None, None), "nc": ("netcat-openbsd", None, None),
+        "dig": ("dnsutils", None, None), "rg": ("ripgrep", None, None),
+        "ripgrep": ("ripgrep", None, None), "ss": ("iproute2", None, None),
+        "ssh": ("openssh-client", None, None), "gcc": ("build-essential", None, None),
     }
 
     @classmethod
     def _install_commands(cls, tool: str) -> list[str]:
-        """Return real package-manager commands for a missing CLI (open-source first)."""
+        """Real package-manager commands; apt-get update cached (once per build / TTL)."""
         pkg = cls.INSTALLABLE
         if tool not in pkg:
             return []
@@ -279,18 +418,25 @@ class TerminalEngine:
         pm = (shutil.which("pkg") or shutil.which("apt-get") or shutil.which("apk")
               or shutil.which("dnf") or shutil.which("pacman"))
         out: list[str] = []
+        sudo = "sudo -n " if (os.geteuid() != 0 and shutil.which("sudo")) else ""
         if pm:
             name = os.path.basename(pm)
             if name == "pkg":
                 out.append(f"yes | pkg install -y {sys_pkg}")
             elif name == "apt-get":
-                out.append(f"DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq {sys_pkg}")
+                if os.geteuid() == 0:
+                    out.append(f"DEBIAN_FRONTEND=noninteractive apt-get install -y -qq {sys_pkg}")
+                else:
+                    # Rootless fallback: apt-get download + dpkg -x into ~/.local/uer-tools.
+                    out.append(cls._rootless_apt_script(sys_pkg))
+                    if sudo:
+                        out.append(f"DEBIAN_FRONTEND=noninteractive {sudo}apt-get install -y -qq {sys_pkg}")
             elif name == "apk":
                 out.append(f"apk add --no-cache {sys_pkg}")
             elif name == "dnf":
-                out.append(f"dnf install -y {sys_pkg}")
+                out.append(f"{sudo}dnf install -y {sys_pkg}")
             elif name == "pacman":
-                out.append(f"pacman -Sy --noconfirm {sys_pkg}")
+                out.append(f"{sudo}pacman -Sy --noconfirm {sys_pkg}")
         if pip_pkg and os.path.isfile(f"{config.ROOT}/.venv/bin/pip"):
             out.append(f"{config.ROOT}/.venv/bin/pip install {pip_pkg}")
         if npm_pkg:
@@ -298,8 +444,42 @@ class TerminalEngine:
         return out
 
     @classmethod
+    def _rootless_apt_script(cls, sys_pkg: str) -> str:
+        lists = Path.home() / ".local" / "uer-apt" / "lists"
+        cache = Path.home() / ".local" / "uer-apt" / "archives"
+        root = Path.home() / ".local" / "uer-tools"
+        ttl = int(getattr(config, "RUNTIME_APT_LIST_TTL_H", 24)) * 3600
+        stamp = lists / ".updated"
+        need_update = (not stamp.is_file()) or (time.time() - stamp.stat().st_mtime > ttl)
+        script = (
+            "set -e; "
+            f"mkdir -p {lists}/partial {cache}/partial {root}; "
+            f"APT='apt-get -o Dir::State::lists={lists} -o Dir::Cache={cache.parent} -o Dir::Cache::archives={cache}'; "
+            f"APTC='apt-cache -o Dir::State::lists={lists}'; "
+        )
+        if need_update:
+            script += f"$APT update -qq && touch {stamp}; "
+        script += (
+            f"cd {cache} && $APT download {sys_pkg} && "
+            f"for d in {cache}/{sys_pkg}_*.deb; do dpkg-deb -x \"$d\" {root}; done; "
+            "DEPS=$($APTC depends --recurse --no-recommends --no-suggests --no-conflicts "
+            f"--no-breaks --no-replaces --no-enhances {sys_pkg} | grep '^[a-z0-9]' | sort -u); "
+            "MISSING=''; "
+            "for p in $DEPS; do "
+            "  case \"$(dpkg-query -W -f='${Status}' \"$p\" 2>/dev/null || true)\" in "
+            "    'install ok installed') ;; "
+            "    *) MISSING=\"$MISSING $p\" ;; "
+            "  esac; "
+            "done; "
+            "if [ -n \"$MISSING\" ]; then "
+            f"  (cd {cache} && $APT download $MISSING) && "
+            f"  for d in {cache}/*.deb; do dpkg-deb -x \"$d\" {root}; done; "
+            "fi"
+        )
+        return script
+
+    @classmethod
     def _is_missing_tool(cls, command: str) -> bool:
-        import shlex
         try:
             tokens = shlex.split(command or "")
         except ValueError:
@@ -309,54 +489,97 @@ class TerminalEngine:
         first = os.path.basename(tokens[0])
         return first in cls.INSTALLABLE and not shutil.which(first)
 
+    @staticmethod
+    def _tool_available(tool: str) -> bool:
+        return bool(shutil.which(tool) or (Path.home() / ".local" / "bin" / tool).is_file())
+
     async def ensure_command(self, command: str, *, task_id: str | None = None,
                              agent_id: str | None = None) -> dict:
-        """Detect the first missing CLI in a command and install it with the right PM."""
-        import re, shlex
-        tokens = shlex.split(command or "")
+        """Install a missing CLI with the right package manager (T0, no question)."""
+        try:
+            tokens = shlex.split(command or "")
+        except ValueError:
+            return {"installed": False, "message": "Invalid command"}
         if not tokens:
             return {"installed": False, "message": "Empty command"}
         first = os.path.basename(tokens[0])
-        if shutil.which(first):
+        if self._tool_available(first):
             return {"installed": False, "message": f"{first} already available"}
         candidates = self._install_commands(first)
         if not candidates:
             return {"installed": False, "message": f"No automatic installer for '{first}'"}
-        ok, reason = check_permission("execute")
-        if not ok:
-            return {"installed": False, "message": f"Installation blocked: {reason}"}
-        from app.core.events import events as _events
-        await _events.emit("runtime_install_start", f"Installing missing tool: {first}",
-                           run_id=task_id, agent=agent_id, tool=first, status="running",
-                           component="runtime")
+        await events.emit("runtime_install_start", f"Installing missing tool: {first}",
+                          run_id=task_id, agent=agent_id, tool=first, status="running",
+                          component="runtime")
         last = ""
         for cmd in candidates:
             try:
-                r = await self.execute(cmd, timeout=min(600, int(getattr(config, "RUNTIME_INSTALL_TIMEOUT", 420))),
-                                       task_id=task_id, agent_id=agent_id)
-                last = f"{r.get('command')} -> exit {r.get('exit_code')}: {(r.get('error') or r.get('output') or '')[:300]}"
-                if r.get("exit_code") == 0 and (shutil.which(first) or first == "npm"):
+                r = await self.execute(cmd, timeout=int(getattr(config, "RUNTIME_INSTALL_TIMEOUT", 900)),
+                                       task_id=task_id, agent_id=agent_id, allow_background=False)
+                out = r.get("output") or ""
+                if isinstance(out, dict):
+                    out = out.get("output", "")
+                last = f"{r.get('command')} -> exit {r.get('exit_code')}: {(r.get('error') or out)[:300]}"
+                if r.get("exit_code") == 0:
+                    self._install_wrapper(first)
+                if r.get("exit_code") == 0 and self._tool_available(first):
                     return {"installed": True, "tool": first,
                             "message": f"Installed {first} via package manager", "detail": last}
             except Exception as e:
                 last = str(e)[:300]
-        await _events.emit("runtime_install_error", f"Could not install {first}: {last[:200]}",
-                           run_id=task_id, agent=agent_id, tool=first, status="failed",
-                           component="runtime")
+        await events.emit("runtime_install_error", f"Could not install {first}: {last[:200]}",
+                          run_id=task_id, agent=agent_id, tool=first, status="failed",
+                          component="runtime")
         return {"installed": False, "tool": first, "message": f"Failed to install {first}", "detail": last}
+
+    @staticmethod
+    def _install_wrapper(tool: str) -> None:
+        """Create ~/.local/bin/<tool> shim with LD_LIBRARY_PATH/NMAPDIR for rootless deb extract."""
+        root = Path.home() / ".local" / "uer-tools"
+        bin_dir = Path.home() / ".local" / "bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        candidates = list(root.rglob(tool))
+        binary = next((p for p in candidates if os.access(p, os.X_OK) and p.is_file()), None)
+        if not binary:
+            return
+        lib_dirs = [str(p) for p in root.glob("**/*") if p.is_dir() and p.name in ("x86_64-linux-gnu", "aarch64-linux-gnu", "arm-linux-gnueabihf", "aarch64-linux-android")]
+        env_lines = []
+        if lib_dirs:
+            env_lines.append("export LD_LIBRARY_PATH=" + ":".join(lib_dirs) + "${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}")
+        for data_rel, var in (("share/nmap", "NMAPDIR"), ("share", "XDG_DATA_DIRS")):
+            data_dir = root / "usr" / data_rel
+            if data_dir.is_dir() and var == "NMAPDIR":
+                env_lines.append(f"export NMAPDIR={data_dir}")
+        shim = bin_dir / tool
+        shim.write_text("#!/usr/bin/env bash\n" + "\n".join(env_lines)
+                        + f"\nexec {shlex.quote(str(binary))} \"$@\"\n", encoding="utf-8")
+        shim.chmod(0o755)
 
     @staticmethod
     def isolation_report() -> dict:
         docker = shutil.which("docker") or shutil.which("podman")
+        egress = str(getattr(config, "RUNTIME_EGRESS", "open")).lower()
         return {
             "container_runtime": docker or "",
             "container_enabled": bool(getattr(config, "RUNTIME_CONTAINER", False) and docker),
-            "container_image": getattr(config, "RUNTIME_CONTAINER_IMAGE", "python:3.12-slim"),
+            "container_image": getattr(config, "RUNTIME_CONTAINER_IMAGE", "m-agent-runtime:latest"),
+            "container_user": getattr(config, "RUNTIME_CONTAINER_USER", "root"),
+            "container_cap_net_raw": bool(getattr(config, "RUNTIME_CONTAINER_CAP_NET_RAW", True)),
+            "container_cap_net_admin": bool(getattr(config, "RUNTIME_CONTAINER_CAP_NET_ADMIN", False)),
+            "container_pids_limit": max(512, int(getattr(config, "RUNTIME_CONTAINER_PIDS_LIMIT", 512))),
+            "container_network": "none" if egress == "none" else "host (DNS UDP 53 open)",
+            "egress": egress,
+            "egress_allowlist": list(getattr(config, "RUNTIME_EGRESS_ALLOWLIST", [])),
+            "max_wall_clock_s": int(getattr(config, "RUNTIME_MAX_WALL_CLOCK_S", 3600)),
             "workspace_jail": str(config.WORKSPACE_DIR),
             "resource_limits": TerminalEngine._limits(),
             "uploads_directory": "uploads",
             "temp_directory": "temp",
         }
+
+
+def snapshot_cmd(command: str) -> str:
+    return redact_secrets(command)
 
 
 terminal = TerminalEngine()

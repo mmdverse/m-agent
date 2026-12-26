@@ -29,8 +29,16 @@ def test_url_validation_and_permissions():
     with pytest.raises(ValueError): validate_base_url('http://example.com/v1')
     assert is_destructive_command('rm -rf workspace/outputs')
     assert not is_destructive_command('pytest -q')
-    ok, msg = check_permission('destructive')
-    assert not ok and 'authorization' in msg
+    from app.runtime.permissions import set_policy_mode
+    set_policy_mode('autonomous')
+    ok, _ = check_permission('destructive')
+    assert ok  # default autonomous: T0..T2 execute without asking
+    set_policy_mode('strict')
+    try:
+        ok, msg = check_permission('destructive')
+        assert not ok and 'authorization' in msg
+    finally:
+        set_policy_mode('autonomous')
 
 
 def test_migrations_and_registries():

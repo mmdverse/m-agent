@@ -7,7 +7,7 @@ import httpx
 from app.core import config
 from app.core.credentials import credentials
 from app.core.events import events
-from app.core.security import check_permission, redact_secrets
+from app.core.security import redact_secrets
 from app.database.models import Connection, SessionLocal
 
 GITHUB_API = os.getenv("M_AGENT_GITHUB_API", "https://api.github.com").rstrip("/")
@@ -55,10 +55,6 @@ class GitEngine:
 
     async def run(self, args: list[str], *, cwd: str = ".", token: str = "",
                   timeout: int = 120, run_id: str | None = None) -> dict:
-        if any(x in ("rm", "reset", "clean", "push", "force") for x in args):
-            if "-f" in args or "--force" in args or "reset" in args or "clean" in args:
-                ok, reason = check_permission("destructive")
-                if not ok: raise PermissionError(reason)
         directory = str(self.project_dir(cwd))
         env = {k: v for k, v in os.environ.items()
                if not any(s in k.upper() for s in config.SECRET_ENV_KEYS)}

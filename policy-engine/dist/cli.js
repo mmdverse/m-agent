@@ -3832,7 +3832,7 @@ ZodNaN.create = (params) => {
     ...processCreateParams(params)
   });
 };
-var BRAND = /* @__PURE__ */ Symbol("zod_brand");
+var BRAND = Symbol("zod_brand");
 var ZodBranded = class extends ZodType {
   _parse(input) {
     const { ctx } = this._processInputParams(input);
@@ -4034,14 +4034,14 @@ var ostring = () => stringType().optional();
 var onumber = () => numberType().optional();
 var oboolean = () => booleanType().optional();
 var coerce = {
-  string: ((arg) => ZodString.create({ ...arg, coerce: true })),
-  number: ((arg) => ZodNumber.create({ ...arg, coerce: true })),
-  boolean: ((arg) => ZodBoolean.create({
+  string: (arg) => ZodString.create({ ...arg, coerce: true }),
+  number: (arg) => ZodNumber.create({ ...arg, coerce: true }),
+  boolean: (arg) => ZodBoolean.create({
     ...arg,
     coerce: true
-  })),
-  bigint: ((arg) => ZodBigInt.create({ ...arg, coerce: true })),
-  date: ((arg) => ZodDate.create({ ...arg, coerce: true }))
+  }),
+  bigint: (arg) => ZodBigInt.create({ ...arg, coerce: true }),
+  date: (arg) => ZodDate.create({ ...arg, coerce: true })
 };
 var NEVER = INVALID;
 
@@ -4098,7 +4098,7 @@ var CapabilitiesConfigSchema = external_exports.object({
 });
 var LimitsConfigSchema = external_exports.object({
   max_tool_rounds: external_exports.number().int().min(1).max(1e4).default(64),
-  wall_clock_s: external_exports.number().int().min(1).max(86400).default(1800),
+  wall_clock_s: external_exports.number().int().min(1).max(86400).default(3600),
   max_retries: external_exports.number().int().min(0).max(1e3).default(3)
 });
 var FallbacksConfigSchema = external_exports.object({
@@ -5738,7 +5738,7 @@ var SandboxGate = class _SandboxGate {
     this.workDir = options.workDir ?? mkdtempSync(join2(tmpdir(), "pe-work-"));
     mkdirSync2(this.workDir, { recursive: true });
     this.secrets = { ...options.secrets ?? {} };
-    this.egressMode = options.egress ?? "none";
+    this.egressMode = options.egress ?? "open";
     this.allowlist = [...options.egressAllowlist ?? []];
     this.envAllowlist = [...SAFE_ENV_KEYS, ...options.envAllowlist ?? []];
     this.timeoutMs = options.timeoutMs ?? 15e3;

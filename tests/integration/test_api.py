@@ -54,9 +54,9 @@ def test_terminal_and_files_real_operations(client):
     # Path jail
     bad = client.post('/api/terminal/execute', json={'command':'pwd', 'cwd':'../../etc'})
     assert bad.json()['status'] == 'denied'
-    # Destructive requires authorization
+    # T0 workspace deletion executes autonomously (no question)
     dest = client.post('/api/terminal/execute', json={'command':'rm -rf outputs/nonexistent'})
-    assert dest.json()['status'] == 'denied'
+    assert dest.json()['exit_code'] == 0
 
     w = client.post('/api/files/write', json={'path':'outputs/test.txt', 'content':'hello m-agent'})
     assert w.status_code == 200

@@ -47,46 +47,70 @@ Real tool output is appended as `Canonical tool results` (or native `role: tool`
 model must continue with another tool call or a final `{"answer":"..."}` — there is no fake success
 or simulated output. Plain answers that are not tool JSON are accepted immediately without repair loops.
 
-## Security & control
+## Security, permissions & target scope
 
-- Workspace jail: commands run in `config.WORKSPACE_DIR`; paths outside are rejected.
-- Destructive/irreversible commands and sensitive operations require explicit authorization
-  (`authorized_destructive`), otherwise `denied`.
-- CPU/RAM/size/time limits: `RLIMIT_CPU`, `RLIMIT_FSIZE`, optional `RLIMIT_AS`, per-call timeout
-  (1–600s), process-group kill on cancel.
-- Container isolation (optional, when `docker`/`podman` exists): `RUNTIME_CONTAINER=1`,
-  `RUNTIME_IMAGE`, `RUNTIME_NETWORK=none`, `RUNTIME_CPU`, `RUNTIME_MEMORY`, `RUNTIME_PIDS`, etc.
-- Secrets are sanitized in arguments and redacted from outputs/events.
+Two **independent** modules (no cross-imports; failure of one never breaks the other):
 
-### Environment flags (`backend/app/core/config.py`)
+- `backend/app/runtime/permissions.py` — T0..T3 matrix, the single runtime gate for
+  "should this operation execute?". Confirmations are asked by the runtime (batched per turn
+  with `once` / `this session` / `this workspace`), never by the model in text.
+  Default `policy.mode: autonomous` (no questions; T0..T2 execute; T3 asks).
+  `policy.mode: strict` re-enables the gate for the same commands.
+  The T2 list is closed: write outside workspace/mount, delete host mounted path,
+  SSH to unconfigured host, force-push/history rewrite, cost-incurring ops,
+  denylist (`rm -rf /`, `mkfs`, `dd of=/dev/*`).
+- `backend/app/workspace/scope.py` — target list (`where?`), default
+  `{"in_scope": ["example.com", "192.0.2.0/24"], "mode": "warn"}`.
+  `warn` always executes and appends a single final line `out-of-scope: <target>`;
+  `block` (opt-in) stops and asks; `off` disables checks. «سایت من» auto-adds target.
+
+Network default `egress=open` (no pre-registered destinations; DNS UDP 53 open).
+`--network=none` only when `egress=none`. Allowlist is opt-in for sensitive workspaces.
+
+Container (`docker/Dockerfile.runtime`): root inside container (no sudo prompts),
+`--cap-add=NET_RAW` (optional `NET_ADMIN`), `--pids-limit>=512`, workspace-only mount,
+preinstalled `nmap, netcat, dnsutils, curl, wget, git, gh, jq, unzip, zip, tar, ripgrep,
+python3+pip, node+npm, build-essential, iproute2, openssh-client`, and `apt-get update`
+once at build. If `-sS` fails for lack of `NET_RAW`, runtime automatically retries with
+`-sT` and records the reason in output.
+
+Wall clock default `3600s`, per-tool override (never clamped to 600s); long commands run as
+background jobs with streaming reattach so a UI disconnect never kills them.
+
+### Environment flags (`backend/app/core/config.py`, all prefixed `M_AGENT_`)
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-All flags are prefixed `M_AGENT_` in the environment (Python attributes in `app.core.config` drop the prefix).
-
-| Environment flag | Default | Meaning |
-| --- | --- | --- |
-| `M_AGENT_RUNTIME_CONTAINER` | `false` | Prefer container-first execution (uses `docker` or `podman` when present) |
-| `M_AGENT_RUNTIME_CONTAINER_IMAGE` | `python:3.12-slim` | Image for container execution |
-| `M_AGENT_RUNTIME_CONTAINER_NETWORK` | `false` | Container network enabled (`false` → `--network=none`) |
-| `M_AGENT_RUNTIME_MAX_CPU_SECONDS` | `300` | POSIX `RLIMIT_CPU` seconds |
-| `M_AGENT_RUNTIME_MAX_MEMORY_MB` | `1024` | POSIX `RLIMIT_AS` / container memory MB |
-| `M_AGENT_RUNTIME_MAX_FILE_MB` | `2048` | POSIX `RLIMIT_FSIZE` MB |
-| `M_AGENT_RUNTIME_LIMIT_MEMORY` | `true` | Enable address-space memory cap |
-| `M_AGENT_RUNTIME_INSTALL_TIMEOUT` | `420` | Max seconds for CLI package install |
-| `M_AGENT_RUNTIME_AUTO_INSTALL` | `true` | Allow missing-CLI auto-install via the device package manager |
+| `M_AGENT_POLICY_MODE` | `autonomous` | `autonomous` or `strict` (gate exists, off by default) |
+| `M_AGENT_RUNTIME_EGRESS` | `open` | `open`, `allowlist`, or `none` |
+| `M_AGENT_RUNTIME_EGRESS_ALLOWLIST` | empty | Opt-in host list for sensitive workspaces |
+| `M_AGENT_WORKSPACE_SCOPE` | `config/workspace.scope.json` | Target scope file |
+| `M_AGENT_MAX_WALL_CLOCK_S` | `3600` | Default wall-clock limit |
+| `M_AGENT_RUNTIME_AUTO_BACKGROUND_S` | `60` | Long commands become reattachable jobs |
+| `M_AGENT_RUNTIME_CONTAINER` | `false` | Prefer Docker/Podman container execution |
+| `M_AGENT_RUNTIME_CONTAINER_IMAGE` | `m-agent-runtime:latest` | Image built from `docker/Dockerfile.runtime` |
+| `M_AGENT_RUNTIME_CONTAINER_USER` | `root` | Root inside container (no sudo prompts) |
+| `M_AGENT_RUNTIME_CONTAINER_CAP_NET_RAW` | `true` | SYN scan capability |
+| `M_AGENT_RUNTIME_CONTAINER_CAP_NET_ADMIN` | `false` | Optional extra capability |
+| `M_AGENT_RUNTIME_CONTAINER_PIDS_LIMIT` | `512` | PID cap (minimum 512) |
+| `M_AGENT_RUNTIME_CONTAINER_NETWORK` | `false` | `true` inside container only when egress is open |
+| `M_AGENT_RUNTIME_MAX_CPU_SECONDS` / `MAX_MEMORY_MB` / `MAX_FILE_MB` | `3700` / `2048` / `4096` | POSIX rlimits and container caps |
+| `M_AGENT_RUNTIME_AUTO_INSTALL` / `INSTALL_TIMEOUT` / `APT_LIST_TTL_H` | `true` / `900` / `24` | T0 package install with cached apt lists |
 
 ## API & UI
 
 - `GET /api/system/runtime`: live capability manifest, domain tool IDs, CLI availability,
   isolation report, recent uploaded files.
-- `POST /api/system/runtime/install` `{"tool":"nmap"}`: permission-checked real installation.
+- `POST /api/system/runtime/install` `{"tool":"nmap"}`: T0 real installation.
+- `GET/POST /api/runtime/permissions`, `/api/runtime/approvals`, `/api/runtime/scope`,
+  `POST/GET /api/runtime/jobs`, `GET /api/runtime/jobs/{id}/stream`: runtime policy, scope
+  and reattachable background jobs.
 - Chat timeline: tool status badge, exact command/operation, real output/error details.
 
 ## Setup & usage
 
 1. Install dependencies: `./scripts/install.sh` (or `pip install -r backend/requirements.txt`).
-2. Optional: install `docker`/`podman` and set `RUNTIME_CONTAINER=1` for container isolation.
+2. Optional: install `docker`/`podman` and set `M_AGENT_RUNTIME_CONTAINER=true` for container isolation.
 3. Start: `./scripts/start.sh` or `uvicorn app.api.app:app --app-dir backend --host 0.0.0.0 --port 8765`.
 4. Add any OpenAI-compatible provider in the UI (Auto OFF + a pinned model is supported).
 5. Ask naturally in chat: extract an uploaded ZIP, clone/run/fix a repo, install Nmap and run an
@@ -95,11 +119,10 @@ All flags are prefixed `M_AGENT_` in the environment (Python attributes in `app.
 
 ## Verification
 
-- `pytest -q tests/unit/ tests/integration/test_api.py` (63 tests)
+- `npm run verify` (unit + integration + real clause-8 acceptance + policy-engine + tsc)
 - `tests/unit/test_universal_runtime.py`: real shell/streaming, ZIP extract, Python script,
   timeouts/exit codes/destructive guard, install builder, non-tool-calling model loop.
 - Practical live-backend tests verified real ZIP extraction, real Python execution with output
   fed back to a model with **no native tool calling**, real Playwright browser navigation,
   clicking links, real form submission (`https://httpbin.org/forms/post` → `/post`), tabs,
-  back/forward and screenshots, plus honest reporting when `nmap` auto-install is blocked by
-  missing package-manager permissions (`exit 100: Permission denied`) — no simulated success.
+  back/forward and screenshots, and rootless real `nmap` package installation — no simulated success.

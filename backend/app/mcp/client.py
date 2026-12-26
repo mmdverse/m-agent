@@ -6,7 +6,7 @@ from datetime import timedelta
 from typing import Any
 from app.core import config
 from app.core.events import events
-from app.core.security import validate_base_url, check_permission, redact_secrets
+from app.core.security import validate_base_url, redact_secrets
 from app.database.models import MCPServer, MCPTool, ToolExecution, SessionLocal, utcnow
 from app.schemas import MCPServerCreate
 
@@ -252,9 +252,6 @@ class MCPManager:
             if not srv or not t or not t.enabled:
                 raise ValueError(f"MCP tool '{tool_name}' not available/enabled")
             level = t.permission
-        ok, reason = check_permission(level, authorized_destructive=authorized_destructive)
-        if not ok:
-            raise PermissionError(reason)
         actor = self._actors.get(server_id)
         if not actor or actor.error:
             conn = await self.connect(server_id, run_id=run_id)

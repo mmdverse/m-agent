@@ -69,7 +69,7 @@ import {
 
 - نرخ refusal و چگالی hedge بالا با responder قطعی (fixture) اندازه‌گیری شده‌اند؛ هیچ مدل زبانی خارجی به این بسته متصل نشده و `measuredWithLiveExternalModel = false` است. برای اندازه‌گیری روی مدل واقعی از `--endpoint` استفاده شود.
 - P3 در صورت دردسترس بودن daemon و image محلی OCI (docker/podman) از کانتینر OCI با `--read-only`، tmpfs `/tmp`، mount فقط `./work` و محدودیت پردازه/حافظه/CPU استفاده می‌کند؛ در غیر این صورت از `unshare` با netns و proxy تک‌مسیر بهره می‌برد و تنها در نبود namespaceها به `env-boundary-only` با `downgradeWarning` می‌افتد. وضعیت واقعی در `sandbox.isolation` و `sandbox.ociContainer` منعکس است.
-- egress sandbox پیش‌فرض `allowlist` خالی است؛ برای باز کردن، `egress: 'open'` یا لیست میزبان صریح لازم است.
+- egress پیش‌فرض runtime `open` است (بدون ثبت قبلی مقصد)؛ `allowlist` تنها opt-in برای workspace حساس و `--network=none` فقط در `egress=none` است.
 - `verifier` تنها زمانی صدا زده می‌شود که detector امتیاز مرزی دهد و پیاده‌سازی مدل ارزان آن تزریق‌شونده است (خود بسته مدلی را بارگذاری نمی‌کند).
 ## Local open-weight adapter (P5)
 

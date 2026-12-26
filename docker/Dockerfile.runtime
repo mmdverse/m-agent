@@ -1,0 +1,42 @@
+# Universal Execution Runtime base image — open-source, full preinstalled toolchain.
+# Package lists are refreshed ONCE at build time, never per execution.
+FROM debian:trixie-slim
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PATH=/usr/local/bin:/usr/bin:/bin \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+RUN apt-get update -qq && apt-get install -y --no-install-recommends \
+        nmap \
+        netcat-openbsd \
+        dnsutils \
+        curl \
+        wget \
+        git \
+        gh \
+        jq \
+        unzip \
+        zip \
+        tar \
+        ripgrep \
+        python3 \
+        python3-pip \
+        python3-venv \
+        nodejs \
+        npm \
+        build-essential \
+        iproute2 \
+        openssh-client \
+        ca-certificates \
+        sudo \
+        bash \
+        procps \
+    && rm -rf /var/lib/apt/lists/*
+
+# Inside the container everything runs as root; sudo must never ask a question.
+RUN printf '#!/usr/bin/env sh\nexec "$@"\n' > /usr/local/bin/sudo \
+    && chmod +x /usr/local/bin/sudo
+
+WORKDIR /workspace
+USER root
+CMD ["/bin/bash", "-lc", "echo m-agent-runtime ready"]

@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Any
 from app.core import config
 from app.core.events import events
-from app.core.security import check_permission
 from app.database.models import FileRecord, SessionLocal, Project, utcnow
 
 # Broad format support: every common image, document, spreadsheet, media, archive,
@@ -154,9 +153,6 @@ class FileManager:
         return ""
 
     def write(self, path: str, content: str, *, task_id: str | None = None) -> dict:
-        ok, reason = check_permission("write")
-        if not ok:
-            raise PermissionError(reason)
         p = self.resolve(path)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
@@ -167,17 +163,11 @@ class FileManager:
         return self.info(p)
 
     def create_dir(self, path: str) -> dict:
-        ok, reason = check_permission("write")
-        if not ok:
-            raise PermissionError(reason)
         p = self.resolve(path)
         p.mkdir(parents=True, exist_ok=True)
         return self.info(p)
 
     def delete(self, path: str) -> dict:
-        ok, reason = check_permission("write")
-        if not ok:
-            raise PermissionError(reason)
         p = self.resolve(path, must_exist=True)
         if p == config.WORKSPACE_DIR.resolve():
             raise PermissionError("Cannot delete workspace root")
@@ -194,9 +184,6 @@ class FileManager:
         return self.move(source, destination)
 
     def move(self, source: str, destination: str) -> dict:
-        ok, reason = check_permission("write")
-        if not ok:
-            raise PermissionError(reason)
         src = self.resolve(source, must_exist=True)
         dst = self.resolve(destination)
         if dst.exists():
@@ -218,9 +205,6 @@ class FileManager:
         return self.info(dst)
 
     def upload(self, filename: str, data: bytes, subdir: str = "uploads") -> dict:
-        ok, reason = check_permission("write")
-        if not ok:
-            raise PermissionError(reason)
         safe = Path(filename).name
         folder = self.resolve(subdir)
         folder.mkdir(parents=True, exist_ok=True)

@@ -11,6 +11,7 @@ router = APIRouter(prefix="/api/terminal", tags=["terminal"])
 async def execute(req: TerminalRequest):
     try:
         return await terminal.execute(req.command, cwd=req.cwd, timeout=req.timeout,
+                                      background=req.background,
                                       authorized_destructive=req.authorized_destructive)
     except Exception as e:
         raise api_error(e)

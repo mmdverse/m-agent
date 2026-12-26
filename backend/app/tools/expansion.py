@@ -19,7 +19,7 @@ def register_expansion_tools(reg) -> None:
     from app.monitoring.diagnostics import diagnostics
     from app.providers.capabilities import probe_model
     from app.database.models import SessionLocal, ModelConfig, Connection
-    from app.core.security import check_permission, deobfuscate_key
+    from app.core.security import deobfuscate_key
     from app.files.manager import files
     from app.core.events import events
 

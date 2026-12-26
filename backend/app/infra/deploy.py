@@ -6,7 +6,7 @@ from typing import Any
 import httpx
 from app.core import config
 from app.core.events import events
-from app.core.security import check_permission, redact_secrets
+from app.core.security import redact_secrets
 from app.database.models import Deployment, SessionLocal, utcnow
 from app.infra.ssh import ssh
 
@@ -87,8 +87,6 @@ class DeploymentEngine:
                      port: int = 8080, domain: str = "", setup_nginx: bool = True,
                      setup_systemd: bool = True, install_deps: bool = True,
                      run_id: str | None = None) -> dict:
-        ok, reason = check_permission("execute")
-        if not ok: raise PermissionError(reason)
         dep_id = "dep-" + uuid.uuid4().hex[:12]
         release = time.strftime("%Y%m%d-%H%M%S") + "-" + dep_id[-4:]
         detection = self.detect_project(project_path)

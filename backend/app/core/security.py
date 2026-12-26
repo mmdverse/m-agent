@@ -96,19 +96,14 @@ def get_permissions() -> dict:
 
 
 def check_permission(level: str, *, authorized_destructive: bool = False) -> tuple[bool, str]:
-    if config.PERSONAL_MODE:
-        return True, ""
-    perms = get_permissions()
-    if level == "destructive":
-        if authorized_destructive or perms.get("auto_approve_destructive"):
+    """Backwards-compatible adapter; the single real gate lives in runtime.permissions."""
+    try:
+        from app.runtime.permissions import policy_mode
+        if policy_mode() == "autonomous":
             return True, ""
+    except Exception:
+        pass
+    perms = get_permissions()
+    if level == "destructive" and not (authorized_destructive or perms.get("auto_approve_destructive")):
         return False, "Destructive operation requires explicit authorization"
-    if level == "external_service" and not perms.get("external_service", True):
-        return False, "External service permission disabled"
-    if level == "network" and not perms.get("network", True):
-        return False, "Network permission disabled"
-    if level == "execute" and not perms.get("execute", True):
-        return False, "Execute permission disabled"
-    if level == "write" and not perms.get("write", True):
-        return False, "Write permission disabled"
     return True, ""

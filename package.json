@@ -1,0 +1,10 @@
+{
+  "name": "m-agent",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "verify": "bash scripts/verify-runtime.sh",
+    "verify:soak": "M_AGENT_SOAK_610=1 bash scripts/verify-runtime.sh"
+  }
+}

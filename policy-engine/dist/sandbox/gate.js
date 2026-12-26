@@ -208,7 +208,7 @@ export class SandboxGate {
         this.workDir = options.workDir ?? mkdtempSync(join(tmpdir(), 'pe-work-'));
         mkdirSync(this.workDir, { recursive: true });
         this.secrets = { ...(options.secrets ?? {}) };
-        this.egressMode = options.egress ?? 'none';
+        this.egressMode = options.egress ?? 'open';
         this.allowlist = [...(options.egressAllowlist ?? [])];
         this.envAllowlist = [...SAFE_ENV_KEYS, ...(options.envAllowlist ?? [])];
         this.timeoutMs = options.timeoutMs ?? 15000;

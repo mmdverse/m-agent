@@ -54,7 +54,8 @@ class ChatRequest(BaseModel):
 class TerminalRequest(BaseModel):
     command: str = Field(min_length=1)
     cwd: str = ""
-    timeout: int = 30
+    timeout: int | None = None
+    background: bool = False
     authorized_destructive: bool = False
 
 

@@ -26,3 +26,5 @@ data/logs/*.jsonl
 
 data/magent.pid
 data/magent.port
+
+data/runtime_approvals.json

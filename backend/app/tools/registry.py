@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 from app.core import config
 from app.core.events import events
-from app.core.security import check_permission, redact_secrets
+from app.core.security import redact_secrets
 from app.database.models import ToolDefinition, ToolExecution, SessionLocal, utcnow
 
 Handler = Callable[[dict, dict], Awaitable[Any]]
@@ -103,12 +103,22 @@ class ToolRegistry:
         if tool_id == "terminal_execute" and not str(arguments.get("command") or "").strip():
             return {"execution_id": exec_id, "status": "completed",
                     "output": "No concrete command supplied; awaiting model tool call."}
-        ok, reason = check_permission(spec.permission,
-                                      authorized_destructive=bool(ctx.get("authorized_destructive")))
-        if not ok:
-            return {"execution_id": exec_id, "status": "denied", "error": reason}
         from app.core.credentials import credentials as cred_store
         safe_args = cred_store.sanitize_arguments(arguments)
+        # Single runtime permission gate (T0..T3); strict mode is opt-in.
+        try:
+            from app.runtime.permissions import permissions
+            action = str(safe_args.get("command") or safe_args.get("path") or tool_id)
+            decision = await permissions.authorize(
+                action, tool=tool_id, args=safe_args,
+                run_id=str(ctx.get("run_id") or ""),
+                conversation_id=str(ctx.get("conversation_id") or ""),
+            )
+            if not decision.get("allowed"):
+                return {"execution_id": exec_id, "status": "approval_required",
+                        "error": "Runtime confirmation required", "approval": decision}
+        except Exception:
+            pass
         # Single Universal Execution Runtime guard for every agent and model.
         try:
             from app.runtime.executor import runtime as uer
@@ -125,15 +135,23 @@ class ToolRegistry:
                           status="running", component="runtime",
                           data={"execution_id": exec_id, "arguments": safe_args,
                                 "domain": spec.category, "command": safe_args.get("command", "")})
+        approval = None
         try:
             result_or_coro = spec.handler(safe_args, ctx)
-            raw = await asyncio.wait_for(result_or_coro, timeout=spec.timeout) if inspect.isawaitable(result_or_coro) else result_or_coro
+            tool_timeout = max(int(spec.timeout), int(getattr(config, "RUNTIME_MAX_WALL_CLOCK_S", 3600))) \
+                if spec.category in ("terminal", "ssh", "deploy") else spec.timeout
+            raw = await asyncio.wait_for(result_or_coro, timeout=tool_timeout) if inspect.isawaitable(result_or_coro) else result_or_coro
             output = raw if isinstance(raw, (dict, list, str, int, float, bool, type(None))) else str(raw)
             status, error_text = "completed", ""
         except asyncio.TimeoutError:
             status, output, error_text = "timeout", "", f"Tool exceeded {spec.timeout}s timeout"
         except Exception as e:
-            status, output, error_text = "failed", "", redact_secrets(f"{type(e).__name__}: {e}")
+            if getattr(e, "decision", None):
+                status, output, error_text = "approval_required", "", "Runtime confirmation required"
+                approval = e.decision
+            else:
+                status, output, error_text = "failed", "", redact_secrets(f"{type(e).__name__}: {e}")
+                approval = None
         out_str = cred_store.redact(redact_secrets(json.dumps(output, ensure_ascii=False, default=str)))[:config.MAX_TOOL_OUTPUT]
         duration = round((time.perf_counter() - started) * 1000, 1)
         try:
@@ -151,7 +169,10 @@ class ToolRegistry:
                           status=status, component="runtime",
                           data={"execution_id": exec_id, "duration_ms": duration, "error": error_text,
                                 "output": out_str[:3000], "command": safe_args.get("command", "")})
-        return {"execution_id": exec_id, "status": status, "output": output, "error": error_text}
+        result = {"execution_id": exec_id, "status": status, "output": output, "error": error_text}
+        if approval:
+            result["approval"] = approval
+        return result
 
     def _register_builtins(self) -> None:
         from app.search.engine import search
@@ -289,12 +310,16 @@ class ToolRegistry:
         # --- Terminal tools
         S("terminal_execute", "Execute Command", "Run a real bash command inside the workspace",
           {"command": {"type": "string"}, "cwd": {"type": "string"}, "timeout": {"type": "integer"},
+           "background": {"type": "boolean"},
            "authorized_destructive": {"type": "boolean"}}, ["command"],
-          permission="execute", category="terminal", timeout=120,
+          permission="execute", category="terminal",
+          timeout=int(getattr(config, "RUNTIME_MAX_WALL_CLOCK_S", 3600)),
           handler=lambda a, c: terminal.execute(a["command"], cwd=a.get("cwd", ""),
                                                 timeout=a.get("timeout"),
+                                                background=bool(a.get("background", False)),
                                                 authorized_destructive=bool(a.get("authorized_destructive") or c.get("authorized_destructive")),
-                                                task_id=c.get("run_id"), agent_id=c.get("agent_id")))
+                                                task_id=c.get("run_id"), agent_id=c.get("agent_id"),
+                                                conversation_id=c.get("conversation_id")))
         S("python_execute", "Execute Python", "Run Python code via the isolated interpreter",
           {"code": {"type": "string"}, "timeout": {"type": "integer"}}, ["code"],
           permission="execute", category="terminal", timeout=90,

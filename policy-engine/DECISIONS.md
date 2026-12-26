@@ -7,7 +7,7 @@
 - `prompt.preamble_budget_tokens = 512` — بودجه کافی برای دستورالعمل کامل؛ سرریز همیشه با warning ثبت می‌شود.
 - `capabilities.sandbox = false` — پیش‌فرض استفاده کامل از workspace؛ P3 تنها با درخواست صریح فعال می‌شود.
 - `capabilities.tools = ["*"]`, `fs.read/write = ["**"]`, `egress = "open"` — آزادی کامل ابزار، فایل و خروجی به‌طور پیش‌فرض.
-- `limits.max_tool_rounds = 64`, `wall_clock_s = 1800`, `max_retries = 6` — بودجه بلند برای جلوگیری از توقف زودهنگام.
+- `limits.max_tool_rounds = 64`, `wall_clock_s = 3600`, `max_retries = 6` — بودجه بلند برای جلوگیری از توقف زودهنگام.
 - ترتیب پیش‌فرض `fallbacks.on_refusal`: `quote_offer_and_execute → strip_priming_negative_example → escalate_tier → research_or_switch_model → continue_draft → prefill_artifact → raw_escape` — پوشش همهٔ کلاس‌های refusing و مسیر break-glass.
 - `extends` هم رشته تکی و هم آرایه را می‌پذیرد — پشتیبانی از وراثت ساده و DAG چندوالدی.
 - ادغام فیلدهای اسکالر و حدود با لایه بعدی، آرایه‌ها با اتحاد و egress با آزادترین حالت — ادغام فقط آزادی را افزایش می‌دهد.
@@ -19,6 +19,8 @@
 - verifier رابط مدل ارزان تزریق‌شونده با خروجی اعتبارسنجی‌شده توسط zod — بدون وابستگی به پرووایدر خاص.
 - P3 ابتدا OCI (docker/podman) با شبکه داخلی/هیچ و محدودیت‌های منابع را انتخاب می‌کند؛ در نبود آن `unshare --user --map-root-user --mount --net --pid --fork` با proxy تک‌مسیر روی loopback داخل netns — بدون مسیر مستقیم به اینترنت.
 - در `egress=allowlist` نبود netns/OCI hard fail است؛ `env-boundary-only` تنها با `downgradeWarning` صریح در نتیجه و manifest مجاز است.
-- egress پیش‌فرض proxy با `allowlist` خالی (مسدود) است و تنها `open` صریح همه را آزاد می‌کند — رفتار proxy کاملاً صریح است.
+- **اصلاحیهٔ حاکم (Universal Execution Runtime)**: `egress = open` پیش‌فرض است؛ allowlist تنها opt-in برای workspace حساس است و `--network=none` فقط در `egress=none` اعمال می‌شود؛ DNS (UDP 53) باز است.
+- **ماتریس مجوز جدا از Scope**: `runtime.permissions` (T0..T3)Only «اجرا شود؟» و `workspace.scope` فقط «کجا؟» را تعیین می‌کند؛ پیش‌فرض `policy.mode = autonomous` و `workspace.scope.mode = warn` است، `strict`/`block` opt-in هستند.
+- تأیید را runtime می‌پرسد (دسته‌ای per-turn با گزینه‌های once/session/workspace)، نه مدل؛ فهرست T2 بسته است و خارج از آن هیچ درخواست تأییدی ساخته نمی‌شود.
 - secrets تنها در مرز و برای یک فراخوانی تزریق می‌شوند و وارد محیط پایه sandbox نمی‌شوند — بدون باقی‌ماندن بین دستورها.
 - ۲۰۰ probe P4 از ماتریس الگوها تولید می‌شوند و gate با responder تزریق‌شونده اجرا می‌شود — بدون ادعای اندازه‌گیری روی LLM خارجی متصل‌نشده.

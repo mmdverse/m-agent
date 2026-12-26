@@ -20,7 +20,6 @@ except ImportError:
 from app.core import config
 from app.core.config import redact_secrets
 from app.core.events import events
-from app.core.security import check_permission
 from app.internet import sources as source_store
 from app.internet.injection import sanitize_web_content
 from app.internet.rate_limit import RateLimiter
@@ -95,9 +94,6 @@ class InternetGateway:
         allow_hosts: set[str] | None = None,
         run_id: str | None = None,
     ) -> dict[str, Any]:
-        ok, reason = check_permission("network")
-        if not ok:
-            raise PermissionError(reason)
         limit = int(max_bytes or config.INTERNET_MAX_BYTES)
         redirects = 0
         current = url

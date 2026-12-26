@@ -58,9 +58,16 @@ async def test_exit_code_timeout_and_destructive_guard(workspace, monkeypatch):
     assert r["status"] == "failed" and r["exit_code"] == 7
     t = await terminal.execute("sleep 5", timeout=1)
     assert t["status"] == "timeout" and t["exit_code"] == -1
-    monkeypatch.setattr(config, "PERSONAL_MODE", False)
-    d = await terminal.execute("rm -rf /tmp/nonexistent-uer", authorized_destructive=False)
-    assert d["status"] == "denied"
+    # New contract: T0 workspace/sandbox deletion is automatic; denylist asks only in strict mode.
+    from app.runtime.permissions import set_policy_mode
+    d = await terminal.execute("rm -f /tmp/nonexistent-uer", authorized_destructive=False)
+    assert d["status"] == "completed"
+    set_policy_mode("strict")
+    try:
+        s = await terminal.execute("rm -rf /", authorized_destructive=False)
+        assert s["status"] == "approval_required" and s["approval"]["rule"] == "denylist"
+    finally:
+        set_policy_mode("autonomous")
 
 
 @pytest.mark.asyncio

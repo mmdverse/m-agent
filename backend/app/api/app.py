@@ -13,6 +13,7 @@ from app.brain import api as brain_api
 from app.api import internet as internet_api
 from app.api import (agents, browser, conversations, expansion, files, mcp, memory, projects,
                      providers, search, settings, skills, system, tasks, terminal, tools, websocket)
+from app.api import runtime as runtime_api
 
 
 @asynccontextmanager
@@ -42,7 +43,7 @@ app.add_middleware(CORSMiddleware,
                    allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
 for mod in (conversations, providers, agents, tasks, tools, browser, search,
-            terminal, mcp, skills, memory, files, projects, settings, system, websocket, expansion, brain_api, internet_api):
+            terminal, mcp, skills, memory, files, projects, settings, system, websocket, expansion, brain_api, internet_api, runtime_api):
     app.include_router(mod.router)
 
 
