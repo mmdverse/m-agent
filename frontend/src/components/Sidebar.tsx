@@ -56,7 +56,7 @@ export const Sidebar: React.FC<{ active: NavKey; onSelect: (k: NavKey) => void }
           const isAct = active === k
           return <button key={k} onClick={() => choose(k)}
             className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm transition-all relative ${
-              isAct ? 'text-white dark:text-[#221A14] font-medium shadow-warm'
+              isAct ? 'text-white font-medium shadow-warm'
                     : 'hover:bg-copper-soft/60 dark:hover:bg-copper/15 muted hover:text-ink dark:hover:text-ivory'}`}>
             {isAct && <motion.span layoutId="nav-active" transition={{ type: 'spring', stiffness: 380, damping: 32 }}
               className="absolute inset-0 rounded-xl bg-gradient-to-br from-[#3B424F] to-[#252A33]" />}

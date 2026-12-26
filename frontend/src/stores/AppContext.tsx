@@ -24,7 +24,7 @@ function detectSystem(): 'dark'|'light' {
 
 export const AppProvider: React.FC<{children: React.ReactNode}> = ({ children }) => {
   const [theme, setThemeState] = useState<ThemeMode>(() => (localStorage.getItem('magent.theme') as ThemeMode) || 'dark')
-  const [lang, setLangState] = useState<Lang>(() => (localStorage.getItem('magent.lang') as Lang) || 'fa')
+  const [lang, setLangState] = useState<Lang>(() => (localStorage.getItem('magent.lang') as Lang) || 'en')
   const [settings, setSettings] = useState<Record<string, any>>({})
   const [events, setEvents] = useState<Event[]>([])
   const [streamText, setStreamText] = useState("")

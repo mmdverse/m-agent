@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Plus, Send, Square, Copy, Clock, Cpu, Sparkles, Check, Paperclip, X,
+import { Plus, Copy, Clock, Cpu, Sparkles, Check, Paperclip, X,
   History, Activity, ChevronDown, ArrowDown, Brain, Zap, Search, Terminal, FileText, ShieldCheck } from 'lucide-react'
 import { get, post, del } from '../services/api'
 import { useApp } from '../stores/AppContext'
-import { Btn, Card, Modal, Pill, Empty } from '../components/UI'
+import { Btn, Card, Modal, Empty } from '../components/UI'
 import { Markdown } from '../components/Markdown'
 import { Orb } from '../animations/Orb'
+import PromptBar, { type PromptBarSource } from '../micro/PromptBar'
+import PixelCard from '../components/PixelCard'
 import { ActivityPanel, TaskTimeline } from '../components/Timeline'
 import type { Conversation, Message, Provider } from '../types'
 
@@ -23,7 +25,6 @@ export const ChatPage: React.FC = () => {
   const [messages, setMessages] = useState<Message[]>([])
   const [providers, setProviders] = useState<Provider[]>([])
   const [model, setModel] = useState('auto')
-  const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [runId, setRunId] = useState<string | null>(null)
   const [startedAt, setStartedAt] = useState<number>(0)
@@ -32,12 +33,12 @@ export const ChatPage: React.FC = () => {
   const [showHistory, setShowHistory] = useState(false)
   const [showActivity, setShowActivity] = useState(false)
   const [showReason, setShowReason] = useState(true)
-  const [attach, setAttach] = useState<string[]>([])
   const [atBottom, setAtBottom] = useState(true)
   const [copied, setCopied] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const endRef = useRef<HTMLDivElement>(null)
-  const taRef = useRef<HTMLTextAreaElement>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const uploadResolve = useRef<((files: string[]) => void) | null>(null)
   const busyRef = useRef(false)
 
   const load = useCallback(async () => {
@@ -67,26 +68,26 @@ export const ChatPage: React.FC = () => {
     setActive(c); setMessages(c.messages || []); setShowHistory(false)
   }
   const newChat = () => {
-    setActive(null); setMessages([]); setShowHistory(false); setAttach([])
+    setActive(null); setMessages([]); setShowHistory(false)
     setRunId(null); setActiveRunId(null); clearStream(); setTimeline(null)
   }
 
   const models = providers.flatMap(p => p.models.filter(m => m.enabled).map(m => ({
     id: m.id, label: `${p.name} · ${m.display_name}`, default: m.is_default })))
 
-  const send = async (override?: string) => {
-    const content = (override ?? text).trim()
-    if (!content || busyRef.current) return
+  const send = async (override?: string, files?: string[]) => {
+    const content = (override ?? '').trim()
+    const attachments = files ?? []
+    if ((!content && !attachments.length) || busyRef.current) return
     busyRef.current = true
-    setBusy(true); setText(''); setAttach([]); setStartedAt(Date.now()); setElapsed(0); setAtBottom(true)
+    setBusy(true); setStartedAt(Date.now()); setElapsed(0); setAtBottom(true)
     clearStream()
     const local: Message = { id: 'tmp-' + Date.now(), role: 'user', content, created_at: new Date().toISOString() }
     setMessages(prev => [...prev, local])
-    if (taRef.current) taRef.current.style.height = 'auto'
     try {
       const res = await post('/conversations/chat', {
         message: content, conversation_id: active?.id, model_id: model === 'auto' ? null : model,
-        auto_model: model === 'auto', attachments: attach, stream: true,
+        auto_model: model === 'auto', attachments, stream: true,
       })
       setRunId(res.run_id); setActiveRunId(res.run_id)
       await openConv(res.conversation_id)
@@ -115,13 +116,32 @@ export const ChatPage: React.FC = () => {
   const upload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0]; if (!f) return
     const fd = new FormData(); fd.append('file', f)
+    let uploaded: string[] = []
     try {
       const r = await fetch('/api/files/upload', { method: 'POST', body: fd }).then(r => r.json())
-      if (r.path) { setAttach(p => [...p, r.path]); toast(`${f.name} ✓`, 'ok') }
+      if (r.path) { uploaded = [r.path]; toast(`${f.name} ✓`, 'ok') }
       else toast(r.detail || (lang === 'fa' ? 'بارگذاری ناموفق' : 'Upload failed'), 'err')
     } catch (err: any) { toast(err.message, 'err') }
+    uploadResolve.current?.(uploaded)
+    uploadResolve.current = null
     e.target.value = ''
   }
+  const pickFile = () => new Promise<string[]>(resolve => {
+    uploadResolve.current = resolve
+    fileRef.current?.click()
+  })
+  const promptSources: PromptBarSource[] = [
+    { key: 'files', name: lang === 'fa' ? 'فایل‌ها' : 'Files & photos',
+      description: lang === 'fa' ? 'بارگذاری از دستگاه' : 'Upload from this device',
+      icon: <Paperclip size={15}/>, attach: true },
+    { key: 'workspace', name: lang === 'fa' ? 'فضای کار' : 'Workspace',
+      description: lang === 'fa' ? 'اسناد و پرونده‌های محلی' : 'Local files and documents',
+      icon: <FileText size={15}/> },
+  ]
+  const promptModels = [
+    { key: 'auto', name: lang === 'fa' ? 'خودکار' : 'Auto', tag: 'auto' },
+    ...models.map(m => ({ key: m.id, name: m.label, tag: m.default ? '★' : '' })),
+  ]
   const copy = (m: Message) => {
     navigator.clipboard?.writeText(m.content)
     setCopied(m.id); setTimeout(() => setCopied(null), 1600)
@@ -256,29 +276,48 @@ export const ChatPage: React.FC = () => {
           <AnimatePresence>{(busy || streamText || reasoningText) && <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
             className="flex items-start gap-2.5">
             <Orb size={40} showLabel={false}/>
-            <div className="flex-1 min-w-0 surface-2 rounded-2xl rounded-es-md px-4 py-3 shadow-lift overflow-hidden">
-              <div className="flex items-center gap-2 mb-2">
-                <span className="text-[11px] font-medium accent-text flex items-center gap-1.5">
-                  <Zap size={12}/>{statusLabel}</span>
-                {elapsed > 0 && <span className="text-[10px] muted">{elapsed}s</span>}
-                <span className="ms-auto shimmer h-1 w-14 rounded-full"/>
+            <PixelCard
+              trigger="always"
+              variant="default"
+              colors={['#ECEEF2', '#B7C1CF', '#7D8796']}
+              glowColor="#AAB4C2"
+              gap={5}
+              pixelSize={2}
+              speed={35}
+              opacity={0.35}
+              fade={0.7}
+              spotlight={0.5}
+              glow={0.45}
+              intro={false}
+              clickPulse={false}
+              theme="dark"
+              radius={18}
+              className="!w-full !h-auto text-start"
+              style={{ width: '100%', height: 'auto' }}>
+              <div className="w-full px-4 py-3">
+                <div className="flex items-center gap-2 mb-2">
+                  <span className="text-[11px] font-medium accent-text flex items-center gap-1.5">
+                    <Zap size={12}/>{statusLabel}</span>
+                  {elapsed > 0 && <span className="text-[10px] muted">{elapsed}s</span>}
+                  <span className="ms-auto shimmer h-1 w-14 rounded-full"/>
+                </div>
+                {reasoningText && <div className="thinking-surface rounded-xl mb-3 overflow-hidden">
+                  <div className="px-3 py-1.5 flex items-center gap-1.5 text-[10px] font-medium accent-text border-b hairline"
+                    style={{ borderColor: 'color-mix(in srgb, var(--accent) 20%, transparent)' }}>
+                    <Brain size={11}/>{tr('reasoning')}
+                  </div>
+                  <div className="px-3 py-2 text-[11px] leading-relaxed muted whitespace-pre-wrap max-h-48 overflow-y-auto break-words">
+                    {reasoningText}<span className="stream-caret" style={{ width: 5, height: '.9em' }}/>
+                  </div>
+                </div>}
+                {streamText
+                  ? <div className="prose-agent text-sm"><Markdown content={streamText}/><span className="stream-caret"/></div>
+                  : <div className="text-xs muted flex items-center gap-2">
+                      <span className="w-1.5 h-1.5 rounded-full pulse-dot" style={{ background: 'var(--accent)' }}/>
+                      <span className="truncate">{latestEvent?.message?.slice(0, 110) || `${tr('thinking')}…`}</span>
+                    </div>}
               </div>
-              {reasoningText && <div className="thinking-surface rounded-xl mb-3 overflow-hidden">
-                <div className="px-3 py-1.5 flex items-center gap-1.5 text-[10px] font-medium accent-text border-b hairline"
-                  style={{ borderColor: 'color-mix(in srgb, var(--accent) 20%, transparent)' }}>
-                  <Brain size={11}/>{tr('reasoning')}
-                </div>
-                <div className="px-3 py-2 text-[11px] leading-relaxed muted whitespace-pre-wrap max-h-48 overflow-y-auto break-words">
-                  {reasoningText}<span className="stream-caret" style={{ width: 5, height: '.9em' }}/>
-                </div>
-              </div>}
-              {streamText
-                ? <div className="prose-agent text-sm"><Markdown content={streamText}/><span className="stream-caret"/></div>
-                : <div className="text-xs muted flex items-center gap-2">
-                    <span className="w-1.5 h-1.5 rounded-full pulse-dot" style={{ background: 'var(--accent)' }}/>
-                    <span className="truncate">{latestEvent?.message?.slice(0, 110) || `${tr('thinking')}…`}</span>
-                  </div>}
-            </div>
+            </PixelCard>
           </motion.div>}</AnimatePresence>
           <div ref={endRef}/>
         </div>
@@ -291,41 +330,39 @@ export const ChatPage: React.FC = () => {
         </button>
       </div>}
 
-      {/* Composer */}
+      {/* Composer — exact React Bits PromptBar */}
       <div className="border-t hairline glass px-3 md:px-8 py-2.5 md:py-3 pb-safe-nav shrink-0 z-20">
-        <div className="max-w-3xl mx-auto">
-          <AnimatePresence>{attach.length > 0 && <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }}
-            className="flex flex-wrap gap-1.5 mb-2 overflow-hidden">
-            {attach.map(a => <Pill key={a} tone="accent">
-              <span className="max-w-[160px] truncate">{a.split('/').pop()}</span>
-              <button onClick={() => setAttach(p => p.filter(x => x !== a))} aria-label="remove"><X size={11}/></button>
-            </Pill>)}
-          </motion.div>}</AnimatePresence>
-          <div className="surface-2 rounded-2xl flex items-end gap-1.5 p-1.5 focus-within:border-copper transition-shadow shadow-lift">
-            <label className="p-2.5 rounded-xl cursor-pointer hover:bg-copper-soft/50 dark:hover:bg-copper/10 muted transition shrink-0" title="Attach">
-              <Paperclip size={19}/><input type="file" className="hidden" onChange={upload}/>
-            </label>
-            <textarea ref={taRef} rows={1} value={text}
-              onChange={e => {
-                setText(e.target.value)
-                e.target.style.height = 'auto'
-                e.target.style.height = Math.min(160, e.target.scrollHeight) + 'px'
-              }}
-              onKeyDown={e => {
-                // Enter always inserts a newline; sending is only via the arrow button.
-                if (e.key === 'Enter') e.stopPropagation()
-              }}
-              placeholder={tr('placeholder')}
-              className="flex-1 min-w-0 bg-transparent resize-none outline-none py-2.5 text-sm leading-relaxed max-h-40 min-h-[48px] placeholder:text-ink-sec/60 dark:placeholder:text-sec-gray/60"/>
-            {busy
-              ? <Btn variant="danger" onClick={stop} className="rounded-xl shrink-0 px-3 md:px-4"><Square size={14}/>{tr('stop')}</Btn>
-              : <motion.div whileTap={{ scale: .9 }}>
-                  <Btn variant="primary" onClick={() => send()} disabled={!text.trim()}
-                    className="rounded-xl shrink-0 w-10 h-10 md:w-auto md:h-10 p-0 md:px-4" aria-label={tr('send')}>
-                    <Send size={16}/><span className="hidden md:inline">{tr('send')}</span>
-                  </Btn>
-                </motion.div>}
-          </div>
+        <div className="max-w-3xl mx-auto"
+          onKeyDownCapture={e => {
+            // Enter always inserts a newline; sending is only via the arrow tile.
+            if (e.key === 'Enter' && !e.shiftKey && (e.target as HTMLElement)?.tagName === 'TEXTAREA') {
+              e.stopPropagation()
+            }
+          }}>
+          <input ref={fileRef} type="file" className="hidden" onChange={upload}/>
+          <PromptBar
+            key={model}
+            placeholder={tr('placeholder')}
+            sources={promptSources}
+            models={promptModels}
+            defaultModel={model}
+            efforts={[]}
+            width={720}
+            radius={20}
+            maxRows={5}
+            background="#191C22"
+            color="#ECEEF2"
+            menuBackground="#191C22"
+            sparkColor="#B7C1CF"
+            busy={busy}
+            onSend={(content, detail) => {
+              if (detail.model?.key) setModel(detail.model.key)
+              send(content, detail.attachments)
+            }}
+            onStop={stop}
+            onAttach={pickFile}
+            className="mx-auto"
+          />
           <div className="hidden sm:flex items-center justify-between text-[10px] muted mt-1.5 px-1">
             <span>m-agent · localhost · {tr('autonomy')}</span>
             <span>{lang === 'fa' ? 'Enter = خط جدید · ارسال با فلش' : 'Enter = newline · Send with arrow'}</span>

@@ -11,7 +11,7 @@ from app.schemas import SettingsUpdate
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
 DEFAULTS = {
-    "language": "fa", "theme": "system", "default_workspace": "workspace/",
+    "language": "en", "theme": "dark", "default_workspace": "workspace/",
     "default_model": None, "fallback_model": None, "auto_routing": True,
     "autonomy": "FULL", "browser_backend": "auto", "searxng_url": config.SEARXNG_URL,
     "search_backends": ["ddgs", "searxng", "html"], "skill_auto_loading": True,

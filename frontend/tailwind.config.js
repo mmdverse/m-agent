@@ -1,4 +1,6 @@
 /** @type {import('tailwindcss').Config} */
+import containerQueries from '@tailwindcss/container-queries'
+
 export default {
   darkMode: 'class',
   content: ['./index.html', './src/**/*.{ts,tsx}'],
@@ -25,5 +27,5 @@ export default {
       borderRadius: { '2xl': '1.1rem', '3xl': '1.6rem' },
     },
   },
-  plugins: [],
+  plugins: [containerQueries],
 }
