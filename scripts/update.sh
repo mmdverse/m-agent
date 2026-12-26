@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Safe in-place update: never deletes or re-clones the project.
-# Preserves .env (API keys), SQLite DB, conversations/models, venvs, and voice weights.
+# Preserves .env (API keys), SQLite DB, conversations, and venvs.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 OLD="$(git rev-parse HEAD 2>/dev/null || true)"
-echo "◆ Updating m-agent in place (current: ${OLD:0:7:-none})"
+if [[ -n "$OLD" ]]; then
+  echo "◆ Updating m-agent in place (current: ${OLD:0:7})"
+else
+  echo "◆ Updating m-agent in place (current: none)"
+fi
 
 git fetch origin main --prune
 if [[ -n "$OLD" ]] && ! git merge-base --is-ancestor "$OLD" origin/main; then
@@ -26,7 +30,7 @@ fi
 echo "  Updated: ${OLD:0:7} → ${NEW:0:7}"
 
 # Re-run setup only when dependency/install scripts actually changed (fast on normal pushes).
-CHANGED="$(git diff --name-only "$OLD" "$NEW" || true)"
+CHANGED="$([[ -n "$OLD" ]] && git diff --name-only "$OLD" "$NEW" || true)"
 if grep -Eq '^(requirements|scripts/setup\.sh)' <<< "$CHANGED"; then
   echo "◆ Dependencies/install scripts changed — running ./scripts/setup.sh (idempotent)"
   ./scripts/setup.sh
