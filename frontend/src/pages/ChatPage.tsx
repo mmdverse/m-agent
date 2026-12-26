@@ -10,7 +10,6 @@ import { Orb } from '../animations/Orb'
 import PromptBar, { type PromptBarSource } from '../micro/PromptBar'
 import { useVoiceOrb } from '../micro/useVoiceOrb'
 import SwarmCursor from '../reactbits/SwarmCursor'
-import SlingButton from '../reactbits/SlingButton'
 import { ActivityPanel, TaskTimeline } from '../components/Timeline'
 import type { Message } from '../types'
 
@@ -310,7 +309,7 @@ export const ChatPage: React.FC = () => {
       </div>}
 
       {/* Composer — exact React Bits PromptBar */}
-      <div className="px-3 md:px-8 py-2.5 md:py-3 pb-safe-nav shrink-0 z-20">
+      <div className="border-t hairline glass px-3 md:px-8 py-2.5 md:py-3 pb-safe-nav shrink-0 z-20">
         <div className="max-w-3xl mx-auto"
           onKeyDownCapture={e => {
             // Enter always inserts a newline; sending is only via the arrow tile.
@@ -341,23 +340,6 @@ export const ChatPage: React.FC = () => {
             onStop={stop}
             onAttach={pickFile}
             onDictate={onVoiceDictate}
-            SendComponent={({ busy: isBusy, armed, onSend, onStop }) => (
-              <SlingButton
-                onSend={() => (isBusy ? onStop() : onSend())}
-                disabled={!armed && !isBusy}
-                ariaLabel={isBusy ? 'Stop' : 'Send'}
-                size={42}
-                armAt={32}
-                maxPull={90}
-                particles={10}
-                tapSends
-                padColor={dark ? '#ECEEF2' : '#1B1E24'}
-                iconColor={dark ? '#1B1E24' : '#F5F6F8'}
-                accentColor={dark ? '#7EC9FF' : '#2852F5'}
-                wellColor={dark ? '#191C22' : '#F5F6F8'}
-                bandColor={dark ? '#4B525E' : '#9AA3B0'}
-              />
-            )}
             className="mx-auto"
           />
           <div className="hidden sm:flex items-center justify-between text-[10px] muted mt-1.5 px-1">

@@ -8,7 +8,6 @@ import type { NavKey } from '../types'
 import { t } from '../services/i18n'
 import { useApp } from '../stores/AppContext'
 import { get } from '../services/api'
-import Dock from '../reactbits/Dock'
 import BranchedMenu, { type BranchedMenuItem } from '../reactbits/BranchedMenu'
 
 const icons: Record<NavKey, LucideIcon> = {
@@ -156,42 +155,28 @@ export const Sidebar: React.FC<{ active: NavKey; onSelect: (k: NavKey) => void }
       </button>
     </div>
 
-    {/* Mobile bottom navigation — React Bits Dock, bare cards only (no enclosing bar) */}
-    <div className="md:hidden fixed bottom-0 inset-x-0 z-30 flex justify-center pb-safe-nav pointer-events-none"
-      style={{ height: 'calc(66px + env(safe-area-inset-bottom, 0px))' }}>
-      <Dock
-        position="bottom"
-        theme={theme === 'dark' ? 'dark' : 'light'}
-        items={[
-          ...mobilePrimary.map(k => ({
-            icon: React.createElement(icons[k], { size: 20 }),
-            label: t(lang, k),
-            onClick: () => choose(k),
-            active: active === k,
-          })),
-          { icon: <MoreHorizontal size={20}/>, label: tr('more'), onClick: () => setOpen(true) },
-        ]}
-        baseItemSize={38}
-        magnification={38}
-        panelHeight={52}
-        gap={6}
-        roundness={0.55}
-        bounce={false}
-        showLabels={false}
-        showIndicators={false}
-        showBadges={false}
-        className="pointer-events-auto"
-        style={{
-          '--dock-panel': 'transparent',
-          '--dock-panel-edge': 'transparent',
-          '--dock-panel-highlight': 'transparent',
-          '--dock-panel-shadow': 'none',
-          background: 'transparent',
-          boxShadow: 'none',
-          backdropFilter: 'none',
-        } as React.CSSProperties}
-      />
-    </div>
+    {/* Mobile bottom navigation */}
+    <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 glass border-t hairline pb-safe-nav"
+      style={{ height: 'calc(var(--mobile-nav-h) + env(safe-area-inset-bottom, 0px))' }}>
+      <div className="flex items-stretch h-[66px]">
+        {mobilePrimary.map(k => {
+          const Icon = icons[k]; const isAct = active === k
+          return <button key={k} onClick={() => choose(k)}
+            className="flex-1 flex flex-col items-center justify-center gap-1 relative min-w-0">
+            {isAct && <motion.span layoutId="mobile-nav-active" transition={{ type: 'spring', stiffness: 400, damping: 30 }}
+              className="absolute top-1.5 w-10 h-1 rounded-full" style={{ background: 'var(--accent)' }}/>}
+            <Icon size={19} style={{ color: isAct ? 'var(--accent)' : undefined }}
+              className={isAct ? '' : 'muted'}/>
+            <span className={`text-[10px] truncate ${isAct ? 'font-medium accent-text' : 'muted'}`}>{t(lang, k)}</span>
+          </button>
+        })}
+        <button onClick={() => setOpen(true)}
+          className="flex-1 flex flex-col items-center justify-center gap-1 min-w-0">
+          <MoreHorizontal size={19} className="muted"/>
+          <span className="text-[10px] muted truncate">{tr('more')}</span>
+        </button>
+      </div>
+    </nav>
 
     {/* Hamburger menu — React Bits BranchedMenu */}
     <AnimatePresence>{open && <>
