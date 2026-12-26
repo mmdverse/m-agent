@@ -274,10 +274,13 @@ class Orchestrator:
                         lang_hint = ("پاسخ را به فارسی و بسیار کوتاه (۱ تا ۳ جمله) بده."
                                      if any(ord(ch) > 0x600 for ch in req.message) else
                                      "Answer concisely in 1-3 sentences.")
+                        from app.memory.history import conversation_messages as _hist
+                        _prior = _hist(req.conversation_id, exclude_run_id=run_id, limit=10, max_chars=6000)
                         reply = await _client.chat(_m.model_id, [
                             {"role": "system", "content":
                              "You write the final user-facing answer for m-agent. Answer directly using verified evidence. "
                              "NEVER output raw JSON, logs, execution IDs, tool names, or field dumps. " + lang_hint},
+                            *_prior,
                             {"role": "user", "content":
                              f"User asked: {req.message}\n\nVerified evidence:\n{evidence or 'No structured evidence.'}"},
                         ], temperature=0.3, max_tokens=600)
