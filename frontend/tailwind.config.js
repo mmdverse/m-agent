@@ -5,22 +5,22 @@ export default {
   theme: {
     extend: {
       colors: {
-        obsidian: '#0A131E', graphite: '#122032', slate: '#25415D',
-        ivory: '#EAF4FC', 'sec-gray': '#92B2CC',
-        porcelain: '#F2F8FD', 'porcelain-2': '#E4F0FA', stone: '#CBE1F3',
-        ink: '#14293C', 'ink-sec': '#5F7E98',
-        copper: '#38A1E8', 'copper-soft': '#D9F0FF',
-        sage: '#39A98A', 'sage-soft': '#D8F3EC',
-        rose: '#D96B7B',
+        obsidian: '#08090B', graphite: '#101216', slate: '#252A32',
+        ivory: '#EAECF0', 'sec-gray': '#8A93A1',
+        porcelain: '#0C0E12', 'porcelain-2': '#13161B', stone: '#2A2F38',
+        ink: '#EAECF0', 'ink-sec': '#8A93A1',
+        copper: '#B0BAC8', 'copper-soft': '#20242C',
+        sage: '#5DBB96', 'sage-soft': '#163128',
+        rose: '#D47885',
       },
       fontFamily: {
         sans: ['Inter', 'Vazirmatn', 'Noto Sans Arabic', 'system-ui', 'Tahoma', 'sans-serif'],
         mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
       },
       boxShadow: {
-        luxury: '0 24px 70px -30px rgba(20,50,84,.26), 0 4px 16px -8px rgba(20,50,84,.12)',
-        warm: '0 10px 34px -14px rgba(56,161,232,.42)',
-        lift: '0 8px 24px -12px rgba(20,50,84,.20)',
+        luxury: '0 24px 70px -30px rgba(0,0,0,.85), 0 4px 16px -8px rgba(0,0,0,.5)',
+        warm: '0 10px 34px -14px rgba(0,0,0,.65)',
+        lift: '0 8px 24px -12px rgba(0,0,0,.55)',
       },
       borderRadius: { '2xl': '1.1rem', '3xl': '1.6rem' },
     },

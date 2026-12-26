@@ -14,7 +14,7 @@ export const Btn: React.FC<React.ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: 'primary'|'ghost'|'danger'|'subtle'; size?: 'sm'|'md'
 }> = ({ variant = 'subtle', size = 'md', className = '', children, ...rest }) => {
   const styles = {
-    primary: 'text-white dark:text-[#221A14] border border-transparent bg-gradient-to-br from-[#38A1E8] to-[#1B7FC4] dark:from-[#6CCBFF] dark:to-[#2E96DC] shadow-warm hover:brightness-105',
+    primary: 'text-white border border-transparent bg-gradient-to-br from-[#3B424F] to-[#252A33] shadow-warm hover:brightness-110',
     ghost: 'bg-transparent border border-transparent hover:bg-copper-soft/50 dark:hover:bg-copper/10',
     subtle: 'surface-2 hover:border-copper/50 dark:hover:border-copper/45',
     danger: 'border border-rose/40 text-rose hover:bg-rose hover:text-white dark:hover:text-[#1D1514]',

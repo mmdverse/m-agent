@@ -212,12 +212,12 @@ export const ChatPage: React.FC = () => {
             transition={{ type: 'spring', stiffness: 320, damping: 26, delay: idx === messages.length - 1 ? .03 : 0 }}
             className={`flex items-end gap-2 ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
             {m.role !== 'user' && <div className="hidden sm:flex w-8 h-8 rounded-full shrink-0 items-center justify-center mb-1"
-              style={{ background: 'linear-gradient(145deg, #F0FAFF 0%, #9BD8FF 40%, #38A1E8 78%, #1873B5 100%)' }}>
+              style={{ background: 'linear-gradient(145deg, #C9D0DA 0%, #7F8998 45%, #3E4551 100%)' }}>
               <Sparkles size={13} className="text-white"/>
             </div>}
             <div className={`max-w-[94%] sm:max-w-[85%] rounded-2xl px-4 py-3 shadow-lift ${
               m.role === 'user'
-                ? 'text-white dark:text-[#221A14] bg-gradient-to-br from-[#38A1E8] to-[#1B7FC4] dark:from-[#6CCBFF] dark:to-[#2E96DC] rounded-ee-md'
+                ? 'text-white bg-gradient-to-br from-[#3B424F] to-[#252A33] rounded-ee-md'
                 : 'surface-2 rounded-es-md'}`}>
               {m.role === 'user'
                 ? <div className="text-sm whitespace-pre-wrap break-words leading-relaxed">{m.content}</div>
