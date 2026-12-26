@@ -178,67 +178,88 @@ export const Sidebar: React.FC<{ active: NavKey; onSelect: (k: NavKey) => void }
       </div>
     </nav>
 
-    {/* Hamburger menu — React Bits BranchedMenu (chat sessions + navigation) */}
+    {/* Hamburger menu — personalized flat BranchedMenu: every option directly accessible */}
     <AnimatePresence>{open && <>
       <motion.div className="fixed inset-0 bg-black/45 backdrop-blur-[2px] z-40 md:hidden"
         initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setOpen(false)}/>
       <motion.aside initial={{ x: lang === 'fa' ? '100%' : '-100%' }} animate={{ x: 0 }}
         exit={{ x: lang === 'fa' ? '100%' : '-100%' }}
         transition={{ type: 'spring', damping: 28, stiffness: 280 }}
-        className="fixed top-0 bottom-0 start-0 w-[82vw] max-w-[330px] z-50 md:hidden safe-top px-5 py-6 overflow-y-auto"
+        className="fixed top-0 bottom-0 start-0 w-[82vw] max-w-[330px] z-50 md:hidden safe-top px-4 py-5 overflow-y-auto no-scrollbar"
         style={{ background: 'var(--bg)' }}>
-        <div className="flex items-center justify-between mb-5">
-          <span className="font-semibold tracking-tight">m-agent</span>
+        <div className="flex items-center justify-between gap-2 mb-1">
+          <div className="min-w-0">
+            <div className="font-semibold tracking-tight text-base leading-tight">m-agent</div>
+            <div className="tracking-lux muted text-[10px] mt-0.5">
+              {lang === 'fa' ? 'فضای کاری مستقل' : 'autonomous workspace'}
+            </div>
+          </div>
           <button onClick={() => setOpen(false)} className="p-2 rounded-xl surface" aria-label={tr('close')}><X size={17}/></button>
         </div>
-        <button onClick={() => { newConversation(); choose('chat') }}
-          className="w-full mb-5 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl text-xs font-medium text-white bg-gradient-to-br from-[#3B424F] to-[#252A33]">
-          <Plus size={15}/>{tr('newChat')}
-        </button>
+
         <BranchedMenu
+          flat
           items={([
             {
               label: lang === 'fa' ? 'گفتگوها' : 'Chats',
-              children: conversations.map(c => ({
-                value: `conv:${c.id}`,
-                label: c.title,
-                icon: React.createElement(MessageSquare, { size: 14 }),
-                trailing: (
-                  <span role="button" tabIndex={0}
-                    aria-label={`${lang === 'fa' ? 'حذف گفتگو' : 'Delete conversation'}: ${c.title}`}
-                    title={lang === 'fa' ? 'حذف گفتگو' : 'Delete conversation'}
-                    className="inline-flex items-center justify-center rounded p-1 muted hover:text-rose focus-visible:[outline:1px_solid_var(--accent)]"
-                    onClick={e => { e.stopPropagation(); deleteConversation(c.id) }}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault(); e.stopPropagation(); deleteConversation(c.id)
-                      }
-                    }}>
-                    <Trash2 size={13}/>
-                  </span>
-                ),
-              })),
+              children: [
+                { value: 'new-chat', label: tr('newChat'), icon: React.createElement(Plus, { size: 14 }) },
+                ...conversations.map(c => ({
+                  value: `conv:${c.id}`,
+                  label: c.title,
+                  icon: React.createElement(MessageSquare, { size: 14 }),
+                  trailing: (
+                    <span role="button" tabIndex={0}
+                      aria-label={`${lang === 'fa' ? 'حذف گفتگو' : 'Delete conversation'}: ${c.title}`}
+                      title={lang === 'fa' ? 'حذف گفتگو' : 'Delete conversation'}
+                      className="inline-flex items-center justify-center rounded-lg p-1.5 muted hover:text-rose hover:bg-rose/10 focus-visible:[outline:1px_solid_var(--accent)] transition"
+                      onClick={e => { e.stopPropagation(); deleteConversation(c.id) }}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault(); e.stopPropagation(); deleteConversation(c.id)
+                        }
+                      }}>
+                      <Trash2 size={13}/>
+                    </span>
+                  ),
+                })),
+              ],
             },
-            { label: lang === 'fa' ? 'اصلی' : 'Core', children: groups[0].keys.map(k => ({ value: k, label: t(lang, k), icon: React.createElement(icons[k], { size: 14 }) })) },
-            { label: lang === 'fa' ? 'فضای کار' : 'Workspace', children: groups[1].keys.map(k => ({ value: k, label: t(lang, k), icon: React.createElement(icons[k], { size: 14 }) })) },
-            { label: lang === 'fa' ? 'سیستم' : 'System', children: groups[2].keys.map(k => ({ value: k, label: t(lang, k), icon: React.createElement(icons[k], { size: 14 }) })) },
+            ...groups.map(g => ({
+              label: g.label === 'core' ? (lang === 'fa' ? 'اصلی' : 'Core')
+                : g.label === 'workspace' ? (lang === 'fa' ? 'فضای کار' : 'Workspace')
+                : (lang === 'fa' ? 'سامانه' : 'System'),
+              children: g.keys.map(k => ({
+                value: k,
+                label: t(lang, k),
+                icon: React.createElement(icons[k], { size: 15 }),
+                trailing: k === 'providers' && (health?.providers ?? 0) > 0
+                  ? <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-black/15 dark:bg-black/15 muted">
+                      {health.providers}</span>
+                  : undefined,
+              })),
+            })),
           ] as BranchedMenuItem[])}
-          defaultOpen={[0, 1]}
           defaultActive={activeConvId ? `conv:${activeConvId}` : active}
           onSelect={async v => {
-            if (v.startsWith('conv:')) {
-              await openConversation(v.slice(5))
-              choose('chat')
-            } else choose(v as NavKey)
+            if (v === 'new-chat') { newConversation(); choose('chat') }
+            else if (v.startsWith('conv:')) { await openConversation(v.slice(5)); choose('chat') }
+            else choose(v as NavKey)
           }}
           color={theme === 'dark' ? '#ECEEF2' : '#1B1E24'}
           accentColor={theme === 'dark' ? '#7EC9FF' : '#2852F5'}
           lineColor={theme === 'dark' ? '#3A4250' : '#C9D0DA'}
-          width={270}
-          rowHeight={36}
-          className="mb-6"
+          width={272}
+          rowHeight={34}
+          indent={26}
+          trunk={9}
+          radius={8}
+          lineWidth={1.4}
+          fontSize={13}
+          className="mt-2"
         />
-        <div className="flex gap-2 pt-2 border-t hairline">
+
+        <div className="flex gap-2 pt-3 mt-2 border-t hairline">
           <button onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
             className="flex-1 py-2 rounded-xl surface text-xs flex items-center justify-center gap-1.5">
             {theme === 'dark' ? <Sun size={14}/> : <Moon size={14}/>}
@@ -248,6 +269,13 @@ export const Sidebar: React.FC<{ active: NavKey; onSelect: (k: NavKey) => void }
             className="flex-1 py-2 rounded-xl surface text-xs flex items-center justify-center gap-1.5">
             <Languages size={14}/>{tr('language')}
           </button>
+        </div>
+        <div className="flex items-center justify-between px-2 pt-3 text-[10px] muted">
+          <span className="flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full" style={{ background: health?.status === 'ok' ? 'var(--ok)' : 'var(--warn)' }} />
+            {health?.status === 'ok' ? 'Local OK' : 'Starting'}
+          </span>
+          <span>127.0.0.1</span>
         </div>
       </motion.aside>
     </>}</AnimatePresence>

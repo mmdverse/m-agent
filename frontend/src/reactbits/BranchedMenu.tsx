@@ -28,6 +28,8 @@ export interface BranchedMenuItem {
 
 export interface BranchedMenuProps {
   items?: BranchedMenuItem[];
+  /** Show all branches at once, with no toggle — every option is directly accessible. */
+  flat?: boolean;
   defaultOpen?: number | number[];
   defaultActive?: string;
   onSelect?: (value: string, item: BranchedMenuChild | BranchedMenuItem) => void;
@@ -76,6 +78,7 @@ const toSet = (open: number | number[]) => new Set(Array.isArray(open) ? open : 
 
 const BranchedMenu: React.FC<BranchedMenuProps> = ({
   items = DEFAULT_ITEMS,
+  flat = false,
   defaultOpen = 0,
   defaultActive = '',
   onSelect,
@@ -107,7 +110,7 @@ const BranchedMenu: React.FC<BranchedMenuProps> = ({
   latest.current = { onSelect, onToggle };
 
   const activeSection = items.findIndex(it => it.children?.some(kid => kid.value === active));
-  const markerShown = activeSection >= 0 && open.has(activeSection);
+  const markerShown = activeSection >= 0 && (flat || open.has(activeSection));
   useLayoutEffect(() => {
     const place = (glide: boolean) => {
       const m = markerRef.current;
@@ -140,6 +143,7 @@ const BranchedMenu: React.FC<BranchedMenuProps> = ({
     latest.current.onSelect?.(value, item);
   };
   const toggle = (i: number) => {
+    if (flat) return;
     const next = new Set(open);
     const isOpen = !next.has(i);
     if (isOpen) next.add(i);
@@ -158,7 +162,7 @@ const BranchedMenu: React.FC<BranchedMenuProps> = ({
   return (
     <nav
       ref={navRef}
-      className={`relative flex box-border w-[var(--bm-w)] max-w-full tracking-[-0.015em] flex-col pl-3.5 leading-[1.2] [color:var(--bm-ink)] [font-family:inherit] [font-size:var(--bm-font)] before:absolute before:top-2 before:bottom-0 before:left-0 before:w-0.5 before:rounded-[1px] before:[background:linear-gradient(to_bottom,var(--bm-line)_0%,var(--bm-line)_55%,transparent_100%)] before:content-[''] ${className}`}
+      className={`relative flex box-border w-[var(--bm-w)] max-w-full tracking-[-0.015em] flex-col pl-3.5 leading-[1.2] [color:var(--bm-ink)] [font-family:inherit] [font-size:var(--bm-font)] before:absolute before:top-2 before:bottom-0 before:left-0 before:w-0.5 before:rounded-[1px] before:[background:linear-gradient(to_bottom,var(--bm-accent)_0%,var(--bm-line)_55%,transparent_100%)] before:opacity-70 before:content-[''] ${className}`}
       style={
         {
           '--bm-w': `${width}px`,
@@ -182,7 +186,7 @@ const BranchedMenu: React.FC<BranchedMenuProps> = ({
       />
       {items.map((item, i) => {
         const kids = item.children;
-        const isOpen = kids ? open.has(i) : false;
+        const isOpen = flat || (kids ? open.has(i) : false);
         const leafValue = item.value ?? item.label;
         const leafActive = !kids && leafValue === active;
         const bodyH = kids ? PAD * 2 + kids.length * rowHeight : 0;
@@ -197,14 +201,19 @@ const BranchedMenu: React.FC<BranchedMenuProps> = ({
                 heads.current[i] = el;
               }}
               type="button"
-              className="m-0 flex items-center justify-between gap-2 rounded-md focus-visible:[outline:1px_solid_color-mix(in_srgb,var(--bm-ink)_40%,transparent)] focus-visible:[outline-offset:3px] cursor-pointer border-0 bg-transparent py-[9px] text-left font-medium outline-none [color:var(--bm-muted)] [font-family:inherit] [font-size:calc(var(--bm-font)+1px)] [-webkit-tap-highlight-color:transparent] [transition:color_200ms_ease] group-data-[open]/section:[color:var(--bm-ink)] data-[active]:[color:var(--bm-ink)] hover:[color:var(--bm-ink)]"
-              aria-expanded={kids ? isOpen : undefined}
+              className={`m-0 flex items-center gap-2 rounded-md border-0 bg-transparent py-[9px] text-left outline-none [font-family:inherit] [-webkit-tap-highlight-color:transparent] [transition:color_200ms_ease] ${
+                flat
+                  ? 'cursor-default tracking-[0.14em] uppercase text-[10px] font-semibold [color:var(--bm-muted)]'
+                  : 'justify-between cursor-pointer focus-visible:[outline:1px_solid_color-mix(in_srgb,var(--bm-ink)_40%,transparent)] focus-visible:[outline-offset:3px] font-medium [color:var(--bm-muted)] [font-size:calc(var(--bm-font)+1px)] group-data-[open]/section:[color:var(--bm-ink)] data-[active]:[color:var(--bm-ink)] hover:[color:var(--bm-ink)]'
+              }`}
+              aria-expanded={kids && !flat ? isOpen : undefined}
               aria-current={leafActive ? 'true' : undefined}
               data-active={leafActive ? '' : undefined}
               onClick={() => (kids ? toggle(i) : select(leafValue, item))}
             >
+              {flat && <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ background: 'var(--bm-accent)' }} aria-hidden="true"/>}
               {item.label}
-              {kids ? (
+              {kids && !flat ? (
                 <span
                   className="inline-flex opacity-60 motion-safe:transition-transform motion-safe:duration-200 group-data-[open]/section:rotate-180"
                   aria-hidden="true"
@@ -214,9 +223,9 @@ const BranchedMenu: React.FC<BranchedMenuProps> = ({
               ) : null}
             </button>
             {kids ? (
-              <div className="grid [grid-template-rows:0fr] [transition:grid-template-rows_var(--bm-fold)_cubic-bezier(0.23,1,0.32,1)] group-data-[open]/section:[grid-template-rows:1fr] motion-reduce:transition-none">
+              <div className={`grid [grid-template-rows:0fr] [transition:grid-template-rows_var(--bm-fold)_cubic-bezier(0.23,1,0.32,1)] group-data-[open]/section:[grid-template-rows:1fr] motion-reduce:transition-none ${flat ? '[grid-template-rows:1fr]' : ''}`}>
                 <div className="min-h-0 overflow-hidden">
-                  <div aria-hidden={!isOpen} className="relative box-border py-1.5" style={{ height: bodyH }}>
+                  <div aria-hidden={!isOpen && !flat} className="relative box-border py-1.5" style={{ height: bodyH }}>
                     <svg
                       className="pointer-events-none absolute top-0 left-0 overflow-visible opacity-0 [transition:opacity_200ms_ease] group-data-[open]/section:opacity-100 group-data-[open]/section:[transition:opacity_250ms_ease_100ms]"
                       width={indent}
@@ -250,10 +259,10 @@ const BranchedMenu: React.FC<BranchedMenuProps> = ({
                       <button
                         key={kid.value}
                         type="button"
-                        className="relative m-0 box-border flex w-full focus-visible:[outline:1px_solid_color-mix(in_srgb,var(--bm-ink)_40%,transparent)] focus-visible:[outline-offset:-1px] rounded-lg cursor-pointer items-center gap-2 border-0 bg-transparent py-0 pr-2 text-left outline-none [height:var(--bm-row)] [padding-left:calc(var(--bm-indent)+8px)] before:absolute before:inset-y-px before:left-[var(--bm-indent)] before:right-0 before:rounded-lg before:bg-current before:opacity-0 before:transition-opacity hover:before:opacity-[0.055] data-[active]:before:opacity-[0.095] motion-safe:active:[&>span]:scale-[0.97] [&>span]:transition-transform [color:var(--bm-muted)] [font-family:inherit] [-webkit-tap-highlight-color:transparent] [transition:color_200ms_ease] hover:[color:var(--bm-ink)] data-[active]:font-medium data-[active]:[color:var(--bm-accent)]"
+                        className="relative m-0 box-border flex w-full focus-visible:[outline:1px_solid_color-mix(in_srgb,var(--bm-ink)_40%,transparent)] focus-visible:[outline-offset:-1px] rounded-lg cursor-pointer items-center gap-2 border-0 bg-transparent py-0 pr-2 text-left outline-none [height:var(--bm-row)] [padding-left:calc(var(--bm-indent)+8px)] before:absolute before:inset-y-px before:left-[var(--bm-indent)] before:right-0 before:rounded-lg before:bg-[var(--bm-accent)] before:opacity-0 before:transition-opacity hover:before:opacity-[0.07] data-[active]:before:opacity-[0.13] motion-safe:active:[&>span]:scale-[0.97] [&>span]:transition-transform [color:var(--bm-muted)] [font-family:inherit] [-webkit-tap-highlight-color:transparent] [transition:color_200ms_ease] hover:[color:var(--bm-ink)] data-[active]:font-medium data-[active]:[color:var(--bm-accent)]"
                         aria-current={kid.value === active ? 'true' : undefined}
                         data-active={kid.value === active ? '' : undefined}
-                        tabIndex={isOpen ? 0 : -1}
+                        tabIndex={isOpen || flat ? 0 : -1}
                         onClick={() => select(kid.value, kid)}
                       >
                         {kid.icon ? (
