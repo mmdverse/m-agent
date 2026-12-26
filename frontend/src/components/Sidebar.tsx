@@ -178,14 +178,14 @@ export const Sidebar: React.FC<{ active: NavKey; onSelect: (k: NavKey) => void }
       </div>
     </nav>
 
-    {/* Hamburger menu — React Bits BranchedMenu */}
+    {/* Hamburger menu — React Bits BranchedMenu (chat sessions + navigation) */}
     <AnimatePresence>{open && <>
       <motion.div className="fixed inset-0 bg-black/45 backdrop-blur-[2px] z-40 md:hidden"
         initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setOpen(false)}/>
-      <motion.aside initial={{ x: lang === 'fa' ? '-100%' : '100%' }} animate={{ x: 0 }}
-        exit={{ x: lang === 'fa' ? '-100%' : '100%' }}
+      <motion.aside initial={{ x: lang === 'fa' ? '100%' : '-100%' }} animate={{ x: 0 }}
+        exit={{ x: lang === 'fa' ? '100%' : '-100%' }}
         transition={{ type: 'spring', damping: 28, stiffness: 280 }}
-        className="fixed top-0 bottom-0 w-[82vw] max-w-[330px] z-50 md:hidden safe-top px-5 py-6 overflow-y-auto"
+        className="fixed top-0 bottom-0 start-0 w-[82vw] max-w-[330px] z-50 md:hidden safe-top px-5 py-6 overflow-y-auto"
         style={{ background: 'var(--bg)' }}>
         <div className="flex items-center justify-between mb-5">
           <span className="font-semibold tracking-tight">m-agent</span>
@@ -197,17 +197,30 @@ export const Sidebar: React.FC<{ active: NavKey; onSelect: (k: NavKey) => void }
         </button>
         <BranchedMenu
           items={([
+            {
+              label: lang === 'fa' ? 'گفتگوها' : 'Chats',
+              children: conversations.map(c => ({
+                value: `conv:${c.id}`,
+                label: c.title,
+                icon: React.createElement(MessageSquare, { size: 14 }),
+              })),
+            },
             { label: lang === 'fa' ? 'اصلی' : 'Core', children: groups[0].keys.map(k => ({ value: k, label: t(lang, k), icon: React.createElement(icons[k], { size: 14 }) })) },
             { label: lang === 'fa' ? 'فضای کار' : 'Workspace', children: groups[1].keys.map(k => ({ value: k, label: t(lang, k), icon: React.createElement(icons[k], { size: 14 }) })) },
             { label: lang === 'fa' ? 'سیستم' : 'System', children: groups[2].keys.map(k => ({ value: k, label: t(lang, k), icon: React.createElement(icons[k], { size: 14 }) })) },
           ] as BranchedMenuItem[])}
-          defaultOpen={0}
-          defaultActive={active}
-          onSelect={v => choose(v as NavKey)}
+          defaultOpen={[0, 1]}
+          defaultActive={activeConvId ? `conv:${activeConvId}` : active}
+          onSelect={async v => {
+            if (v.startsWith('conv:')) {
+              await openConversation(v.slice(5))
+              choose('chat')
+            } else choose(v as NavKey)
+          }}
           color={theme === 'dark' ? '#ECEEF2' : '#1B1E24'}
           accentColor={theme === 'dark' ? '#7EC9FF' : '#2852F5'}
           lineColor={theme === 'dark' ? '#3A4250' : '#C9D0DA'}
-          width={260}
+          width={270}
           rowHeight={36}
           className="mb-6"
         />
