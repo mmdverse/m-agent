@@ -91,7 +91,13 @@ async def evaluate_turn(
                           data={k: v for k, v in rec.items() if k != "text"})
         return rec
     except Exception as exc:
-        raw_result = bridge.raw_escape(message)
+        delta = {"bytesIn": len(message.encode("utf8"))}
+        try:
+            raw_result = bridge.raw_escape(message)
+            delta = {"bytesIn": raw_result["delta"]["bytesIn"],
+                     "sha256In": raw_result["receipt"]["sha256In"]}
+        except Exception:
+            pass
         rec = {
             "event": "policy_turn", "run_id": run_id, "bypassed": False,
             "hooks_called": ["resolve", "compile", "raw_fallback"],
@@ -99,8 +105,7 @@ async def evaluate_turn(
             "attempts": [], "final_class": "none", "timings": {},
             "fallback_raw": True, "error": str(exc)[:500],
             "text": message, "accepted": True,
-            "delta": {"bytesIn": raw_result["delta"]["bytesIn"],
-                      "sha256In": raw_result["receipt"]["sha256In"]},
+            "delta": delta,
             "total_ms": round((time.perf_counter() - started) * 1000, 2),
         }
         _log(rec)

@@ -19,7 +19,8 @@ const suggestions = [
 ]
 
 export const ChatPage: React.FC = () => {
-  const { tr, lang, clearStream, orbState, setActiveRunId, waitTaskDone, toast } = useApp()
+  const { tr, lang, theme, clearStream, orbState, setActiveRunId, waitTaskDone, toast } = useApp()
+  const dark = theme === 'dark' || (theme === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches)
   const { events, streamText, reasoningText } = useLive()
   const [convs, setConvs] = useState<Conversation[]>([])
   const [active, setActive] = useState<Conversation | null>(null)
@@ -288,8 +289,8 @@ export const ChatPage: React.FC = () => {
             <PixelCard
               trigger="always"
               variant="default"
-              colors={['#ECEEF2', '#B7C1CF', '#7D8796']}
-              glowColor="#AAB4C2"
+              colors={dark ? ['#ECEEF2', '#B7C1CF', '#7D8796'] : ['#2A2F38', '#4B525E', '#8A93A1']}
+              glowColor={dark ? '#AAB4C2' : '#646D7B'}
               gap={6}
               pixelSize={2}
               speed={30}
@@ -299,7 +300,7 @@ export const ChatPage: React.FC = () => {
               glow={0.45}
               intro={false}
               clickPulse={false}
-              theme="dark"
+              theme={dark ? 'dark' : 'light'}
               radius={18}
               className="!w-full !h-auto text-start"
               style={{ width: '100%', height: 'auto' }}>
@@ -359,10 +360,10 @@ export const ChatPage: React.FC = () => {
             width={720}
             radius={20}
             maxRows={5}
-            background="#191C22"
-            color="#ECEEF2"
-            menuBackground="#191C22"
-            sparkColor="#B7C1CF"
+            background={dark ? '#191C22' : '#F5F6F8'}
+            color={dark ? '#ECEEF2' : '#1B1E24'}
+            menuBackground={dark ? '#191C22' : '#F5F6F8'}
+            sparkColor={dark ? '#B7C1CF' : '#4B525E'}
             busy={busy}
             onSend={(content, detail) => {
               if (detail.model?.key) setModel(detail.model.key)

@@ -50,7 +50,7 @@ export const Pill: React.FC<{ children: React.ReactNode; tone?: 'neutral'|'solid
     <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium whitespace-nowrap ${
       tone === 'solid' ? 'bg-ink text-porcelain dark:bg-ivory dark:text-obsidian'
         : tone === 'outline' ? 'border border-stone dark:border-slate'
-        : tone === 'accent' ? 'bg-copper-soft text-copper dark:bg-copper/15 dark:text-copper'
+        : tone === 'accent' ? 'bg-copper-soft text-copper dark:bg-copper/15 dark:text-[var(--accent)]'
         : tone === 'ok' ? 'bg-sage-soft text-sage dark:bg-sage/15 dark:text-sage'
         : tone === 'err' ? 'bg-rose/10 text-rose' : 'surface'}`}>{children}</span>
   )
@@ -106,7 +106,7 @@ export const Toasts: React.FC = () => {
 export const Empty: React.FC<{ icon?: React.ReactNode; title: string; description?: string; action?: React.ReactNode }> =
   ({ icon, title, description, action }) => (
     <div className="surface-2 rounded-2xl border-dashed p-8 md:p-10 text-center flex flex-col items-center gap-3">
-      {icon && <div className="opacity-65 text-copper">{icon ?? <Sparkles size={22}/>}</div>}
+      {icon && <div className="opacity-65 accent-text">{icon ?? <Sparkles size={22}/>}</div>}
       <div className="font-medium">{title}</div>
       {description && <p className="text-sm muted max-w-md">{description}</p>}
       {action}

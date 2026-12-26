@@ -177,9 +177,11 @@ export interface RunResult {
 const SAFE_ENV_KEYS = ['PATH', 'LANG', 'LC_ALL', 'TERM', 'TZ'];
 const HIDE_DIRS = ['/root', '/home', '/var', '/opt', '/srv', '/mnt', '/media'];
 const HERE = dirname(fileURLToPath(import.meta.url));
-const FORWARDER = HERE.endsWith('/src/sandbox')
-  ? join(HERE, '..', '..', 'dist', 'sandbox', 'forwarder.js')
-  : join(HERE, 'forwarder.js');
+const FORWARDER = [
+  join(HERE, 'sandbox', 'forwarder.js'),
+  join(HERE, 'forwarder.js'),
+  join(HERE, '..', '..', 'dist', 'sandbox', 'forwarder.js'),
+].find(p => existsSync(p)) || join(HERE, 'forwarder.js');
 
 const BOOT = [
   'set -e',

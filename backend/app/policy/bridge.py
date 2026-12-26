@@ -26,8 +26,12 @@ def call_engine(payload: dict[str, Any], *, timeout: float = 20.0) -> dict[str, 
             cwd=str(ROOT),
             check=True,
         )
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or "").strip()[-500:]
+        hint = " (run npm run build in policy-engine)" if not detail else ""
+        raise PolicyEngineUnavailable(f"policy-engine CLI failed: {detail or str(exc)}{hint}") from exc
     except (OSError, subprocess.SubprocessError) as exc:
-        raise PolicyEngineUnavailable(str(exc)) from exc
+        raise PolicyEngineUnavailable(f"policy-engine CLI unavailable: {exc}") from exc
     return json.loads(proc.stdout)
 
 

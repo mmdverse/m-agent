@@ -3,14 +3,14 @@
 @tailwind utilities;
 
 :root {
-  --bg: #0C0E12; --surface: #13161B; --surface-2: #191D24;
-  --border: #2A2F38; --text: #ECEEF2; --muted: #8F98A6;
-  --accent: #B7C1CF; --accent-2: #D4DCE6; --accent-soft: #242932; --accent-ink: #D4DCE6;
-  --ok: #5DBB96; --warn: #D8AD6A; --err: #D47885;
-  --glow-1: rgba(183, 193, 207, .05); --glow-2: rgba(140, 150, 166, .04);
-  --lift: 0 8px 24px -12px rgba(0, 0, 0, .55);
+  --bg: #E7E9ED; --surface: #DDE0E6; --surface-2: #F5F6F8;
+  --border: #C6CBD4; --text: #1B1E24; --muted: #626B78;
+  --accent: #4B525E; --accent-2: #2A2F38; --accent-soft: #DCE0E7; --accent-ink: #2A2F38;
+  --ok: #2E8A6A; --warn: #A87B32; --err: #B44E5E;
+  --glow-1: rgba(60, 66, 78, .05); --glow-2: rgba(90, 98, 112, .04);
+  --lift: 0 8px 24px -12px rgba(30, 35, 45, .18);
   --mobile-nav-h: 66px;
-  color-scheme: dark;
+  color-scheme: light;
 }
 .dark {
   --bg: #08090B; --surface: #101216; --surface-2: #16191F;

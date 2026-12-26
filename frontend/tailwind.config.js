@@ -9,11 +9,11 @@ export default {
       colors: {
         obsidian: '#08090B', graphite: '#101216', slate: '#252A32',
         ivory: '#EAECF0', 'sec-gray': '#8A93A1',
-        porcelain: '#0C0E12', 'porcelain-2': '#13161B', stone: '#2A2F38',
-        ink: '#EAECF0', 'ink-sec': '#8A93A1',
-        copper: '#B0BAC8', 'copper-soft': '#20242C',
-        sage: '#5DBB96', 'sage-soft': '#163128',
-        rose: '#D47885',
+        porcelain: '#E7E9ED', 'porcelain-2': '#DDE0E6', stone: '#C6CBD4',
+        ink: '#1B1E24', 'ink-sec': '#626B78',
+        copper: '#4B525E', 'copper-soft': '#DCE0E7',
+        sage: '#2E8A6A', 'sage-soft': '#D6EDE4',
+        rose: '#B44E5E',
       },
       fontFamily: {
         sans: ['Inter', 'Vazirmatn', 'Noto Sans Arabic', 'system-ui', 'Tahoma', 'sans-serif'],
