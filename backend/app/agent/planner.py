@@ -199,6 +199,12 @@ def heuristic_plan(request: str, task_type: str, budget: dict,
             if re.search(r"(?i)(summar|خلاصه)", q):
                 add("Summarize attached document", "Grounded summary with citations",
                     "document_agent", "document_summarize", {"path": any_attached})
+        elif _cat == "archive":
+            dest = "extracted/" + os.path.splitext(os.path.basename(any_attached))[0]
+            add("Extract attached archive", f"Real extraction of {any_attached}", "file",
+                "file_extract", {"archive_path": any_attached, "dest_dir": dest})
+            add("Inspect extracted contents", f"List files in {dest}", "file",
+                "file_list", {"path": dest})
         else:
             add("Inspect attached file", f"Route {any_attached} to its real analyzer",
                 "vision_agent", "multimodal_understand", {"path": any_attached, "prompt": q})
@@ -268,8 +274,17 @@ def heuristic_plan(request: str, task_type: str, budget: dict,
         add("Open URL", urls[0], "browser", "open_url", {"url": urls[0]})
     elif re.search(r"(?i)(terminal|command|shell|bash|\brun\b|\bexec\b|run python|execute code|terminal_execute|python_execute|اجرا|دستور)", q) and not re.search(r"(?i)\b(create|write|generate|build a file)\b", q):
         m = re.search(r"`([^`]+)`", q)
-        cmd = m.group(1) if m else re.sub(r"(?i)^(run|execute|terminal|call_tool:[a-z_]+)\s*:?\s*", "", q).strip()
-        add("Execute terminal command", cmd, "terminal", "terminal_execute", {"command": cmd})
+        if m:
+            cmd = m.group(1)
+            add("Execute terminal command", cmd, "terminal", "terminal_execute", {"command": cmd})
+        elif not re.search(r"[\u0600-\u06FF]", q):
+            cmd = re.sub(r"(?i)^(run|execute|terminal|call_tool:[a-z_]+)\s*:?\s*", "", q).strip()
+            add("Execute terminal command", cmd, "terminal", "terminal_execute", {"command": cmd})
+        else:
+            # No explicit shell command: let the model-independent universal tool
+            # calling loop decide which real tool to invoke (never execute prose).
+            add("Run request via universal tool runtime", q, "terminal",
+                "terminal_execute", {"command": ""})
     elif re.search(r"(?i)\b(generate|create|write|make)\b.*\b(docx|xlsx|pdf|report|document|سند|گزارش)\b", q):
         ext = next((e for e in ("docx", "xlsx", "pdf") if e in q.lower()), "md")
         fname = f"outputs/generated-{uuid.uuid4().hex[:6]}.{ext}"

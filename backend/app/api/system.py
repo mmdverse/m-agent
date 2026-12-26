@@ -55,3 +55,20 @@ def public_config():
     return {"host": config.HOST, "port": config.PORT, "version": "1.0.0",
             "platform": "Android / Termux compatible", "db_size_bytes": db_size_bytes(),
             "workspace_dir": str(config.WORKSPACE_DIR)}
+
+
+@router.get("/runtime")
+def runtime_capabilities():
+    """Universal Execution Runtime: domains, real CLI availability, isolation, uploads."""
+    from app.runtime.executor import runtime as uer
+    from app.tools.registry import registry as tool_registry
+    data = uer.capabilities(available_tools={t["id"] for t in tool_registry.list()})
+    data["uploads"] = uer.uploaded_files()[:50]
+    return data
+
+
+@router.post("/runtime/install")
+async def runtime_install(tool: str):
+    """Install a missing CLI tool with the device's package manager (permission-checked)."""
+    from app.runtime.executor import runtime as uer
+    return await uer.install(tool)

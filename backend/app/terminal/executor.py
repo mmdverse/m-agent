@@ -1,6 +1,7 @@
 """Real terminal execution engine with workspace jailing, timeouts, cancellation, redaction."""
 from __future__ import annotations
 import asyncio, os, shutil, signal, sys, time, uuid
+from typing import Callable, Awaitable
 from pathlib import Path
 from typing import Any
 from app.core import config
@@ -31,7 +32,8 @@ class TerminalEngine:
 
     async def execute(self, command: str, *, cwd: str = "", timeout: int | None = None,
                       env: dict | None = None, authorized_destructive: bool = False,
-                      task_id: str | None = None, agent_id: str | None = None) -> dict:
+                      task_id: str | None = None, agent_id: str | None = None,
+                      on_output: Callable[[str], Awaitable[None] | None] | None = None) -> dict:
         exec_id = uuid.uuid4().hex[:16]
         timeout = max(1, min(600, int(timeout or config.DEFAULT_TIMEOUT)))
         started = time.perf_counter()
@@ -67,16 +69,41 @@ class TerminalEngine:
                           run_id=task_id, agent=agent_id, tool="terminal_execute",
                           status="running", component="terminal", data={"execution_id": exec_id})
 
-        proc = await asyncio.create_subprocess_exec(
-            "/bin/bash", "-lc", command,
-            cwd=str(workdir), env=clean_env,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-            start_new_session=True,
-        )
+        # Auto-install a missing CLI once, only when permitted, then retry the real command.
+        if self._is_missing_tool(command):
+            installed = await self.ensure_command(command, task_id=task_id, agent_id=agent_id)
+            if installed.get("installed"):
+                await events.emit("runtime_tool_install", installed["message"],
+                                  run_id=task_id, agent=agent_id, tool="runtime_install",
+                                  status="completed", component="runtime", data=installed)
+
+        proc = await self._spawn(command, workdir, clean_env, timeout)
         self._processes[exec_id] = proc
+        chunks: list[str] = []
+        emitted = 0
         try:
-            raw, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-            output = redact_secrets(raw.decode("utf-8", errors="replace") if raw else "")
+            async def _pump() -> None:
+                nonlocal emitted
+                assert proc.stdout is not None
+                while True:
+                    chunk = await proc.stdout.read(4096)
+                    if not chunk:
+                        break
+                    piece = redact_secrets(chunk.decode("utf-8", errors="replace"))
+                    chunks.append(piece)
+                    if on_output:
+                        res = on_output(piece)
+                        if res is not None and hasattr(res, "__await__"):
+                            await res
+                    if "".join(chunks).count("\n") - emitted >= 8:
+                        emitted = "".join(chunks).count("\n")
+                        await events.emit("terminal_output", "".join(chunks)[-1500:],
+                                          run_id=task_id, agent=agent_id, tool="terminal_execute",
+                                          status="running", component="terminal",
+                                          data={"execution_id": exec_id, "stream": True}, persist=False)
+            await asyncio.wait_for(_pump(), timeout=timeout)
+            await proc.wait()
+            output = "".join(chunks)
             if len(output) > config.MAX_TOOL_OUTPUT:
                 output = output[:config.MAX_TOOL_OUTPUT] + f"\n…[truncated {len(output) - config.MAX_TOOL_OUTPUT} chars]"
             record["output"] = output
@@ -84,7 +111,12 @@ class TerminalEngine:
             record["status"] = "completed" if proc.returncode == 0 else "failed"
         except asyncio.TimeoutError:
             self._kill(proc)
-            record["output"] = redact_secrets((await proc.communicate())[0].decode("utf-8", errors="replace") if proc.stdout else "")
+            try:
+                rest = await asyncio.wait_for(proc.communicate(), timeout=3)
+                chunks.append(redact_secrets((rest[0] or b"").decode("utf-8", errors="replace")))
+            except Exception:
+                pass
+            record["output"] = "".join(chunks)[:config.MAX_TOOL_OUTPUT]
             record["status"] = "timeout"
             record["error"] = f"Command exceeded {timeout}s timeout and was terminated"
             record["exit_code"] = -1
@@ -159,6 +191,170 @@ class TerminalEngine:
             return {"stopped": True, "pid": pid}
         except (PermissionDenied, psutil.NoSuchProcess) as e:
             return {"stopped": False, "error": str(e)}
+
+
+
+    # --- Universal Execution Runtime helpers ---------------------------------
+
+    @staticmethod
+    def _limits() -> dict[str, int]:
+        from app.core import config as cfg
+        return {
+            "cpu_s": max(1, int(getattr(cfg, "RUNTIME_MAX_CPU_SECONDS", 300))),
+            "mem_mb": max(32, int(getattr(cfg, "RUNTIME_MAX_MEMORY_MB", 1024))),
+            "file_mb": max(1, int(getattr(cfg, "RUNTIME_MAX_FILE_MB", 2048))),
+        }
+
+    @staticmethod
+    def _preexec() -> Callable[[], None] | None:
+        if os.name != "posix":
+            return None
+        lim = TerminalEngine._limits()
+        try:
+            import resource
+        except ImportError:
+            return None
+
+        def apply() -> None:
+            try:
+                resource.setrlimit(resource.RLIMIT_CPU, (lim["cpu_s"], lim["cpu_s"] + 5))
+            except Exception:
+                pass
+            try:
+                resource.setrlimit(resource.RLIMIT_FSIZE,
+                                   (lim["file_mb"] * 1024 * 1024, lim["file_mb"] * 1024 * 1024))
+            except Exception:
+                pass
+            # Address-space limits are skipped when unavailable/unreliable (e.g. Android/Termux).
+            if getattr(config, "RUNTIME_LIMIT_MEMORY", True):
+                try:
+                    cap = lim["mem_mb"] * 1024 * 1024
+                    soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+                    if hard == resource.RLIM_INFINITY or hard > cap:
+                        resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
+                except Exception:
+                    pass
+        return apply
+
+    async def _spawn(self, command: str, workdir: Path, env: dict, timeout: int) -> asyncio.subprocess.Process:
+        container = bool(getattr(config, "RUNTIME_CONTAINER", False))
+        docker = shutil.which("docker") or shutil.which("podman")
+        if container and docker:
+            lim = self._limits()
+            # Container-first isolation: workspace-only mount, no host root, CPU/RAM/PID caps.
+            argv = [docker, "run", "--rm", "-i", "--network=host" if getattr(config, "RUNTIME_CONTAINER_NETWORK", True) else "--network=none",
+                    "--cpus=2", f"--memory={lim['mem_mb']}m", "--pids-limit=128",
+                    "-v", f"{workdir}:/workspace", "-w", "/workspace",
+                    getattr(config, "RUNTIME_CONTAINER_IMAGE", "python:3.12-slim"),
+                    "/bin/bash", "-lc", command]
+            return await asyncio.create_subprocess_exec(*argv, env=env,
+                                                         stdout=asyncio.subprocess.PIPE,
+                                                         stderr=asyncio.subprocess.STDOUT,
+                                                         start_new_session=True)
+        return await asyncio.create_subprocess_exec(
+            "/bin/bash", "-lc", command, cwd=str(workdir), env=env,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True, preexec_fn=self._preexec(),
+        )
+
+    INSTALLABLE = {
+        "nmap": ("nmap", None, None), "git": ("git", None, None),
+        "gh": ("gh", None, None), "curl": ("curl", None, None),
+        "wget": ("wget", None, None), "zip": ("zip", None, None),
+        "unzip": ("unzip", None, None), "tar": ("tar", None, None),
+        "ffmpeg": ("ffmpeg", None, None), "tesseract": ("tesseract", "pytesseract", None),
+        "jq": ("jq", None, None), "python3": ("python", None, None),
+        "node": ("nodejs", None, None), "npm": ("npm", None, None),
+    }
+
+    @classmethod
+    def _install_commands(cls, tool: str) -> list[str]:
+        """Return real package-manager commands for a missing CLI (open-source first)."""
+        pkg = cls.INSTALLABLE
+        if tool not in pkg:
+            return []
+        sys_pkg, pip_pkg, npm_pkg = pkg[tool]
+        pm = (shutil.which("pkg") or shutil.which("apt-get") or shutil.which("apk")
+              or shutil.which("dnf") or shutil.which("pacman"))
+        out: list[str] = []
+        if pm:
+            name = os.path.basename(pm)
+            if name == "pkg":
+                out.append(f"yes | pkg install -y {sys_pkg}")
+            elif name == "apt-get":
+                out.append(f"DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq {sys_pkg}")
+            elif name == "apk":
+                out.append(f"apk add --no-cache {sys_pkg}")
+            elif name == "dnf":
+                out.append(f"dnf install -y {sys_pkg}")
+            elif name == "pacman":
+                out.append(f"pacman -Sy --noconfirm {sys_pkg}")
+        if pip_pkg and os.path.isfile(f"{config.ROOT}/.venv/bin/pip"):
+            out.append(f"{config.ROOT}/.venv/bin/pip install {pip_pkg}")
+        if npm_pkg:
+            out.append(f"npm install -g {npm_pkg}")
+        return out
+
+    @classmethod
+    def _is_missing_tool(cls, command: str) -> bool:
+        import shlex
+        try:
+            tokens = shlex.split(command or "")
+        except ValueError:
+            return False
+        if not tokens:
+            return False
+        first = os.path.basename(tokens[0])
+        return first in cls.INSTALLABLE and not shutil.which(first)
+
+    async def ensure_command(self, command: str, *, task_id: str | None = None,
+                             agent_id: str | None = None) -> dict:
+        """Detect the first missing CLI in a command and install it with the right PM."""
+        import re, shlex
+        tokens = shlex.split(command or "")
+        if not tokens:
+            return {"installed": False, "message": "Empty command"}
+        first = os.path.basename(tokens[0])
+        if shutil.which(first):
+            return {"installed": False, "message": f"{first} already available"}
+        candidates = self._install_commands(first)
+        if not candidates:
+            return {"installed": False, "message": f"No automatic installer for '{first}'"}
+        ok, reason = check_permission("execute")
+        if not ok:
+            return {"installed": False, "message": f"Installation blocked: {reason}"}
+        from app.core.events import events as _events
+        await _events.emit("runtime_install_start", f"Installing missing tool: {first}",
+                           run_id=task_id, agent=agent_id, tool=first, status="running",
+                           component="runtime")
+        last = ""
+        for cmd in candidates:
+            try:
+                r = await self.execute(cmd, timeout=min(600, int(getattr(config, "RUNTIME_INSTALL_TIMEOUT", 420))),
+                                       task_id=task_id, agent_id=agent_id)
+                last = f"{r.get('command')} -> exit {r.get('exit_code')}: {(r.get('error') or r.get('output') or '')[:300]}"
+                if r.get("exit_code") == 0 and (shutil.which(first) or first == "npm"):
+                    return {"installed": True, "tool": first,
+                            "message": f"Installed {first} via package manager", "detail": last}
+            except Exception as e:
+                last = str(e)[:300]
+        await _events.emit("runtime_install_error", f"Could not install {first}: {last[:200]}",
+                           run_id=task_id, agent=agent_id, tool=first, status="failed",
+                           component="runtime")
+        return {"installed": False, "tool": first, "message": f"Failed to install {first}", "detail": last}
+
+    @staticmethod
+    def isolation_report() -> dict:
+        docker = shutil.which("docker") or shutil.which("podman")
+        return {
+            "container_runtime": docker or "",
+            "container_enabled": bool(getattr(config, "RUNTIME_CONTAINER", False) and docker),
+            "container_image": getattr(config, "RUNTIME_CONTAINER_IMAGE", "python:3.12-slim"),
+            "workspace_jail": str(config.WORKSPACE_DIR),
+            "resource_limits": TerminalEngine._limits(),
+            "uploads_directory": "uploads",
+            "temp_directory": "temp",
+        }
 
 
 terminal = TerminalEngine()

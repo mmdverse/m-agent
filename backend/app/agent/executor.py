@@ -29,7 +29,13 @@ def _infer_args(tool_name: str, args: dict, description: str, request: str) -> d
         a.setdefault("query", text[:300])
     elif tool_name == "terminal_execute":
         m = re.search(r"`([^`]+)`", text)
-        a.setdefault("command", m.group(1) if m else text.strip().splitlines()[0][:800])
+        raw = m.group(1) if m else text.strip().splitlines()[0][:800]
+        # Never pass natural-language prose as a shell command. Planner descriptions
+        # with backticked exact commands are authoritative; otherwise let the model
+        # supply "command" via universal tool calling.
+        if not m and (not a.get("command")) and re.search(r"[\u0600-\u06FF]", raw):
+            raw = "true"
+        a.setdefault("command", raw)
     elif tool_name in ("open_url", "extract_page_content", "extract_links", "browser_navigate", "browser_download"):
         m = re.search(r"https?://[^\s)\]\"'<>]+", text)
         if m:
@@ -134,6 +140,8 @@ def _infer_expansion_args(tool_name: str, a: dict, text: str, ctx: dict, request
                          "document_compare", "media_probe", "audio_transcribe", "media_frames",
                          "ui_reconstruct", "image_compare", "file_read", "file_generate"):
             a["reference" if tool_name == "ui_reconstruct" else "path"] = paths[0]
+        elif tool_name == "file_extract":
+            a["archive_path"] = paths[0]
     if not paths and not any(k in a for k in ("path", "reference", "local_path", "url")):
         ext = ("png", "jpg", "jpeg", "webp") if tool_name in ("vision_analyze", "ocr_extract", "ui_reconstruct", "image_compare") else (
               ("mp3", "wav", "ogg", "m4a", "mp4", "webm") if tool_name in ("audio_transcribe", "media_probe", "media_frames") else
@@ -215,6 +223,10 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
     skill_block = "\n".join(f"- {s['id']}: {s['description'][:140]}" for s in skill_hints)
 
     allowed = agent.get("available_tools") or ["*"]
+    if allowed != ["*"]:
+        from app.runtime.manifest import access_tools as _uer_access
+        _all_ids = {t["id"] for t in tool_registry.list()}
+        allowed = list(dict.fromkeys(list(allowed) + _uer_access(agent_id, available=_all_ids)))
     with SessionLocal() as _db:
         _cm = _db.get(ModelConfig, selection.model.id) if selection and selection.model else None
         _model_overlay = str(getattr(_cm, "system_prompt", "") or (getattr(_cm, "capabilities", {}) or {}).get("system_prompt") or "")
@@ -226,6 +238,9 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
         permissions=ctx.get("credential_summary"),
     )
     system = compiled["text"]
+    system += ("\n\nUniversal Execution Runtime: all real tools listed for this agent are available "
+               "through one model-independent runtime. Native tool calls and canonical JSON tool calls "
+               "both execute the same real tools; never claim execution without a real tool result.")
     conv_block = conversation_recall_block(
         request, exclude_conversation_id=ctx.get("conversation_id"), limit=3
     )
@@ -286,6 +301,11 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
                                    {"role": "user", "content": parts}]
         except Exception:
             inline_messages = messages
+    if allowed and not tool_registry.openai_schemas(allowed):
+        # Heuristic placeholder steps (e.g. natural-language terminal requests)
+        # must still expose the full universal runtime catalog to the model.
+        from app.runtime.manifest import access_tools as _uer_access
+        allowed = list(dict.fromkeys(list(allowed) + _uer_access(agent_id)))
     tool_schemas = tool_registry.openai_schemas(allowed)
     max_calls = int((agent.get("resource_budget") or {}).get("max_tool_calls", 6))
     selection_reason = selection.reason
@@ -304,6 +324,8 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
             _prov = _db.get(Provider, model_candidate.provider_id)
             _mc = _db.get(ModelConfig, model_candidate.id)
             _caps = dict(_mc.capabilities or {}) if _mc else {}
+            from app.toolcall.mode import cached_mode
+            _probe_mode = cached_mode(_caps)
             client = get_client(_db, _prov)
         try:
             pending_delta = ""
@@ -336,6 +358,7 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
                 capabilities=_caps,
                 max_calls=max_calls, max_repairs=2,
                 temperature=temperature, max_tokens=max_tokens,
+                mode=(None if _mc is None else _probe_mode),
                 allowed_tools=allowed, run_id=run_id, agent_id=agent_id, ctx=ctx,
                 on_artifact=collect_artifact, on_stream=emit_delta, on_reasoning=emit_reasoning,
             )

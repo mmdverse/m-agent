@@ -1,6 +1,6 @@
 """Universal Tool Calling Engine: one canonical pipeline for every model and provider."""
 from __future__ import annotations
-import asyncio, json, uuid
+import asyncio, json, re, uuid
 from typing import Any
 from app.core.events import events
 from app.toolcall.adapter import adapter_for_client
@@ -60,7 +60,8 @@ class UniversalToolCallingEngine:
 
         max_calls = max(0, int(req.max_calls))
         max_repairs = max(0, int(req.max_repairs))
-        max_rounds = max(3, max_calls + max_repairs + 2)
+        # One tool round + one final-answer round per call is plenty; 6 calls = 13 rounds.
+        max_rounds = max(3, 2 * max_calls + max_repairs + 1)
         result = EngineResult(content="", tool_calls=[], method=mode, rounds=0, repairs=0)
 
         async def _call_registry(call: CanonicalToolCall) -> ToolExecution:
@@ -119,7 +120,10 @@ class UniversalToolCallingEngine:
                             content = str(obj["answer"])
                     except ValueError:
                         pass
-                if resp.issues and result.repairs < max_repairs and mode != ToolCallMode.NATIVE_OPENAI:
+                looks_like_tool_attempt = bool(content.strip().startswith(("{", "[", "<tool_call"))) or \
+                    bool(re.search(r"(?i)\btool_calls\b|\"tool\"|<tool_call", content))
+                if (resp.issues and looks_like_tool_attempt
+                        and result.repairs < max_repairs and mode != ToolCallMode.NATIVE_OPENAI):
                     result.repairs += 1
                     hint = resp.issues[0].hint or resp.issues[0].reason
                     messages.append({"role": "assistant", "content": content})

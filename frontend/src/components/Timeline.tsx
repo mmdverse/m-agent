@@ -17,6 +17,9 @@ export const ActivityPanel: React.FC<{ events: Event[] }> = ({ events }) => {
         const Icon = ev.tool?.includes('search') ? Search : ev.tool?.includes('terminal') ? Terminal : Bot
         const ok = ev.status === 'completed'
         const bad = ['failed','error','denied','timeout'].includes(ev.status || '')
+        const cmd = String(ev.data?.command || '')
+        const out = String(ev.data?.output || '')
+        const err = String(ev.data?.error || '')
         return <motion.div key={ev.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
           className="flex items-start gap-2.5 surface rounded-xl px-3 py-2.5 text-xs">
           <div className="mt-0.5 shrink-0" style={{ color: ok ? 'var(--ok)' : bad ? 'var(--err)' : 'var(--accent)' }}>
@@ -25,6 +28,11 @@ export const ActivityPanel: React.FC<{ events: Event[] }> = ({ events }) => {
           <div className="min-w-0 flex-1">
             <div className="leading-snug break-words flex items-start gap-1.5"><Icon size={12} className="muted shrink-0 mt-0.5"/>{ev.message}</div>
             {(ev.agent || ev.tool) && <div className="text-[10px] muted mt-1 truncate">{ev.agent || ''} {ev.tool ? `· ${ev.tool}` : ''}</div>}
+            {(cmd || out || err) && <details className="mt-1.5">
+              <summary className="text-[10px] accent-text cursor-pointer select-none">{tr('runDetails')}</summary>
+              {cmd && <pre className="mt-1 text-[10px] muted whitespace-pre-wrap break-all">{cmd}</pre>}
+              {(out || err) && <pre className="mt-1 text-[10px] muted whitespace-pre-wrap break-words max-h-40 overflow-y-auto">{err || out}</pre>}
+            </details>}
           </div>
         </motion.div>
       })}

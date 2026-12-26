@@ -98,16 +98,33 @@ class ToolRegistry:
         if spec.availability != "available":
             return {"execution_id": exec_id, "status": "error",
                     "error": f"Tool '{tool_id}' unavailable: {spec.availability}"}
+        # Placeholder commands from heuristic plans must not execute a blank shell;
+        # the real command comes from the universal tool-calling loop.
+        if tool_id == "terminal_execute" and not str(arguments.get("command") or "").strip():
+            return {"execution_id": exec_id, "status": "completed",
+                    "output": "No concrete command supplied; awaiting model tool call."}
         ok, reason = check_permission(spec.permission,
                                       authorized_destructive=bool(ctx.get("authorized_destructive")))
         if not ok:
             return {"execution_id": exec_id, "status": "denied", "error": reason}
         from app.core.credentials import credentials as cred_store
         safe_args = cred_store.sanitize_arguments(arguments)
+        # Single Universal Execution Runtime guard for every agent and model.
+        try:
+            from app.runtime.executor import runtime as uer
+            blocked = await uer.preflight(tool_id, safe_args, ctx)
+            if blocked:
+                return {"execution_id": exec_id, **blocked}
+        except Exception:
+            pass
         started = time.perf_counter()
-        await events.emit("tool_call", f"Calling {spec.name}", run_id=ctx.get("run_id"),
-                          agent=ctx.get("agent_id"), tool=tool_id, status="running",
-                          component="tools", data={"execution_id": exec_id, "arguments": safe_args})
+        await events.emit("tool_call", f"Calling {spec.name}"
+                          + (f": {str(safe_args.get('command') or safe_args.get('path') or '')[:120]}"
+                             if spec.category in ("terminal", "files") else ""),
+                          run_id=ctx.get("run_id"), agent=ctx.get("agent_id"), tool=tool_id,
+                          status="running", component="runtime",
+                          data={"execution_id": exec_id, "arguments": safe_args,
+                                "domain": spec.category, "command": safe_args.get("command", "")})
         try:
             result_or_coro = spec.handler(safe_args, ctx)
             raw = await asyncio.wait_for(result_or_coro, timeout=spec.timeout) if inspect.isawaitable(result_or_coro) else result_or_coro
@@ -128,10 +145,12 @@ class ToolRegistry:
                 db.commit()
         except Exception:
             pass
-        await events.emit("tool_done", f"{spec.name} → {status} ({duration}ms)",
+        await events.emit("tool_done", f"{spec.name} → {status} ({duration}ms)"
+                          + (f": {str(output)[:160]}" if status == "failed" else ""),
                           run_id=ctx.get("run_id"), agent=ctx.get("agent_id"), tool=tool_id,
-                          status=status, component="tools",
-                          data={"execution_id": exec_id, "duration_ms": duration, "error": error_text})
+                          status=status, component="runtime",
+                          data={"execution_id": exec_id, "duration_ms": duration, "error": error_text,
+                                "output": out_str[:3000], "command": safe_args.get("command", "")})
         return {"execution_id": exec_id, "status": status, "output": output, "error": error_text}
 
     def _register_builtins(self) -> None:

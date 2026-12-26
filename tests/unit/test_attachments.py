@@ -60,14 +60,14 @@ def test_image_data_urls_normalizes_jpeg_and_unusual_formats(clean_upload):
 @pytest.mark.parametrize("path,expected_tool", [
     ("uploads/photo.jpg", "vision_analyze"),
     ("uploads/report.xlsx", "document_read"),
-    ("uploads/archive.zip", "multimodal_understand"),
+    ("uploads/archive.zip", "file_extract"),
     ("uploads/song.mp3", "multimodal_understand"),
 ])
 def test_attached_file_is_auto_analyzed_without_path_in_message(path, expected_tool):
     plan = heuristic_plan("اینو بررسی کن", "general", {"max_steps": 14}, attachments=[path])
     tools = [s.get("tool_name") for s in plan]
     assert expected_tool in tools
-    assert any(s.get("args", {}).get("path") == path or s.get("args", {}).get("reference") == path
+    assert any(any(s.get("args", {}).get(k) == path for k in ("path", "reference", "archive_path"))
                for s in plan)
 
 

@@ -22,19 +22,30 @@ class ProviderAdapter:
 
 
 def json_protocol_prompt(tools: list[ToolDescriptor], mode: ToolCallMode) -> str:
-    compact = [t.compact() for t in tools]
+    """Compact, always-valid tool catalog for models without native tool calling."""
+    compact: list[dict] = []
+    size = 0
+    for t in tools:
+        entry = {"name": t.id, "description": t.description[:180],
+                 "parameters": (t.input_schema or {}).get("properties", {}),
+                 "required": (t.input_schema or {}).get("required", [])}
+        add = len(json.dumps(entry, ensure_ascii=False))
+        if size + add > 16000 and compact:
+            break
+        compact.append(entry)
+        size += add
     strict = "Output ONLY one valid JSON object, with no prose, no markdown fences, no commentary."
     if mode == ToolCallMode.TEXT_JSON:
-        strict += (" If you cannot produce JSON, wrap the JSON in ```json ... ``` or <tool_call>...</tool_call>."
+        strict += (" If you cannot produce plain JSON, use ```json ... ``` or <tool_call>...</tool_call>."
                    " You may call several tools at once by putting multiple entries in tool_calls.")
     return (
-        "UNIVERSAL TOOL CALLING PROTOCOL\n"
+        "UNIVERSAL TOOL CALLING PROTOCOL (model-independent)\n"
         + strict + "\n"
         "When a tool is needed respond with:\n"
         '{"tool_calls":[{"name":"<exact_tool_id>","arguments":{...}}]}\n'
         "When no tool is needed respond with:\n"
         '{"answer":"<final answer to the user>"}\n'
-        "Available tools (JSON Schema):\n" + json.dumps(compact, ensure_ascii=False)[:14000]
+        "Available tools:\n" + json.dumps(compact, ensure_ascii=False)
     )
 
 
@@ -147,7 +158,18 @@ class OpenAICompatibleAdapter(ProviderAdapter):
                     raise ModeUnsupported(mode, str(e)) from e
                 raise
         # Structured JSON / text JSON: canonical protocol via prompt, no native tools field
-        send_messages = _inject_protocol(messages, json_protocol_prompt(tools, mode))
+        # Protocol goes in the LAST user turn (not the system prompt) so models that
+        # follow only the most recent instruction actually emit canonical tool JSON.
+        protocol = json_protocol_prompt(tools, mode)
+        send_messages = [dict(m) for m in messages]
+        if send_messages and send_messages[-1].get("role") == "user":
+            _u = send_messages[-1]
+            _content = _u.get("content")
+            _u["content"] = ([{"type": "text", "text": protocol}, *_content]
+                             if isinstance(_content, list) else str(_content or "") + "\n\n" + protocol)
+            send_messages[-1] = _u
+        else:
+            send_messages.append({"role": "user", "content": protocol})
         if mode == ToolCallMode.STRUCTURED_JSON:
             payload_extra.setdefault("response_format", {"type": "json_object"})
             try:
