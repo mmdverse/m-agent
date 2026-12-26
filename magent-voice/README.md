@@ -41,8 +41,8 @@ python -m venv --system-site-packages .venv
 .venv/bin/pip install --no-deps -e . pathvalidate
 .venv/bin/magent-voice install
 .venv/bin/magent-voice models
+.venv/bin/magent-voice serve   # mic button + Orb service (keep running)
 .venv/bin/magent-voice say "سلام، من ام‌جنت هستم" --orb
-.venv/bin/magent-voice listen --orb
 ```
 
 Grant Termux microphone permission (`termux-setup-storage` / Android permission prompt).
@@ -62,11 +62,19 @@ Other Termux projects are untouched (isolated `.venv`, no global pip installs, n
 10. `magent_voice.bridge.MagentBridge` connects to m-agent Conversation/Memory/orchestrator via direct import or loopback-only HTTP.
 11. Orb sync: `VoiceEngine` emits `level` (0..1) events during speech and `listening` state during silence; feed `SignalOrb.level` in the front-end.
 
-## Integration with m-agent front-end
+## Chat-box mic button + Orb integration (already wired)
 
-`SignalOrb` (in `frontend/src/micro/SignalOrb.tsx`) accepts a `level` prop (0..1)
-that overrides its internal rhythm — connect the engine's `level` events to it,
-and `listening` events to its `state` prop for calm listening waves in silence.
+- `frontend/src/pages/ChatPage.tsx` passes `onDictate={onVoiceDictate}` to
+  `PromptBar`, which renders the **mic button inside the chat box**.
+- Pressing mic sends `{"cmd":"dictate"}` over loopback WS to `magent-voice serve`;
+  local VAD+STT returns `dictation_done`, ChatPage sends the transcript through
+  m-agent's normal `/conversations/chat` pipeline, then sends the assistant reply
+  back as `{"cmd":"speak", ...}` for local Piper TTS.
+- `frontend/src/micro/useVoiceOrb.ts` maps `level` (0..1 PCM amplitude, ~45 ms)
+  to `SignalOrb.level` for word-synced ripples and `listening` to calm waves in
+  silence. Pressing Stop or speaking during playback triggers instant barge-in.
+- **No cloud Web Speech API is used.** If `magent-voice serve` is not running,
+  the mic button shows a toast with the install/run command.
 
 ## Verification status
 Verified in the Linux x86_64 sandbox: model installation, VAD init, Whisper tiny

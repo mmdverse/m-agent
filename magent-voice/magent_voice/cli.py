@@ -28,6 +28,9 @@ def main(argv=None) -> int:
     p_listen.add_argument("--seconds", type=float, default=15.0)
     p_listen.add_argument("--orb", action="store_true", help="Broadcast events on loopback WS for SignalOrb")
     p_lex = sub.add_parser("lexicon", help="Print pronunciation lexicon")
+    p_serve = sub.add_parser("serve", help="Run local voice service for the chat-box mic button + Orb")
+    p_serve.add_argument("--auto-listen", action="store_true",
+                         help="Keep VAD listening continuously for hands-free barge-in")
 
     args = ap.parse_args(argv)
     if args.cmd == "install":
@@ -54,6 +57,17 @@ def main(argv=None) -> int:
             data = data[data.find(b"data", 12) + 8:]
         engine = VoiceEngine()
         print(engine.transcribe_pcm(data, profile=args.profile))
+    elif args.cmd == "serve":
+        engine = VoiceEngine(orb=True)
+        print("magent-voice local service on ws://127.0.0.1:"
+              f"{engine.cfg['bridge'].get('ws_port', 8766)}/voice-events", flush=True)
+        if args.auto_listen:
+            engine.start_listening()
+        try:
+            while True:
+                time.sleep(1)
+        except KeyboardInterrupt:
+            engine.stop_listening()
     elif args.cmd == "listen":
         engine = VoiceEngine(orb=args.orb, on_event=lambda e: print(f"[{e.kind}] {e.text}", flush=True))
         engine.start_listening()

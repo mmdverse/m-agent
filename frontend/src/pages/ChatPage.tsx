@@ -8,6 +8,7 @@ import { Card, Modal } from '../components/UI'
 import { Markdown } from '../components/Markdown'
 import { Orb } from '../animations/Orb'
 import PromptBar, { type PromptBarSource } from '../micro/PromptBar'
+import { useVoiceOrb } from '../micro/useVoiceOrb'
 import PixelCard from '../components/PixelCard'
 import { ActivityPanel, TaskTimeline } from '../components/Timeline'
 import type { Message } from '../types'
@@ -37,6 +38,8 @@ export const ChatPage: React.FC = () => {
   const fileRef = useRef<HTMLInputElement>(null)
   const uploadResolve = useRef<((files: string[]) => void) | null>(null)
   const busyRef = useRef(false)
+  const voice = useVoiceOrb()
+  const voiceOnRef = useRef(false)
 
 
   // Instant scroll in rAF: smooth scroll restarted per delta is a major source of chat stutter.
@@ -94,6 +97,10 @@ export const ChatPage: React.FC = () => {
       const c = await get(`/conversations/${res.conversation_id}`)
       setActiveConvId(res.conversation_id)
       setMessages(c.messages || [])
+      if (voiceOnRef.current) {
+        const reply = [...(c.messages || [])].reverse().find((m: any) => m.role === 'assistant')
+        if (reply?.content) voice.speak(reply.content)
+      }
       refreshConversations().catch(() => {})
     } catch (e: any) {
       toast(e.message, 'err')
@@ -104,7 +111,29 @@ export const ChatPage: React.FC = () => {
     }
   }
 
-  const stop = async () => { if (runId) await post(`/tasks/${runId}/stop`).catch(() => {}); setBusy(false); clearStream() }
+  // Chat-box mic button: local magent-voice VAD + STT (no cloud Web Speech API),
+  // then send transcript through m-agent's normal chat pipeline and speak the reply locally.
+  const onVoiceDictate = useCallback(async () => {
+    if (!voice.connected) {
+      toast(lang === 'fa'
+        ? 'موتور صوتی محلی اجرا نیست: magent-voice/install-termux.sh را اجرا کنید'
+        : 'Local voice engine not running: run magent-voice/install-termux.sh', 'err')
+      return ''
+    }
+    voice.stop()
+    const text = await voice.dictate()
+    if (text) {
+      voiceOnRef.current = true
+      send(text)
+    }
+    return '' // send() already added the transcript to chat; avoid duplicate draft text
+  }, [voice, lang, toast, send])
+
+  const stop = async () => {
+    voice.stop()
+    if (runId) await post(`/tasks/${runId}/stop`).catch(() => {})
+    setBusy(false); clearStream()
+  }
   const upload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0]; if (!f) return
     const fd = new FormData(); fd.append('file', f)
@@ -314,10 +343,13 @@ export const ChatPage: React.FC = () => {
             }}
             onStop={stop}
             onAttach={pickFile}
+            onDictate={onVoiceDictate}
             className="mx-auto"
           />
           <div className="hidden sm:flex items-center justify-between text-[10px] muted mt-1.5 px-1">
-            <span>m-agent · localhost · {tr('autonomy')}</span>
+            <span>m-agent · localhost · {voice.connected
+              ? (lang === 'fa' ? 'میکروفون محلی آماده · پاسخ صوتی با Orb' : 'Local mic ready · voice reply synced to Orb')
+              : tr('autonomy')}</span>
             <span>{lang === 'fa' ? 'Enter = خط جدید · ارسال با فلش' : 'Enter = newline · Send with arrow'}</span>
           </div>
         </div>

@@ -56,7 +56,9 @@ class VoiceEngine:
         self.orb_server = None
         if orb:
             from .orb import OrbEventServer
-            self.orb_server = OrbEventServer(int(self.cfg["bridge"].get("ws_port", 8766)))
+            self.orb_server = OrbEventServer(
+                int(self.cfg["bridge"].get("ws_port", 8766)),
+                on_command=self._on_orb_command)
             self.orb_server.start()
         if bridge is None and self.cfg["bridge"].get("auto_bridge", False):
             from .bridge import build_bridge
@@ -69,6 +71,29 @@ class VoiceEngine:
         self.on_event(ev)
         if self.orb_server:
             self.orb_server.emit(ev)
+
+    def _on_orb_command(self, cmd: dict) -> None:
+        """Handle commands from the chat-box mic button over loopback WS."""
+        action = cmd.get("cmd")
+        if action == "dictate":
+            try:
+                self.start_listening()
+                text = self.wait_for_utterance(
+                    timeout=float(self.cfg["termux"].get("record_timeout_seconds", 12)))
+            except Exception as exc:  # noqa: BLE001
+                self.emit("error", text=str(exc))
+                text = ""
+            finally:
+                self.stop_listening()
+            self.emit("dictation_done", text=text, data={"lang": detect_language(text) if text else ""})
+        elif action == "speak":
+            text = cmd.get("text") or ""
+            if text:
+                threading.Thread(target=self.speak, args=(text,), daemon=True).start()
+        elif action == "stop":
+            self._barge.set()
+            self.speaker.stop()
+            self.emit("interrupted", text="stop")
 
     def vad(self):
         if self._vad is None:

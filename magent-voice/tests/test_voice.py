@@ -180,3 +180,44 @@ def test_orb_event_server_loopback():
         c.close()
     finally:
         srv.stop()
+
+
+def test_orb_ws_chatbox_mic_commands():
+    """Chat-box mic button commands over loopback WS drive dictate + speak events."""
+    import base64, os, socket, struct
+    from magent_voice.engine import VoiceEngine
+    from magent_voice.orb import OrbEventServer
+
+    e = VoiceEngine(orb=False)
+    e.start_listening = lambda: e.emit("listening", text="listening")
+    e.stop_listening = lambda: None
+    e.wait_for_utterance = lambda timeout=15.0: "قیمت بیت کوین را چک کن"
+    srv = OrbEventServer(port=18778, on_command=e._on_orb_command)
+    e.orb_server = srv
+    srv.start()
+    try:
+        c = socket.create_connection(("127.0.0.1", 18778), timeout=3)
+        key = base64.b64encode(os.urandom(16)).decode()
+        c.sendall((f"GET /voice-events HTTP/1.1\r\nHost: 127.0.0.1:18778\r\n"
+                   f"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                   f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+        assert b"101 Switching Protocols" in c.recv(1024)
+        for cmd in ({"cmd": "dictate"}, {"cmd": "speak", "text": "سلام"}):
+            raw = json.dumps(cmd, ensure_ascii=False).encode()
+            mask = os.urandom(4)
+            masked = bytes(b ^ mask[i % 4] for i, b in enumerate(raw))
+            c.sendall(bytes([0x81, 0x80 | len(raw)]) + mask + masked)
+        got = b""
+        for _ in range(8):
+            c.settimeout(2)
+            try:
+                got += c.recv(4096)
+            except socket.timeout:
+                break
+            if b"dictation_done" in got and b"speaking" in got:
+                break
+        assert b"dictation_done" in got and "قیمت بیت کوین".encode() in got
+        assert b"speaking" in got
+        c.close()
+    finally:
+        srv.stop()

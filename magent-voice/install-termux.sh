@@ -34,6 +34,7 @@ echo "[5/6] Download local models once (offline afterwards)"
 echo "[6/6] Quick offline check"
 .venv/bin/magent-voice say "سلام من ام جنت هستم" || true
 
-echo "Done. Test with:"
+echo "Done. Start the local voice service (needed for the chat-box mic button + Orb):"
+echo "  .venv/bin/magent-voice serve"
+echo "Or one-shot test:"
 echo "  .venv/bin/magent-voice say 'سلام، من ام‌جنت هستم' --orb"
-echo "  .venv/bin/magent-voice listen --orb"
