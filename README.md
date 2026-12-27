@@ -181,3 +181,8 @@ never guessed by the model:
 Fast-path model calls use the full hard 5s turn budget (not a 1.8s cut), with prompt
 layers cached and warmed at startup; healthy providers with real network latency return
 their answer, and only a genuine >5s overflow emits partial answer + `[budget_fallback]`.
+
+No artificial 2s/5s/12s cutoff interrupts provider calls: `M_AGENT_TURN_BUDGET_S=0`
+(unlimited) by default, fast path / planner / recovery use the provider adapter's own
+network timeout (`advanced.timeout`, default 30s). The fast `<2s` CI assertion is an
+offline performance check with a mock provider, not a runtime deadline.

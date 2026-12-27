@@ -49,7 +49,7 @@ def test_fast_path_invariant_salam_and_two_plus_two(client, monkeypatch, message
         assert task["plan"]["method"] == "fast_path"
         assert "decomposition" not in (task["plan"] or {})
         assert wall < 2.0, f"fast path took {wall:.2f}s"
-        assert uer_metrics.TURN_BUDGET_S <= 5.0
+        assert uer_metrics.TURN_BUDGET_S == 0.0  # no artificial model-call cutoff
         # pre_call / post_call local, planner / probe / ladder skipped.
         lines = [json.loads(l) for l in open(config.DATA_DIR / "logs" / "policy.jsonl") if l.strip()]
         pre = [r for r in lines if r.get("event") == "policy_turn" and r.get("run_id") == run["run_id"]][-1]
@@ -331,21 +331,35 @@ def test_healthy_slow_provider_not_cut_by_fast_path_cap(client, monkeypatch):
         prov.close()
 
 
-def test_fast_path_real_overflow_returns_fallback_without_waiting(client, monkeypatch):
-    """Hard 5s budget: genuine >5s provider overflow answers with fallback, no hung request."""
+def test_fast_path_has_no_artificial_model_timeout(client, monkeypatch):
+    """No 2s/5s cutoff on model calls: a slow but healthy 6s provider returns its real answer."""
     monkeypatch.delenv("M_AGENT_POLICY_ENABLED", raising=False)
     monkeypatch.setattr(config, "POLICY_ENABLED", True, raising=False)
-    prov = _ScriptedProvider(["Hello!"], delay=7.0)
+    prov = _ScriptedProvider(["Hello from slow provider!"], delay=6.0)
     try:
         mid, pid = _register(client, prov.url)
+        before = len(prov.calls)
         t0 = time.perf_counter()
         run = client.post("/api/conversations/chat", json={
             "message": "Hi", "model_id": mid, "auto_model": False}).json()
-        task = _wait(client, run["run_id"], timeout=10.0)
+        task = _wait(client, run["run_id"], timeout=20.0)
         wall = time.perf_counter() - t0
-        assert task["status"] == "completed"
-        assert "پاسخ آماده نشد" in str(task["result"]) or "[budget_fallback]" in str(task["result"])
-        assert wall < 5.8, f"overflow waited too long: {wall:.2f}s"
+        assert task["status"] == "completed", task.get("error")
+        assert len(prov.calls) - before == 1
+        assert "Hello from slow provider!" in str(task["result"])
+        assert "پاسخ آماده نشد" not in str(task["result"])
+        assert "[budget_fallback]" not in str(task["result"])
+        assert wall >= 6.0 and wall < 15.0  # wait for provider, no artificial 5s cut
         client.delete(f"/api/providers/{pid}")
     finally:
         prov.close()
+
+
+def test_no_artificial_model_call_timeouts():
+    """User correction: no 2s/5s/12s cutoff may interrupt a healthy provider call."""
+    import inspect
+    from app.agent import executor, orchestrator, planner
+    assert uer_metrics.TURN_BUDGET_S == 0.0  # unlimited by default
+    assert "wait_for(client.chat" not in inspect.getsource(planner)
+    assert "fast_path_budget_overflow" not in inspect.getsource(orchestrator)
+    assert "timeout=_rem" not in inspect.getsource(executor)

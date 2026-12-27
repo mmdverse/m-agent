@@ -240,14 +240,6 @@ class Orchestrator:
                                        "title": "Synthesize greeting", "description": req.message,
                                        "agent_id": "general_agent", "tool_name": None,
                                        "depends_on": [], "parallel_group": None}]}
-                elif not budget.can_spend("plan", 0.5):
-                    # Hard budget cut: deterministic single-step fallback, no planner call.
-                    logger.warning("plan_skipped_budget run_id=%s remaining=%.2f", run_id, budget.remaining())
-                    plan = {"task_type": brain["intent"]["task_type"], "method": "budget_cut",
-                            "steps": [{"id": "step-budget-" + run_id, "order_index": 0,
-                                       "title": "Synthesize verified answer", "description": req.message,
-                                       "agent_id": "general_agent", "tool_name": None,
-                                       "depends_on": [], "parallel_group": None}]}
                 else:
                     cred_bundle = credentials.get(run_id, req.conversation_id)
                     cred_summary = cred_bundle.sanitized_summary() if cred_bundle else {}
@@ -256,7 +248,7 @@ class Orchestrator:
                                              project_id=req.project_id, run_id=run_id,
                                              credential_summary=cred_summary,
                                              attachments=req.attachments,
-                                             timeout_s=min(12.0, budget.remaining()))
+                                             timeout_s=12.0)
                 uer_metrics.record_stage("plan", (time.perf_counter() - _plan_started) * 1000)
                 plan["brain"] = {k: v for k, v in brain.items() if k != "compiled_system_prompt"}
                 step_dicts = plan["steps"]
@@ -322,38 +314,9 @@ class Orchestrator:
                     for s in ready:
                         s["depends_on"] = []
                 # Independent steps with same parallel_group or no deps run concurrently
-                if _precompiled.get("fast_path"):
-                    # Clause 2: hard 5s budget; fast providers (<2s) finish naturally,
-                    # slower healthy providers still get their answer within the budget.
-                    # Overflow = existing/partial answer + fallback, never indefinite waiting.
-                    try:
-                        await asyncio.wait_for(
-                            asyncio.gather(*(run_one(s) for s in ready), return_exceptions=False),
-                            timeout=max(0.2, min(budget.budget_s - 0.2, budget.remaining())))
-                    except asyncio.TimeoutError:
-                        logger.warning("fast_path_budget_overflow run_id=%s", run_id)
-                        budget.cut.append("fast_path")
-                        ctx["fast_path_fallback"] = True
-                        partial = str(ctx["_counters"].get("streamed") or "").strip()
-                        fallback = (partial + "\n[budget_fallback] پاسخ ناقص؛ بودجه‌ی ۵ ثانیه به پایان رسید."
-                                    if partial else "پاسخ آماده نشد؛ لطفاً دوباره تلاش کنید.")
-                        for s in ready:
-                            results[s["id"]] = {
-                                "title": "Fallback", "status": "completed", "content": fallback,
-                                "output": fallback, "error": "", "verified": True,
-                                "verification_reason": "Hard 5s fast-path budget overflow fallback",
-                                "model_used": None, "selection_reason": "", "fallback_reason": "turn_budget",
-                                "artifact_type": _precompiled.get("artifact_type", "answer"),
-                            }
-                            with SessionLocal() as _db:
-                                _step = _db.get(TaskStep, s["id"])
-                                if _step:
-                                    _step.status = "completed"
-                                    _step.result = fallback
-                                    _db.commit()
-                            pending.pop(s["id"], None)
-                else:
-                    await asyncio.gather(*(run_one(s) for s in ready), return_exceptions=False)
+                # No artificial per-turn cutoff on model calls (user correction):
+                # provider network timeout is owned by the provider adapter.
+                await asyncio.gather(*(run_one(s) for s in ready), return_exceptions=False)
 
             step_results = [results[s["id"]] for s in step_dicts if s["id"] in results]
             final_content = ""
@@ -373,8 +336,6 @@ class Orchestrator:
                     break
             if _precompiled.get("fast_path"):
                 # Clause 2: exactly one model call, no second synthesis call.
-                final_content = final_content or ("پاسخ آماده نشد؛ لطفاً دوباره تلاش کنید."
-                                                  if ctx.get("fast_path_fallback") else "")
                 final_content = final_content or str(ctx["_counters"].get("streamed") or "").strip()
             def _looks_like_log(text: str) -> bool:
                 t = (text or "").strip()
@@ -441,7 +402,7 @@ class Orchestrator:
             post = ({"detected": False, "class": "none", "cleaned_text": final_content}
                     if raw_mode else await post_call(run_id=run_id, text=final_content))
             refused = bool(post.get("detected")) and post.get("class") not in (None, "none")
-            if refused and budget.can_spend("ladder", 0.05):
+            if refused:
                 with SessionLocal() as _db:
                     _m = _db.get(ModelConfig, task.selected_model) if task.selected_model else None
                     _p = _db.get(__import__("app.database.models", fromlist=["Provider"]).Provider,
@@ -451,7 +412,7 @@ class Orchestrator:
                     ladder = await run_ladder(
                         run_id=run_id, text=final_content, message=req.message,
                         client=ladder_client, model_id=_m.model_id,
-                        budget_s=max(0.1, budget.remaining()),
+                        budget_s=float(getattr(config, "RUNTIME_MAX_WALL_CLOCK_S", 3600)),
                     )
                     final_content = ladder.get("text") or final_content
             elif post.get("cleaned_text") and not post.get("detected"):

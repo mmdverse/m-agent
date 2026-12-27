@@ -334,10 +334,11 @@ async def create_plan(request: str, *, selection, task_type: str = "",
                        + ", ".join(attachments[:8]))
         try:
             client = get_client(__import__("app.database.models", fromlist=["SessionLocal"]).SessionLocal(), provider)
-            reply = await asyncio.wait_for(client.chat(model.model_id, [
+            # No artificial planner timeout: provider adapter owns the network timeout.
+            reply = await client.chat(model.model_id, [
                 {"role": "system", "content": "You output strict JSON only, no markdown fences."},
                 {"role": "user", "content": prompt},
-            ], temperature=0.1, max_tokens=8192), timeout=timeout_s)
+            ], temperature=0.1, max_tokens=8192)
             text = (reply.get("content") or "").strip()
             text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
             m = re.search(r"\{.*\}", text, re.S)

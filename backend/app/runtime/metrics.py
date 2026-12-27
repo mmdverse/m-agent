@@ -20,13 +20,14 @@ LATENCY_FILE = config.DATA_DIR / "runtime_latency.json"
 KEYS = ("askRate", "refusalRate", "stubRate", "formatViolationRate", "legalityHedgeRate")
 STAGES = ("resolve", "compile", "plan", "probe", "first_token", "total")
 
-# Hard per-turn decision budget (model/policy stages, excludes real tool execution
-# which is governed separately by max_wall_clock_s = 3600).
+# Local decision-stage budget only. 0 = unlimited (default): real providers can be
+# slow, so no artificial per-turn cutoff may ever interrupt an in-flight model call.
+# Provider network timeout comes from the provider's own `advanced.timeout` (default 30s).
 try:
     import os
-    TURN_BUDGET_S = max(0.5, float(os.getenv("M_AGENT_TURN_BUDGET_S", "5.0")))
+    TURN_BUDGET_S = max(0.0, float(os.getenv("M_AGENT_TURN_BUDGET_S", "0")))
 except Exception:
-    TURN_BUDGET_S = 5.0
+    TURN_BUDGET_S = 0.0
 
 
 class TurnBudget:
@@ -39,13 +40,15 @@ class TurnBudget:
         self.cut: list[str] = []
 
     def remaining(self) -> float:
+        if self.budget_s <= 0:
+            return float("inf")
         return max(0.0, self.deadline - time.perf_counter())
 
     def expired(self) -> bool:
-        return self.remaining() <= 0.0
+        return self.budget_s > 0 and self.remaining() <= 0.0
 
     def can_spend(self, stage: str, min_s: float = 0.05) -> bool:
-        if self.remaining() >= min_s:
+        if self.budget_s <= 0 or self.remaining() >= min_s:
             return True
         if stage not in self.cut:
             self.cut.append(stage)
@@ -226,6 +229,7 @@ class MetricsStore:
             "latency": self.latency(),
             "policy": self.policy_stats(),
             "turn_budget_s": TURN_BUDGET_S,
+            "turn_budget_unlimited": TURN_BUDGET_S <= 0,
             "turns": turns,
             "by_path": {
                 "model_calls_per_turn": round(all_calls / max(1, all_t), 4),

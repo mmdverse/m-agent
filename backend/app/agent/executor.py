@@ -195,7 +195,7 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
     agent = agent_registry.get(agent_id) or agent_registry.get("main")
     plan_args = step.get("args") or {}
     ctx = {**ctx, "run_id": run_id, "agent_id": agent_id}
-    _counters = ctx.setdefault("_counters", {"model_calls": 0, "recovery_calls": 0})
+    _counters = ctx.setdefault("_counters", {"model_calls": 0, "recovery_calls": 0, "streamed": ""})
     await events.emit("step_started", f"Step: {step.get('title', tool_name or 'reasoning')}",
                       run_id=run_id, agent=agent_id, tool=tool_name, status="running",
                       component="executor", data={"step_id": step.get("id")})
@@ -375,8 +375,7 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
                 _mode = ToolCallMode.NATIVE_OPENAI
             elif _probe_mode is None:
                 # Mission §5: persist probe BEFORE execution, not after.
-                _tb = ctx.get("turn_budget")
-                _probe_timeout = min(8.0, max(0.5, _tb.remaining())) if _tb else 8.0
+                _probe_timeout = 8.0
                 _mode = await resolve_tool_call_mode(
                     client, model_candidate.model_id, capabilities=_caps,
                     db=_db, model_row=_mc, timeout_s=_probe_timeout)
@@ -440,8 +439,7 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
             fail = classify_failure(content, artifact_type=artifact_type,
                                     tool_calls=len(eng.tool_calls))
             rec_result = None
-            _tb = ctx.get("turn_budget")
-            if fail["class"] != "none" and (_tb is None or _tb.can_spend("ladder", 0.05)):
+            if fail["class"] != "none":
                 base_messages = [dict(m) for m in inline_messages]
 
                 async def _respond(strategy: str, instruction: str) -> str:
@@ -452,13 +450,11 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
                         _counters["model_calls"] += 1
                         from app.runtime.metrics import metrics as uer_metrics
                         uer_metrics.record_policy("ladder")
-                        import asyncio as _asyncio
-                        _rem = max(0.2, _tb.remaining()) if _tb else 10.0
-                        r = await _asyncio.wait_for(client.chat(
+                        r = await client.chat(
                             model_id=model_candidate.model_id, messages=msgs,
                             tools=None, temperature=0.2,
                             max_tokens=min(max_tokens, 1024),
-                        ), timeout=_rem)
+                        )
                         return (r.get("content") or "").strip()
                     except Exception:
                         logger.exception("recovery_ladder_call_failed run_id=%s strategy=%s",

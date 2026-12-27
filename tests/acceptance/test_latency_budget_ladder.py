@@ -302,7 +302,15 @@ def test_stage_p50_p95_and_hard_budget():
     lat = uer_metrics.latency()
     assert set(lat) == {"resolve", "compile", "plan", "probe", "first_token", "total"}
     assert lat["total"]["p50_ms"] <= lat["total"]["p95_ms"]
-    b = TurnBudget(0.0)
+    # Default runtime budget is unlimited (no artificial cutoff on real providers).
+    assert uer_metrics.report()["turn_budget_s"] == 0.0
+    assert uer_metrics.report()["turn_budget_unlimited"] is True
+    unlimited = TurnBudget()
+    assert not unlimited.expired() and unlimited.can_spend("probe")
+    # Explicit opt-in budget (env) still supports deterministic local-stage cuts.
+    b = TurnBudget(0.001)
+    import time as _time
+    _time.sleep(0.01)
     assert b.expired() and not b.can_spend("probe") and "probe" in b.cut
 
 

@@ -92,3 +92,14 @@ prompt layer reads (`lru_cache`) and warm prompt/tool schemas at startup, and on
 genuine >5s overflow return any streamed partial answer plus `[budget_fallback]` instead
 of discarding it. Regression probes: `test_healthy_slow_provider_not_cut_by_fast_path_cap`
 (2.2s provider → real answer) and `test_fast_path_real_overflow_returns_fallback_without_waiting`.
+
+### User correction — no artificial latency cutoff on provider calls (overrides clause 2 cut)
+None of the real providers answer in 2s or 5s. Removed **every** artificial per-turn /
+fast-path / planner / recovery timeout that could interrupt a healthy provider response:
+`M_AGENT_TURN_BUDGET_S` defaults to `0` (unlimited), fast path has no `wait_for`, planner
+and recovery call `client.chat` directly. Network timeout is owned solely by the provider
+adapter (`advanced.timeout`, default 30s). `<2s` / `<5s` assertions remain **offline CI
+performance checks with a local mock provider**, never runtime cutoffs. Stage p50/p95
+are observability only. Probe timeout (8s) and `idle_budget` (60s no-output watchdog for
+detached jobs) are unchanged. Regression probes: `test_fast_path_has_no_artificial_model_timeout`
+(6s healthy provider → real answer), `test_no_artificial_model_call_timeouts`.
