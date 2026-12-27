@@ -177,3 +177,7 @@ never guessed by the model:
 
 `npm run verify` gates all clauses including the 16-probe clause 18 suite
 (`tests/acceptance/test_clause18_gate.py`); no merge before it is green.
+
+Fast-path model calls use the full hard 5s turn budget (not a 1.8s cut), with prompt
+layers cached and warmed at startup; healthy providers with real network latency return
+their answer, and only a genuine >5s overflow emits partial answer + `[budget_fallback]`.

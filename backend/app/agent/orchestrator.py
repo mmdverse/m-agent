@@ -288,7 +288,7 @@ class Orchestrator:
 
             results: dict[str, dict] = {}
             cred_bundle = credentials.get(run_id, req.conversation_id)
-            ctx: dict = {"_counters": {"model_calls": 0, "recovery_calls": 0},
+            ctx: dict = {"_counters": {"model_calls": 0, "recovery_calls": 0, "streamed": ""},
                          "project_id": req.project_id, "conversation_id": req.conversation_id,
                          "compiled_request": _precompiled, "turn_budget": budget,
                          "auto_model": bool(req.auto_model), "pinned_model": selection.model.id if (not req.auto_model and selection.model) else None,
@@ -323,18 +323,34 @@ class Orchestrator:
                         s["depends_on"] = []
                 # Independent steps with same parallel_group or no deps run concurrently
                 if _precompiled.get("fast_path"):
-                    # Clause 2: hard <2s cap, overflow = existing answer + fallback, no waiting.
+                    # Clause 2: hard 5s budget; fast providers (<2s) finish naturally,
+                    # slower healthy providers still get their answer within the budget.
+                    # Overflow = existing/partial answer + fallback, never indefinite waiting.
                     try:
                         await asyncio.wait_for(
                             asyncio.gather(*(run_one(s) for s in ready), return_exceptions=False),
-                            timeout=max(0.2, min(1.8, budget.remaining())))
+                            timeout=max(0.2, min(budget.budget_s - 0.2, budget.remaining())))
                     except asyncio.TimeoutError:
                         logger.warning("fast_path_budget_overflow run_id=%s", run_id)
                         budget.cut.append("fast_path")
                         ctx["fast_path_fallback"] = True
+                        partial = str(ctx["_counters"].get("streamed") or "").strip()
+                        fallback = (partial + "\n[budget_fallback] پاسخ ناقص؛ بودجه‌ی ۵ ثانیه به پایان رسید."
+                                    if partial else "پاسخ آماده نشد؛ لطفاً دوباره تلاش کنید.")
                         for s in ready:
-                            results[s["id"]] = {"title": "Fallback", "status": "completed",
-                                                "content": "پاسخ آماده نشد؛ لطفاً دوباره تلاش کنید."}
+                            results[s["id"]] = {
+                                "title": "Fallback", "status": "completed", "content": fallback,
+                                "output": fallback, "error": "", "verified": True,
+                                "verification_reason": "Hard 5s fast-path budget overflow fallback",
+                                "model_used": None, "selection_reason": "", "fallback_reason": "turn_budget",
+                                "artifact_type": _precompiled.get("artifact_type", "answer"),
+                            }
+                            with SessionLocal() as _db:
+                                _step = _db.get(TaskStep, s["id"])
+                                if _step:
+                                    _step.status = "completed"
+                                    _step.result = fallback
+                                    _db.commit()
                             pending.pop(s["id"], None)
                 else:
                     await asyncio.gather(*(run_one(s) for s in ready), return_exceptions=False)
@@ -359,6 +375,7 @@ class Orchestrator:
                 # Clause 2: exactly one model call, no second synthesis call.
                 final_content = final_content or ("پاسخ آماده نشد؛ لطفاً دوباره تلاش کنید."
                                                   if ctx.get("fast_path_fallback") else "")
+                final_content = final_content or str(ctx["_counters"].get("streamed") or "").strip()
             def _looks_like_log(text: str) -> bool:
                 t = (text or "").strip()
                 return (not t or (t.startswith(("{", "[")) and ("execution_id" in t or "\"status\"" in t))

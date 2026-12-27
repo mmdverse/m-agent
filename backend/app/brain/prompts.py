@@ -5,6 +5,7 @@ Memory Instructions, Task-specific Instructions (+ optional Agent and Model over
 No credentials, keys or secrets are ever read from or written into prompt layers.
 """
 from __future__ import annotations
+from functools import lru_cache
 import hashlib
 import json
 import re
@@ -75,6 +76,7 @@ def get_manifest(version: str | None = None) -> dict[str, Any]:
     return manifest
 
 
+@lru_cache(maxsize=256)
 def _layer_text(version: str, name: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9._/-]+\.md", name):
         raise ValueError("invalid layer path")

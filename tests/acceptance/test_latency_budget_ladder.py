@@ -30,7 +30,7 @@ class _ScriptedProvider:
     """Thread-safe local OpenAI-compatible provider with a call counter."""
 
     def __init__(self, responses: list[str] | None = None, *, responder=None,
-                 capture_headers: list[dict] | None = None):
+                 capture_headers: list[dict] | None = None, delay: float = 0.0):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         import threading
         outer = self
@@ -38,6 +38,7 @@ class _ScriptedProvider:
         self.responses = list(responses or [])
         self.responder = responder
         self.capture_headers = capture_headers
+        self.delay = float(delay)
         self._lock = threading.Lock()
 
         class Handler(BaseHTTPRequestHandler):
@@ -55,6 +56,8 @@ class _ScriptedProvider:
             def do_POST(self):
                 n = int(self.headers.get("content-length", "0"))
                 payload = json.loads(self.rfile.read(n).decode("utf8"))
+                if outer.delay:
+                    time.sleep(outer.delay)
                 with outer._lock:
                     outer.calls.append(payload)
                     if outer.capture_headers is not None:

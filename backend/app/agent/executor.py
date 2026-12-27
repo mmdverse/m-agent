@@ -394,6 +394,7 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
                     first_token["recorded"] = True
                     uer_metrics.record_stage("first_token", (time.perf_counter() - started) * 1000)
                 pending_delta += piece
+                _counters["streamed"] += piece
                 if len(pending_delta) >= 24:
                     await events.emit("stream_delta", pending_delta, run_id=run_id,
                                       agent=agent_id, status="streaming", component="provider",

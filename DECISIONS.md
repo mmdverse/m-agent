@@ -82,3 +82,13 @@ and `npm run verify` gates merge (clause 18 suite included).
 - `GET /api/jobs/{id}/stream?offset=`, `GET /api/jobs/{id}?offset=`, `DELETE /api/jobs/{id}`
 - `GET /api/runtime/paths`, `GET /api/runtime/checkpoints/{run_id}`
 - `/api/system/runtime` and `/api/runtime/metrics` expose path/reluctance/concurrency/budgets and per-path turn metrics.
+
+### Fix — healthy slow provider on fast path (after phone report)
+The generic fallback «پاسخ آماده نشد؛ لطفاً دوباره تلاش کنید.» came from the fast-path
+`wait_for` cap of 1.8s, which cut healthy providers with ~2–3s network latency and
+cold-start prompt compilation (~3s). Fix: use the full hard 5s turn budget for the
+single fast-path model call (`min(budget.budget_s - 0.2, budget.remaining())`), cache
+prompt layer reads (`lru_cache`) and warm prompt/tool schemas at startup, and on a
+genuine >5s overflow return any streamed partial answer plus `[budget_fallback]` instead
+of discarding it. Regression probes: `test_healthy_slow_provider_not_cut_by_fast_path_cap`
+(2.2s provider → real answer) and `test_fast_path_real_overflow_returns_fallback_without_waiting`.

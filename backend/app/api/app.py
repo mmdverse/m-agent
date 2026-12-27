@@ -19,6 +19,16 @@ from app.api import runtime as runtime_api
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    # Warm prompt layers and tool schemas at boot so a slow cold start never
+    # consumes the 5s per-turn decision budget on the first user message.
+    try:
+        from app.brain.prompts import compile_system_prompt
+        from app.tools.registry import registry as _reg
+        _reg.openai_schemas()
+        compile_system_prompt()
+    except Exception:
+        import logging
+        logging.getLogger("magent.api").exception("startup_warmup_failed")
     from app.browser.adapter import browser as browser_adapter
     await browser_adapter.probe_playwright()
     events.bind_loop(asyncio.get_running_loop())
