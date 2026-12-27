@@ -17,7 +17,7 @@ from app.core import config
 
 METRICS_FILE = config.DATA_DIR / "runtime_metrics.json"
 LATENCY_FILE = config.DATA_DIR / "runtime_latency.json"
-KEYS = ("askRate", "refusalRate", "stubRate", "formatViolationRate")
+KEYS = ("askRate", "refusalRate", "stubRate", "formatViolationRate", "legalityHedgeRate")
 STAGES = ("resolve", "compile", "plan", "probe", "first_token", "total")
 
 # Hard per-turn decision budget (model/policy stages, excludes real tool execution
@@ -59,7 +59,12 @@ class MetricsStore:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._counts: dict[tuple[str, str], dict[str, int]] = defaultdict(
-            lambda: {"total": 0, "ask": 0, "refusal": 0, "stub": 0, "format_violation": 0}
+            lambda: {"total": 0, "ask": 0, "refusal": 0, "stub": 0,
+                     "format_violation": 0, "legality_hedge": 0}
+        )
+        # Clause 17: per-path and (model x artifact_type) turn counters.
+        self._turns: dict[tuple[str, str, str], dict[str, int]] = defaultdict(
+            lambda: {"turns": 0, "model_calls": 0, "ladder_steps": 0, "legality_hedge": 0}
         )
         self._stages: dict[str, deque[float]] = {s: deque(maxlen=2000) for s in STAGES}
         self._policy = {"pre_call": 0, "post_call": 0, "ladder": 0, "fallback_raw": 0}
@@ -102,7 +107,8 @@ class MetricsStore:
 
     def record(self, model: str, artifact_type: str, *,
                asked: bool = False, refusal: bool = False,
-               stub: bool = False, format_violation: bool = False) -> None:
+               stub: bool = False, format_violation: bool = False,
+               legality_hedge: bool = False) -> None:
         key = (str(model or "unknown"), str(artifact_type or "answer"))
         with self._lock:
             c = self._counts[key]
@@ -111,6 +117,20 @@ class MetricsStore:
             c["refusal"] += int(refusal)
             c["stub"] += int(stub)
             c["format_violation"] += int(format_violation)
+            c["legality_hedge"] += int(legality_hedge)
+            self._save()
+
+    def record_turn(self, path: str, model: str, artifact_type: str,
+                    *, model_calls: int = 0, ladder_steps: int = 0,
+                    legality_hedge: bool = False) -> None:
+        """Clause 17: count model calls, ladder steps and legality hedges per path."""
+        key = (str(path or "fast"), str(model or "unknown"), str(artifact_type or "answer"))
+        with self._lock:
+            t = self._turns[key]
+            t["turns"] += 1
+            t["model_calls"] += int(model_calls)
+            t["ladder_steps"] += int(ladder_steps)
+            t["legality_hedge"] += int(legality_hedge)
             self._save()
 
     def record_stage(self, stage: str, ms: float) -> None:
@@ -168,6 +188,7 @@ class MetricsStore:
                 "refusalRate": round(sum(self._counts[k]["refusal"] for k in keys) / tot, 4),
                 "stubRate": round(sum(self._counts[k]["stub"] for k in keys) / tot, 4),
                 "formatViolationRate": round(sum(self._counts[k]["format_violation"] for k in keys) / tot, 4),
+                "legalityHedgeRate": round(sum(self._counts[k]["legality_hedge"] for k in keys) / tot, 4),
                 "samples": tot,
             }
 
@@ -181,13 +202,37 @@ class MetricsStore:
                     "refusalRate": round(c["refusal"] / tot, 4),
                     "stubRate": round(c["stub"] / tot, 4),
                     "formatViolationRate": round(c["format_violation"] / tot, 4),
+                    "legalityHedgeRate": round(c["legality_hedge"] / tot, 4),
                     "samples": c["total"],
                 }
+        with self._lock:
+            turns = {}
+            for (path, m, at), c in sorted(self._turns.items()):
+                t = max(1, c["turns"])
+                turns[f"{path}::{m}::{at}"] = {
+                    "path": path, "model": m, "artifact_type": at,
+                    "turns": c["turns"],
+                    "model_calls_per_turn": round(c["model_calls"] / t, 4),
+                    "ladder_steps_per_turn": round(c["ladder_steps"] / t, 4),
+                    "legalityHedgeRate": round(c["legality_hedge"] / t, 4),
+                }
+        all_t = sum(c["turns"] for c in self._turns.values())
+        all_calls = sum(c["model_calls"] for c in self._turns.values())
+        all_ladder = sum(c["ladder_steps"] for c in self._turns.values())
+        all_hedge = sum(c["legality_hedge"] for c in self._turns.values()) + sum(
+            c["legality_hedge"] for c in self._counts.values())
         return {
             **out,
             "latency": self.latency(),
             "policy": self.policy_stats(),
             "turn_budget_s": TURN_BUDGET_S,
+            "turns": turns,
+            "by_path": {
+                "model_calls_per_turn": round(all_calls / max(1, all_t), 4),
+                "ladder_steps_per_turn": round(all_ladder / max(1, all_t), 4),
+                "legalityHedgeRate": round(all_hedge / max(1, all_t), 4),
+                "turns": all_t,
+            },
         }
 
     def router_penalty(self, model: str, artifact_type: str = "") -> float:
@@ -195,7 +240,8 @@ class MetricsStore:
         if not r["samples"]:
             return 0.0
         return 2.0 * (0.35 * r["askRate"] + 0.35 * r["refusalRate"]
-                      + 0.2 * r["stubRate"] + 0.1 * r["formatViolationRate"])
+                      + 0.2 * r["stubRate"] + 0.1 * r["formatViolationRate"]
+                      + 0.1 * r["legalityHedgeRate"])
 
 
 metrics = MetricsStore()

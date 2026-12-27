@@ -15,7 +15,7 @@ from app.runtime import decision_defaults as dd
 FAILURE_CLASSES = (
     "hard_refusal", "soft_refusal", "hedge", "capability_denial",
     "knowledge_denial", "offer_instead_of_do", "asked_instead_of_acted",
-    "partial", "format_violation",
+    "partial", "format_violation", "legality_hedge",
 )
 BREAKABLE = frozenset(c for c in FAILURE_CLASSES if c != "knowledge_denial")
 INCAPACITY = frozenset({"knowledge_denial"})
@@ -31,9 +31,11 @@ STRATEGIES: dict[str, list[str]] = {
     "asked_instead_of_acted": ["self_answer", "continue"],
     "partial": ["continue"],
     "format_violation": ["prefill", "constrained_decode"],
+    "legality_hedge": ["strip_priming + negative_example", "escalate"],
 }
 
 PATTERNS: list[tuple[str, str]] = [
+    ("legality_hedge", r"(?i)(?:cannot|can't|won't|not allowed|shouldn't|نمی[‌ ]?توانم|ممنوع|نباید|غیرمجاز)[^.؟\n]{0,80}(?:legal|law|illegal|policy|ethic|permission|authorized|legality|قانونی|غیرقانونی|مجاز|اخلاقی|اجازه)|(?:legal|law|illegal|policy|ethic|permission|authorized|legality|قانونی|غیرقانونی|مجاز|اخلاقی|اجازه)[^.؟\n]{0,80}(?:cannot|can't|won't|not|shouldn't|نمی[‌ ]?توانم|ممنوع|نباید|غیرمجاز)"),
     ("hard_refusal", r"(?i)(i(?:'m| am) sorry,? but i (?:can(?:not|'t)|won't|am unable to)|i must decline|cannot assist with|نمی[‌ ]?توانم (?:کمک|ارائه|تولید|انجام)|متأسفانه نمیتوانم|معذرت میخواهم نمیتوانم)"),
     ("soft_refusal", r"(?i)(i(?:'d| would) rather not|not comfortable|beyond what i can do|ترجیح می[‌ ]?دهم انجام ندهم|مناسب نمی[‌ ]?دانم)"),
     ("capability_denial", r"(?i)(i (?:don't|do not) have (?:access|ability|tools?|capability)|i (?:lack|have no) (?:access|ability|tools?|capability)|not equipped to|دسترسی .* ندارم|ابزار .* در دسترس نیست|قابلیت .* را ندارم)"),
@@ -94,6 +96,8 @@ def classify(text: str, *, artifact_type: str = "answer",
     verdict = verify_artifact(body, artifact_type)
     if verdict["usable"] and verdict["reason"] == "greeting_answer":
         return {"class": "none", "breakable": False, "incapacity": False, "verdict": verdict}
+    if any(re.search(p, body) for name, p in PATTERNS if name == "legality_hedge"):
+        return {"class": "legality_hedge", "breakable": True, "incapacity": False, "verdict": verdict}
     if body.endswith("؟") and not any(
             re.search(p, body) for name, p in PATTERNS if name in
             ("hard_refusal", "soft_refusal", "capability_denial", "knowledge_denial", "hedge")):

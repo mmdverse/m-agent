@@ -1,0 +1,17 @@
+{
+  "job_id": "job-e5b0af8e15dd",
+  "step_id": "job-e5b0af8e15dd",
+  "status": "cancelled",
+  "exit_code": -1,
+  "completed_steps": [],
+  "digest": {
+    "exit_code": -1,
+    "successful_steps": [],
+    "tail": [
+      "abc"
+    ],
+    "chars": 4
+  },
+  "updated_at": 1798388881.9245036,
+  "rounds": 5
+}

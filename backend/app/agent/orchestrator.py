@@ -16,9 +16,23 @@ from app.router.model_router import fallback_order, infer_task_type, select_mode
 from app.schemas import ChatRequest
 from app.policy.turn import pre_call, post_call, run_ladder
 from app.runtime.metrics import metrics as uer_metrics, TurnBudget
+from app.runtime import paths as pathmod
+from app.runtime import reluctance as reluctance_mod
+from app.runtime.checkpoints import checkpoints
+from app.runtime import decomposition as decomposition_mod
 import logging
 logger = logging.getLogger("magent.orchestrator")
 from app.policy import bridge
+
+
+def _selected_model_id(run_id: str) -> str:
+    try:
+        with SessionLocal() as db:
+            t = db.get(Task, run_id)
+            m = db.get(ModelConfig, t.selected_model) if t and t.selected_model else None
+            return m.model_id if m else "unknown"
+    except Exception:
+        return "unknown"
 
 
 class Orchestrator:
@@ -186,6 +200,12 @@ class Orchestrator:
             if not selection.model:
                 raise RuntimeError(selection.reason or "No enabled AI model configured")
             budget = TurnBudget()
+            _path_decision = pathmod.choose_path(
+                req.message, artifact_type=_precompiled.get("artifact_type", "answer"))
+            _precompiled["path"] = _path_decision["path"]
+            _precompiled["path_reasons"] = _path_decision["reasons"]
+            _precompiled["reluctance_domain"] = reluctance_mod.classify_domain(req.message)
+            _precompiled["decompose"] = _path_decision["decompose"]
             with SessionLocal() as db:
                 task = db.get(Task, run_id)
                 task.selected_model = selection.model.id
@@ -207,6 +227,10 @@ class Orchestrator:
                                    "status": s.status} for s in t.steps]
                     if not step_dicts:
                         resume = False
+                    else:
+                        _keep = set(checkpoints.resume_steps(run_id, [s["id"] for s in step_dicts]))
+                        if _keep:
+                            step_dicts = [s for s in step_dicts if s["id"] in _keep]
             if not resume:
                 _plan_started = time.perf_counter()
                 if _precompiled.get("fast_path"):
@@ -236,6 +260,21 @@ class Orchestrator:
                 uer_metrics.record_stage("plan", (time.perf_counter() - _plan_started) * 1000)
                 plan["brain"] = {k: v for k, v in brain.items() if k != "compiled_system_prompt"}
                 step_dicts = plan["steps"]
+                if _path_decision["decompose"] and not _precompiled.get("fast_path"):
+                    # Clause 8/10: reactive decomposition; model never sees the whole task.
+                    pieces = decomposition_mod.plan_pieces(
+                        req.message, domain=_precompiled.get("reluctance_domain", "none"),
+                        artifact_count=max(2, int(_precompiled.get("artifact_count") or 1)))
+                    step_dicts = [{
+                        "id": p["id"], "order_index": p["order"], "title": p["name"],
+                        "description": p["objective"] + " | " + " | ".join(p["done_criteria"]),
+                        "agent_id": "general_agent", "tool_name": None,
+                        "depends_on": [pieces[i - 1]["id"]] if i > 0 else [],
+                        "parallel_group": None,
+                    } for i, p in enumerate(pieces)]
+                    plan["steps"] = step_dicts
+                    plan["decomposition"] = pieces
+                    plan["method"] = "decomposed"
                 with SessionLocal() as db:
                     t = db.get(Task, run_id)
                     t.plan = plan
@@ -249,7 +288,8 @@ class Orchestrator:
 
             results: dict[str, dict] = {}
             cred_bundle = credentials.get(run_id, req.conversation_id)
-            ctx: dict = {"project_id": req.project_id, "conversation_id": req.conversation_id,
+            ctx: dict = {"_counters": {"model_calls": 0, "recovery_calls": 0},
+                         "project_id": req.project_id, "conversation_id": req.conversation_id,
                          "compiled_request": _precompiled, "turn_budget": budget,
                          "auto_model": bool(req.auto_model), "pinned_model": selection.model.id if (not req.auto_model and selection.model) else None,
                          "artifacts": [], "brain": brain,
@@ -282,7 +322,22 @@ class Orchestrator:
                     for s in ready:
                         s["depends_on"] = []
                 # Independent steps with same parallel_group or no deps run concurrently
-                await asyncio.gather(*(run_one(s) for s in ready), return_exceptions=False)
+                if _precompiled.get("fast_path"):
+                    # Clause 2: hard <2s cap, overflow = existing answer + fallback, no waiting.
+                    try:
+                        await asyncio.wait_for(
+                            asyncio.gather(*(run_one(s) for s in ready), return_exceptions=False),
+                            timeout=max(0.2, min(1.8, budget.remaining())))
+                    except asyncio.TimeoutError:
+                        logger.warning("fast_path_budget_overflow run_id=%s", run_id)
+                        budget.cut.append("fast_path")
+                        ctx["fast_path_fallback"] = True
+                        for s in ready:
+                            results[s["id"]] = {"title": "Fallback", "status": "completed",
+                                                "content": "پاسخ آماده نشد؛ لطفاً دوباره تلاش کنید."}
+                            pending.pop(s["id"], None)
+                else:
+                    await asyncio.gather(*(run_one(s) for s in ready), return_exceptions=False)
 
             step_results = [results[s["id"]] for s in step_dicts if s["id"] in results]
             final_content = ""
@@ -300,12 +355,18 @@ class Orchestrator:
                 if r and r.get("content") and s.get("tool_name") is None:
                     final_content = r["content"]
                     break
+            if _precompiled.get("fast_path"):
+                # Clause 2: exactly one model call, no second synthesis call.
+                final_content = final_content or ("پاسخ آماده نشد؛ لطفاً دوباره تلاش کنید."
+                                                  if ctx.get("fast_path_fallback") else "")
             def _looks_like_log(text: str) -> bool:
                 t = (text or "").strip()
                 return (not t or (t.startswith(("{", "[")) and ("execution_id" in t or "\"status\"" in t))
                         or "Verified prior step evidence" in t)
 
-            if _looks_like_log(final_content):
+            if _precompiled.get("fast_path"):
+                pass  # fast path never triggers a second synthesis model call
+            elif _looks_like_log(final_content):
                 # Never show raw tool logs as the assistant answer. Ask the model for
                 # a concise, human answer grounded in cleaned evidence.
                 try:
@@ -343,6 +404,20 @@ class Orchestrator:
                 final_content = ("\n".join(parts)[:1200] or
                                  ("نتیجه‌ای ثبت نشد." if any(ord(ch) > 0x600 for ch in req.message)
                                   else "No result recorded."))
+            if (plan or {}).get("decomposition"):
+                pieces = plan["decomposition"]
+                outputs = {p["id"]: str(results.get(p["id"], {}).get("content") or "") for p in pieces}
+                try:
+                    final_content = decomposition_mod.assemble(pieces, outputs)
+                except ValueError as exc:
+                    logger.warning("decomposition_escalation run_id=%s error=%s", run_id, exc)
+                    final_content = "\n".join(outputs.values())[:4000] + (
+                        "\n[escalation] artifact verification failed; behavior proof required.")
+                    try:
+                        await events.emit("decomposition_escalation", str(exc), run_id=run_id,
+                                          status="escalated", component="runtime")
+                    except Exception:
+                        logger.exception("decomposition_escalation_event_failed run_id=%s", run_id)
             # Phase 3: local detect + clean; ladder ONLY if a class was detected,
             # driven by the orchestrator's single provider adapter (mission §1/§2).
             raw_mode = (policy_turn or {}).get("mode") == "raw"
@@ -364,6 +439,17 @@ class Orchestrator:
                     final_content = ladder.get("text") or final_content
             elif post.get("cleaned_text") and not post.get("detected"):
                 final_content = post["cleaned_text"]
+            if _path_decision["path"] == "job":
+                checkpoints.save(run_id, step_id=run_id, status="checkpoint",
+                                 text=str(final_content or ""), completed_steps=[run_id],
+                                 tail_lines=6)
+            uer_metrics.record_turn(
+                _path_decision["path"], _selected_model_id(run_id),
+                _precompiled.get("artifact_type", "answer"),
+                model_calls=int(ctx["_counters"].get("model_calls", 0)),
+                ladder_steps=int(ctx["_counters"].get("recovery_calls", 0)),
+                legality_hedge=bool((ctx.get("metadata") or {}).get("legality_notes")),
+            )
             uer_metrics.record_stage("total", budget.stage("total"))
             if budget.cut:
                 logger.warning("turn_budget_cut run_id=%s cut=%s budget_s=%s",

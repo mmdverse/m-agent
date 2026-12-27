@@ -132,3 +132,49 @@ def get_metrics():
     """Clause 16: live per-(model x artifact_type) success/refusal rates."""
     from app.runtime.metrics import metrics
     return metrics.report()
+
+
+# Clause 3 — canonical job endpoints: GET /api/jobs/{id}/stream?offset=, DELETE cancel.
+jobs_router = APIRouter(prefix="/api/jobs", tags=["runtime-jobs"])
+
+
+@jobs_router.get("/{job_id}/stream")
+async def stream_job_offset(job_id: str, offset: int = 0):
+    async def gen():
+        async for chunk in jobs.stream(job_id, after_offset=offset):
+            if chunk:
+                yield chunk
+    return StreamingResponse(gen(), media_type="text/plain; charset=utf-8",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@jobs_router.get("/{job_id}")
+def get_job_offset(job_id: str, offset: int = 0):
+    snap = jobs.status(job_id, after_offset=offset)
+    if snap is None:
+        return {"error": "Unknown job"}
+    return snap
+
+
+@jobs_router.delete("/{job_id}")
+def cancel_job(job_id: str):
+    return {"job_id": job_id, "cancelled": jobs.stop(job_id)}
+
+
+@router.get("/paths")
+def get_paths_report():
+    """Clauses 1/7/8/9/10: real path, reluctance, decomposition and concurrency facts."""
+    from app.runtime import paths, reluctance, decomposition, concurrency
+    return {
+        "paths": paths.path_report(),
+        "reluctance": reluctance.report(),
+        "decomposition": decomposition.report(),
+        "concurrency": concurrency.gate.stats(),
+    }
+
+
+@router.get("/checkpoints/{run_id}")
+def get_checkpoint(run_id: str):
+    """Clause 5: live checkpoint digest for a job/run."""
+    from app.runtime.checkpoints import checkpoints
+    return checkpoints.report(run_id)

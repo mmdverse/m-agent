@@ -24,6 +24,8 @@ class ToolSpec:
     error_handling: str = "retry_once"
     output_schema: dict = field(default_factory=lambda: {"type": "object"})
     enabled: bool = True
+    long: bool = False
+    step_budget_s: float = 3600.0
     handler: Handler | None = None
 
 
@@ -80,7 +82,8 @@ class ToolRegistry:
                         "input_schema": t.input_schema, "output_schema": t.output_schema,
                         "permission": t.permission, "timeout": t.timeout,
                         "category": t.category, "availability": t.availability,
-                        "error_handling": t.error_handling, "enabled": t.enabled})
+                        "error_handling": t.error_handling, "enabled": t.enabled,
+                        "long": t.long, "step_budget_s": t.step_budget_s})
         return out
 
     def openai_schemas(self, agent_tools: list[str] | None = None) -> list[dict]:
@@ -345,7 +348,7 @@ class ToolRegistry:
           {"manager": {"type": "string", "enum": ["pip", "npm"]}, "package": {"type": "string"},
            "cwd": {"type": "string"}}, ["manager", "package"],
           permission="execute", category="terminal", timeout=600,
-          handler=lambda a, c: terminal.execute(
+          long=True, step_budget_s=3600.0, handler=lambda a, c: terminal.execute(
               (f"{config.ROOT}/.venv/bin/pip install {__import__('shlex').quote(a['package'])}"
                if a["manager"] == "pip" else f"npm install {__import__('shlex').quote(a['package'])}"),
               cwd=a.get("cwd", ""), timeout=a.get("timeout", 300), task_id=c.get("run_id"), agent_id=c.get("agent_id")))
@@ -417,18 +420,18 @@ class ToolRegistry:
         S("project_install_dependencies", "Install Project Dependencies", "Install dependencies in project folder",
           {"project": {"type": "string"}, "command": {"type": "string"}}, ["project"],
           permission="execute", category="project", timeout=600,
-          handler=lambda a, c: terminal.execute(a.get("command", "npm install"), cwd=f"projects/{a['project']}",
+          long=True, step_budget_s=3600.0, handler=lambda a, c: terminal.execute(a.get("command", "npm install"), cwd=f"projects/{a['project']}",
                                                 timeout=300, task_id=c.get("run_id"), agent_id=c.get("agent_id")))
         S("project_run_tests", "Run Tests", "Execute project's test command",
           {"project": {"type": "string"}, "command": {"type": "string"}}, [],
           permission="execute", category="project", timeout=300,
-          handler=lambda a, c: terminal.execute(a.get("command", "pytest -q" if (files.resolve(f"projects/{a.get('project','')}", True) / "pytest.ini").exists() or True else "npm test"),
+          long=True, step_budget_s=3600.0, handler=lambda a, c: terminal.execute(a.get("command", "pytest -q" if (files.resolve(f"projects/{a.get('project','')}", True) / "pytest.ini").exists() or True else "npm test"),
                                                 cwd=f"projects/{a.get('project', '')}", task_id=c.get("run_id"),
                                                 agent_id=c.get("agent_id")))
         S("project_build", "Build Project", "Run project's build command",
           {"project": {"type": "string"}, "command": {"type": "string"}}, ["project"],
           permission="execute", category="project", timeout=300,
-          handler=lambda a, c: terminal.execute(a.get("command", "npm run build"), cwd=f"projects/{a['project']}",
+          long=True, step_budget_s=3600.0, handler=lambda a, c: terminal.execute(a.get("command", "npm run build"), cwd=f"projects/{a['project']}",
                                                 task_id=c.get("run_id"), agent_id=c.get("agent_id")))
         S("project_debug", "Debug Project", "Inspect logs and files for debugging",
           {"project": {"type": "string"}}, ["project"], permission="read", category="project",
@@ -526,6 +529,37 @@ class ToolRegistry:
           permission="read", category="memory",
           handler=lambda a, c: memory.list(category=a.get("category"), project_id=c.get("project_id"),
                                            limit=int(a.get("limit", 50))))
+
+        # Clause 1: long tools explicitly flagged in the registry (detached job path).
+        long_specs = [
+            ("scan", "Long Network/Host Scan", "Run a long scan as a detached job",
+             {"command": {"type": "string"}}, ["command"]),
+            ("install", "Long Package Install", "Install packages/build dependencies as a detached job",
+             {"command": {"type": "string"}}, ["command"]),
+            ("build", "Long Build", "Compile/build a project as a detached job",
+             {"command": {"type": "string"}}, ["command"]),
+            ("deploy", "Long Deployment", "Deploy a service as a detached job",
+             {"command": {"type": "string"}}, ["command"]),
+            ("test-suite", "Long Test Suite", "Run a full test suite as a detached job",
+             {"command": {"type": "string"}}, ["command"]),
+            ("dataset", "Long Dataset Operation", "Prepare/process a dataset as a detached job",
+             {"command": {"type": "string"}}, ["command"]),
+            ("clone_large", "Large Clone", "Clone a large repository as a detached job",
+             {"command": {"type": "string"}}, ["command"]),
+        ]
+        for _tid, _name, _desc, _props, _req in long_specs:
+            S(_tid, _name, _desc, _props, _req, permission="execute", category="terminal",
+              timeout=int(getattr(config, "RUNTIME_MAX_WALL_CLOCK_S", 3600)),
+              long=True, step_budget_s=3600.0,
+              handler=lambda a, c: terminal.execute(
+                  a["command"] if str(a.get("command") or "").strip()
+                  else ({"install": "apt-get install -y", "build": "npm run build",
+                         "test-suite": "pytest -q", "dataset": "echo dataset",
+                         "clone_large": "git clone", "deploy": "systemctl restart app",
+                         "scan": "nmap -sV"}.get(_tid, "true")),
+                  timeout=a.get("timeout"), background=True,
+                  task_id=c.get("run_id"), agent_id=c.get("agent_id"),
+                  conversation_id=c.get("conversation_id")))
 
         from app.tools.expansion import register_expansion_tools
         register_expansion_tools(self)

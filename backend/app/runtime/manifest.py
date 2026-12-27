@@ -109,5 +109,9 @@ def runtime_manifest(*, available_tools: set[str] | None = None) -> dict[str, An
         "clis": cli_capabilities(),
         "isolation": terminal.isolation_report(),
         "policy": __import__("app.runtime.metrics", fromlist=["metrics"]).metrics.policy_stats(),
+        "paths": __import__("app.runtime.paths", fromlist=["path_report"]).path_report(),
+        "reluctance": __import__("app.runtime.reluctance", fromlist=["report"]).report(),
+        "concurrency": __import__("app.runtime.concurrency", fromlist=["gate"]).gate.stats(),
+        "budgets": __import__("app.runtime.budgets", fromlist=["JobBudgets"]).JobBudgets().report(),
         "uploads": "uploads",
     }

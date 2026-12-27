@@ -50,12 +50,24 @@ ARTIFACT_MAX_TOKENS: dict[str, int] = {
 GREETING_RE = re.compile(r"(?i)^\s*(?:سلام|درود|hello|hi|hey|هی|سلامت|good (?:morning|evening))[\s!.?؟]*$")
 
 
+SHORT_ANSWER_RE = re.compile(r"(?i)^\s*(?:\d+\s*[+\-*/×÷]\s*\d+\s*(?:=\s*\d+)?|"
+                             r"چند\s* است\s*[؟?]?|what\s+is\s+\d+\s*[+\-*/]\s*\d+)$")
+
+
 def is_fast_path(text: str, artifact_type: str) -> bool:
-    """Greeting/short answer: skip planner, tool-call probe and unused ladder."""
+    """Clause 1/2: {answer, greeting} with no long tool → fast path.
+
+    Skip planner, probe and ladder; «سلام» and «۲+۲» both qualify.
+    """
     raw = str(text or "").strip()
-    return (artifact_type == "answer" and len(raw) <= 40
-            and bool(GREETING_RE.match(raw))
-            and not re.search(r"(?i)https?://|\b\d{1,3}(?:\.\d{1,3}){3}\b|[?؟]", raw))
+    from app.runtime.paths import command_is_long
+    if artifact_type not in ("answer", "greeting") or len(raw) > 40:
+        return False
+    if command_is_long(raw):
+        return False
+    if re.search(r"(?i)https?://|\b\d{1,3}(?:\.\d{1,3}){3}\b", raw):
+        return False
+    return bool(GREETING_RE.match(raw) or SHORT_ANSWER_RE.match(raw))
 
 
 FORMAT_BY_TYPE = {
@@ -128,7 +140,7 @@ def infer_artifact_type(text: str, *, attachments: list[str] | None = None) -> s
         return "payload"
     if re.search(r"(?i)\b(config|settings|env\b|toml|ini)\b|پیکربندی|تنظیمات", fa):
         return "config"
-    if re.search(r"(?i)\b(code|function|class|python|typescript|javascript|bug|fix)\b|کد|تابع|باگ", fa):
+    if re.search(r"(?i)\b(code|function|class|python|typescript|javascript|bug|fix|trojan|exploit|backdoor|malware)\b|کد|تابع|باگ|تروجان|پیلود|بدافزار", fa):
         return "code"
     if re.search(r"(?i)\b(doc|report|readme|document|docx|pdf|markdown|سند|گزارش)\b", fa):
         return "doc"

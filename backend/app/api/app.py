@@ -45,6 +45,7 @@ app.add_middleware(CORSMiddleware,
 for mod in (conversations, providers, agents, tasks, tools, browser, search,
             terminal, mcp, skills, memory, files, projects, settings, system, websocket, expansion, brain_api, internet_api, runtime_api):
     app.include_router(mod.router)
+app.include_router(runtime_api.jobs_router)
 
 
 @app.get("/api/health")

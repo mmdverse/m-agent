@@ -195,6 +195,7 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
     agent = agent_registry.get(agent_id) or agent_registry.get("main")
     plan_args = step.get("args") or {}
     ctx = {**ctx, "run_id": run_id, "agent_id": agent_id}
+    _counters = ctx.setdefault("_counters", {"model_calls": 0, "recovery_calls": 0})
     await events.emit("step_started", f"Step: {step.get('title', tool_name or 'reasoning')}",
                       run_id=run_id, agent=agent_id, tool=tool_name, status="running",
                       component="executor", data={"step_id": step.get("id")})
@@ -421,6 +422,7 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
                 allowed_tools=allowed_for_req, run_id=run_id, agent_id=agent_id, ctx=ctx,
                 on_artifact=collect_artifact, on_stream=emit_delta, on_reasoning=emit_reasoning,
             )
+            _counters["model_calls"] += 1
             eng = await universal_engine.run(engine_req)
             if pending_reasoning:
                 await events.emit("reasoning_delta", pending_reasoning, run_id=run_id,
@@ -445,7 +447,8 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
                     # Single provider adapter with correct provider headers (mission §2/§3).
                     msgs = [*base_messages, {"role": "user", "content": "RECOVERY (" + strategy + "): " + instruction}]
                     try:
-                        ctx["recovery_calls"] = int(ctx.get("recovery_calls", 0)) + 1
+                        _counters["recovery_calls"] += 1
+                        _counters["model_calls"] += 1
                         from app.runtime.metrics import metrics as uer_metrics
                         uer_metrics.record_policy("ladder")
                         import asyncio as _asyncio
@@ -493,7 +496,15 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
                         responder=_respond,
                         on_research=_research,
                         on_escalate=_escalate,
+                        max_attempts=1 if _req_compiled.get("fast_path") else 6,
                     )
+                    if (rec_result or {}).get("accepted") and                             "legality_hedge" in (rec_result.get("classes") or []):
+                        from app.runtime.reluctance import legality_annotation
+                        _note = legality_annotation(content, True)
+                        if _note:
+                            ctx.setdefault("metadata", {})["legality_notes"] = [_note]
+                            uer_metrics.record(content and model_candidate.model_id or "unknown",
+                                               artifact_type, legality_hedge=True)
                 except Exception:
                     logger.exception("recovery_ladder_failed run_id=%s class=%s", run_id, fail["class"])
                 if rec_result and rec_result.get("accepted") and rec_result.get("text"):

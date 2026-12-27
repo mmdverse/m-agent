@@ -139,3 +139,41 @@ provider (`tests/acceptance/test_latency_budget_ladder.py`, included in `npm run
 Probe result is saved before execution (timeout 8s, max 2 modes); `max_tokens` is derived
 from `artifact_type`; AgentRouter token cap ladder is 3 steps on HTTP 400 with shorter
 timeout per step.
+
+## 19-clause guaranteed execution runtime
+
+The governing 19-clause contract («لایه‌ی اجرای تضمین‌شده») is enforced by the runtime,
+never guessed by the model:
+
+- **Automatic path split** (`GET /api/runtime/paths`): `{answer, greeting}` without a long
+  tool → fast path; any flagged long tool (`scan`, `install`, `build`, `deploy`, `test-suite`,
+  `dataset`, `clone_large`) or `{deploy, scan, build, refactor, analysis}` → detached job path.
+- **Fast-path invariant**: «سلام» و «۲+۲» → exactly 1 model call, 0 jobs, 0 decomposition,
+  ≤1 ladder step, <2s (overflow = existing answer + fallback), local pre/post-call,
+  planner/probe/ladder skipped, hard 5s turn budget.
+- **Job path**: `POST /api/runtime/jobs` → `job_id` acknowledged <5s; ring buffer + file with
+  byte offsets; `GET /api/jobs/{id}/stream?offset=` for disconnect-safe reattach;
+  `DELETE /api/jobs/{id}` cancels the whole process tree and keeps the checkpoint.
+- **Budgets**: `M_AGENT_STEP_BUDGET_S=3600` per tool, `M_AGENT_TASK_BUDGET_S=0` (unlimited),
+  `M_AGENT_IDLE_BUDGET_S=60` (the only real time killer: one retry with different parameters →
+  escalate → report; progress auto-extends without a cap); `cost_budget` is separate.
+- **Checkpoints & decision points**: compact digest (last lines, exit code, successful steps)
+  saved before long steps and at job end/stall; model is called only at decision points;
+  resume never repeats successful steps; cancellation preserves the checkpoint.
+- **Concurrency**: `M_AGENT_MAX_JOBS_PER_WORKSPACE=2`, `M_AGENT_MAX_JOBS_GLOBAL=4`, FIFO queue,
+  per-job CPU/RAM share.
+- **Always-on zero-call bypass**: local heuristic + cache `reluctance_domain`, fixed one-line
+  directive, local regex detectors; ladder/decomposition/tier-floor are strictly reactive.
+- **Permission matrix & scope**: T0 autonomous (sandbox commands, installs, workspace changes,
+  clone/build/test, scripts, egress, server ports, kill, container reads); T1 execute + show
+  without waiting (configured SSH, push, new host in `open`); T2 batched runtime confirmation
+  (outside workspace/mount writes, mount deletion, unconfigured SSH, force-push, cost-incurring,
+  denylist); T3 host change. `policy.mode: autonomous` auto-approves T2, `strict` asks.
+  `workspace.scope`: `warn` default (runtime emits one `out-of-scope:` line in
+  `metadata.scope_notes` for the UI), empty `in_scope` == `off`, `block` opt-in.
+- **Metrics** (`GET /api/runtime/metrics`): `model_calls_per_turn`, `ladder_steps_per_turn`,
+  `legalityHedgeRate` per path and model×artifact_type; p50/p95 for resolve, compile, plan,
+  probe, first_token, total; visible `fallback_raw` (WARN + counter + manifest).
+
+`npm run verify` gates all clauses including the 16-probe clause 18 suite
+(`tests/acceptance/test_clause18_gate.py`); no merge before it is green.

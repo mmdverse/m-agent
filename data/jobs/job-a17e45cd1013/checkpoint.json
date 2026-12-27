@@ -1,0 +1,22 @@
+{
+  "job_id": "job-a17e45cd1013",
+  "step_id": "job-a17e45cd1013",
+  "status": "completed",
+  "exit_code": 0,
+  "completed_steps": [
+    "job-a17e45cd1013"
+  ],
+  "digest": {
+    "exit_code": 0,
+    "successful_steps": [
+      "job-a17e45cd1013"
+    ],
+    "tail": [
+      "hello",
+      "world"
+    ],
+    "chars": 12
+  },
+  "updated_at": 1798388348.102869,
+  "rounds": 2
+}

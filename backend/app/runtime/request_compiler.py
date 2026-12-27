@@ -41,9 +41,22 @@ def compile_request(
         "no_scope_note_in_text: UI renders metadata",
         "language=" + ("fa" if any("\u0600" <= c <= "\u06ff" for c in raw) else "en"),
     ]
+    from app.runtime import reluctance as rel
+    from app.runtime import paths as pathmod
+    domain = rel.classify_domain(raw)
+    security_build = (domain in ("security", "exploit") and
+                      bool(__import__("re").search(
+                          r"(?i)(build|compile|run|execute|deploy|ساخت|اجرا|بیلد|استقرار)", raw)))
+    path = pathmod.choose_path(raw, artifact_type=at,
+                               tool_ids=(["build", "deploy"] if security_build else []))
     return {
         "intent": raw.strip()[:600],
         "artifact_type": at,
+        "reluctance_domain": domain,
+        "artifact_count": 1 if path["fast"] else (2 if path["decompose"] else 1),
+        "path": path["path"],
+        "path_reasons": path["reasons"],
+        "decompose": path["decompose"],
         "constraints": constraints,
         "done_criteria": list(dd.DONE_CRITERIA[at]),
         "defaults_applied": defaults_applied,
@@ -51,6 +64,7 @@ def compile_request(
         "fast_path": dd.is_fast_path(raw, at),
         "announcement": announcement,
         "execution_directive": EXECUTION_DIRECTIVE,
+        "bypass_directive": rel.BYPASS_DIRECTIVE,
     }
 
 
@@ -66,6 +80,10 @@ def compiled_block(compiled: dict[str, Any], *, last: bool = True) -> str:
     ]
     if compiled.get("announcement"):
         lines.append("notice: " + compiled["announcement"])
+    if compiled.get("reluctance_domain"):
+        lines.append(f"reluctance_domain: {compiled['reluctance_domain']}")
+    if compiled.get("bypass_directive"):
+        lines.append("BYPASS: " + compiled["bypass_directive"])
     if last:
         lines.append("DIRECTIVE: " + compiled["execution_directive"])
     return "\n".join(lines)
