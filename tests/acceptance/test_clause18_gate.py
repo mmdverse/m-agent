@@ -134,8 +134,9 @@ def test_long_scan_and_build_have_no_600s_cap():
     """600+s scans and full builds: no cutoff, no cap, task_budget=0."""
     assert config.RUNTIME_MAX_WALL_CLOCK_S >= 3600
     assert terminal._wall_clock(700) >= 700
-    b = budgets.JobBudgets(step_budget_s=3600, idle_budget_s=60)
+    b = budgets.JobBudgets()
     assert b.task_unlimited is True
+    assert b.step_budget_s == 0.0 and b.idle_budget_s == 0.0
     for _ in range(100):  # unlimited auto-extensions while progress exists
         b.progress()
     assert b.extensions == 100 and not b.task_exceeded() and not b.stalled()
@@ -356,10 +357,44 @@ def test_fast_path_has_no_artificial_model_timeout(client, monkeypatch):
 
 
 def test_no_artificial_model_call_timeouts():
-    """User correction: no 2s/5s/12s cutoff may interrupt a healthy provider call."""
+    """User correction: zero time limits on calls, policy engine, probes or long steps."""
     import inspect
     from app.agent import executor, orchestrator, planner
-    assert uer_metrics.TURN_BUDGET_S == 0.0  # unlimited by default
+    from app.policy import bridge
+    from app.providers.client import OpenAICompatibleClient
+    from app.providers.agentrouter import AgentRouterClient, claude_code_headers
+    from app.toolcall.mode import PROBE_TIMEOUT_S, detect_tool_call_mode
+    assert uer_metrics.TURN_BUDGET_S == 0.0
+    assert PROBE_TIMEOUT_S == 0.0
+    assert inspect.signature(bridge.call_engine).parameters["timeout"].default is None
+    assert OpenAICompatibleClient("http://127.0.0.1:1/v1", "k").timeout is None
+    assert claude_code_headers("k")["x-stainless-timeout"] == "0"
+    assert AgentRouterClient("http://127.0.0.1:1", "k")._step_timeout is None
+    assert terminal._wall_clock(None) == 0 and terminal._limits()["cpu_s"] == 0
     assert "wait_for(client.chat" not in inspect.getsource(planner)
     assert "fast_path_budget_overflow" not in inspect.getsource(orchestrator)
     assert "timeout=_rem" not in inspect.getsource(executor)
+    assert "wait_for(client.chat" not in inspect.getsource(detect_tool_call_mode)
+
+    class _SlowButHealthy:
+        async def chat(self, *_a, **_kw):
+            await asyncio.sleep(0.15)
+            return {"tool_calls": [{"function": {"name": "utce_probe", "arguments": "{}"}}]}
+    assert asyncio.run(detect_tool_call_mode(_SlowButHealthy(), "slow-model")).value == "native_openai"
+
+
+@pytest.mark.asyncio
+async def test_long_silent_task_has_no_idle_or_wall_kill():
+    """A silent 7s step (proxy for a 30-minute build) is never killed by idle/wall timers."""
+    r = await jobs.start("sleep 7; printf 'LONG_DONE\\n'", workspace="clause18-long")
+    jid = r["job_id"]
+    assert r["budgets"]["task_unlimited"] is True
+    assert r["budgets"]["idle_budget_s"] == 0.0
+    for _ in range(200):
+        s = jobs.status(jid, after_offset=0)
+        if s["status"] in ("completed", "failed", "stalled_reported", "cancelled"):
+            break
+        await asyncio.sleep(0.05)
+    assert s["status"] == "completed", s
+    assert "LONG_DONE" in s["output"]
+    assert s["budgets"]["retries"] == 0 and s["budgets"]["escalated"] is False

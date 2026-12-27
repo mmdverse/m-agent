@@ -11,7 +11,7 @@ export const ProvidersPage: React.FC = () => {
   const [open, setOpen] = useState(false)
   const [advOpen, setAdvOpen] = useState(false)
   const [form, setForm] = useState({ name: '', base_url: '', api_key: '', model_id: '', display_name: '' })
-  const [advanced, setAdvanced] = useState({ context_length: 8192, max_output_tokens: 2048, temperature: 0.7, timeout: 30, retry_count: 1, priority: 50 })
+  const [advanced, setAdvanced] = useState({ context_length: 8192, max_output_tokens: 2048, temperature: 0.7, timeout: 0, retry_count: 1, priority: 50 })
   const [addModelFor, setAddModelFor] = useState<string | null>(null)
   const [modelForm, setModelForm] = useState({ model_id: '', display_name: '' })
   const [testResult, setTestResult] = useState<any>(null)

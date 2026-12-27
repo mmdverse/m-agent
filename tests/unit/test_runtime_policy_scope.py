@@ -238,9 +238,9 @@ async def test_syn_fallback_to_tcp_with_reason(workspace, monkeypatch):
 
 def test_wall_clock_default_and_no_600_truncation(workspace):
     assert config.RUNTIME_MAX_WALL_CLOCK_S == 3600
-    assert terminal._wall_clock(None) >= 3600
-    assert terminal._wall_clock(700) == 700
-    assert terminal._limits()["cpu_s"] >= 700
+    assert terminal._wall_clock(None) == 0  # unlimited by default
+    assert terminal._wall_clock(700) == 700  # explicit timeout still honored
+    assert terminal._limits()["cpu_s"] == 0  # no CPU-time cap
 
 
 @pytest.mark.asyncio

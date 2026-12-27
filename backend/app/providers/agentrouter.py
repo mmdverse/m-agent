@@ -26,7 +26,8 @@ ANTHROPIC_BETA = (
 )
 # Claude Opus 4.x supports 64k output tokens; downgrade only if a specific
 # model on AgentRouter advertises a lower ceiling (400 max_tokens error).
-# Mission §5: only on HTTP 400 max_tokens rejection, max 3 steps, shorter timeout per step.
+# Only on HTTP 400 max_tokens rejection, max 3 steps. No timeout shrinking:
+# providers differ widely in latency and no call may be cut by a timer.
 TOKEN_CAP_LADDER = (16384, 8192, 4096)
 TOKEN_CAP_TIMEOUT_FACTOR = (1.0, 0.7, 0.5)
 
@@ -37,7 +38,7 @@ def is_agentrouter(name: str, base_url: str) -> bool:
             or "agentrouter" in (name or "").lower())
 
 
-def claude_code_headers(api_key: str, *, timeout: float = 30) -> dict[str, str]:
+def claude_code_headers(api_key: str, *, timeout: float | None = None) -> dict[str, str]:
     """Full Claude Code CLI wire-image header set expected by AgentRouter."""
     arch = "arm64" if platform.machine().lower() in {"aarch64", "arm64"} else "x64"
     os_name = {"Darwin": "macOS", "Windows": "Windows"}.get(platform.system(), "Linux")
@@ -57,7 +58,7 @@ def claude_code_headers(api_key: str, *, timeout: float = 30) -> dict[str, str]:
         "x-stainless-os": os_name,
         "x-stainless-arch": arch,
         "x-stainless-retry-count": "0",
-        "x-stainless-timeout": str(int(timeout)),
+        "x-stainless-timeout": str(int(timeout)) if timeout and int(timeout) > 0 else "0",
     }
 
 
@@ -65,7 +66,7 @@ class AgentRouterClient(OpenAICompatibleClient):
     """OpenAI-compatible client that presents itself as Claude Code to AgentRouter."""
 
     def __init__(self, base_url: str, api_key: str, *, advanced: dict | None = None,
-                 timeout: int = 30):
+                 timeout: int | None = None):
         adv = dict(advanced or {})
         compat = dict(adv.get("compatibility") or {})
         # Claude Code's ANTHROPIC_BASE_URL is the bare domain. Normalize both
@@ -102,7 +103,9 @@ class AgentRouterClient(OpenAICompatibleClient):
                 raise self._err(resp)
 
         return httpx.AsyncClient(timeout=self._step_timeout, follow_redirects=True,
-                                 headers={**self.headers, "x-stainless-timeout": str(int(self._step_timeout))},
+                                 headers={**self.headers,
+                                          "x-stainless-timeout": str(int(self._step_timeout))
+                                          if self._step_timeout else "0"},
                                  event_hooks={"response": [guard]})
 
     async def list_models(self) -> tuple[bool, list[str], str]:
@@ -149,7 +152,7 @@ class AgentRouterClient(OpenAICompatibleClient):
                    stream: bool = False, extra: dict | None = None) -> Any:
         for idx, cap in enumerate(TOKEN_CAP_LADDER):
             self._token_cap = cap
-            self._step_timeout = max(3.0, self.timeout * TOKEN_CAP_TIMEOUT_FACTOR[idx])
+            self._step_timeout = self.timeout  # never shrunk by the token ladder
             try:
                 return await super().chat(model_id, messages, tools=tools,
                                           temperature=temperature, max_tokens=max_tokens,
@@ -166,7 +169,7 @@ class AgentRouterClient(OpenAICompatibleClient):
         url = self.base_url + self.path
         for idx, cap in enumerate(TOKEN_CAP_LADDER):
             self._token_cap = cap
-            self._step_timeout = max(3.0, self.timeout * TOKEN_CAP_TIMEOUT_FACTOR[idx])
+            self._step_timeout = self.timeout  # never shrunk by the token ladder
             body = self._body(model_id, messages, tools=tools, temperature=temperature,
                               max_tokens=max_tokens, stream=True, extra=extra)
             client = self._client()

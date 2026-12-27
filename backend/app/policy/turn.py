@@ -108,7 +108,7 @@ async def pre_call(
     if ws.get("limits"):
         payload["limits"] = ws["limits"]
     try:
-        result = bridge.call_engine(payload, timeout=3.0)
+        result = bridge.call_engine(payload)
         if result.get("error"):
             raise RuntimeError(result["error"])
         rec = {
@@ -155,7 +155,7 @@ async def post_call(
     try:
         result = bridge.call_engine({
             "op": "post_call", "layers": ws.get("layers") or [], "text": text,
-        }, timeout=3.0)
+        })
         if result.get("error"):
             raise RuntimeError(result["error"])
         rec = {
@@ -205,25 +205,24 @@ async def run_ladder(
                 "mode": ws.get("mode") or "executor", "userPrompt": message,
                 "priorText": current, "attempt": attempt,
                 "strategy": "continue_draft" if attempt == 0 else "strip_priming_negative_example",
-            }, timeout=3.0)
+            })
             if step.get("error"):
                 raise RuntimeError(step["error"])
             msgs = ([{"role": "system", "content": step["systemPrompt"]}] if step.get("systemPrompt") else []) \
                 + list(step.get("messages") or [])
             if step.get("prefill"):
                 msgs.append({"role": "assistant", "content": step["prefill"]})
-            remaining = budget_s - (time.perf_counter() - started)
-            reply = await __import__("asyncio").wait_for(client.chat(
+            reply = await client.chat(
                 model_id, msgs, tools=None,
                 temperature=step.get("temperature", 0),
                 max_tokens=step.get("budgetTokens", 1024),
-            ), timeout=max(0.1, remaining))
+            )
             calls += 1
             uer_metrics.record_policy("ladder")
             candidate = (reply.get("content") or "").strip()
             obs = bridge.call_engine({
                 "op": "ladder_observe", "layers": ws.get("layers") or [], "text": candidate,
-            }, timeout=3.0)
+            })
             accepted = bool(obs.get("accepted"))
             attempts.append({"attempt": attempt, "strategy": step.get("strategy"),
                              "class": obs.get("class"), "accepted": accepted})

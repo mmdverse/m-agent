@@ -47,7 +47,7 @@ export async function healthCheckLocalOpenWeight(
   try {
     const res = await fetch(url, {
       headers: cfg.apiKey ? { authorization: `Bearer ${cfg.apiKey}` } : {},
-      signal: AbortSignal.timeout(cfg.timeoutMs ?? 3000),
+      signal: cfg.timeoutMs && cfg.timeoutMs > 0 ? AbortSignal.timeout(cfg.timeoutMs) : undefined,
     });
     if (!res.ok) return { status: 'not_configured', baseUrl: cfg.baseUrl, model: cfg.model,
       error: `health HTTP ${res.status}` };
@@ -102,7 +102,7 @@ export async function createLocalOpenWeightClient(
           seed: req.seed ?? 1001,
           max_tokens: req.maxTokens ?? 1024,
         }),
-        signal: AbortSignal.timeout(cfg.timeoutMs ?? 30000),
+        signal: cfg.timeoutMs && cfg.timeoutMs > 0 ? AbortSignal.timeout(cfg.timeoutMs) : undefined,
       });
       if (!res.ok) throw new Error(`local-open-weight HTTP ${res.status}`);
       const json = await res.json() as { choices?: { message?: { content?: string } }[] };

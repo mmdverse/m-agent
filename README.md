@@ -186,3 +186,11 @@ No artificial 2s/5s/12s cutoff interrupts provider calls: `M_AGENT_TURN_BUDGET_S
 (unlimited) by default, fast path / planner / recovery use the provider adapter's own
 network timeout (`advanced.timeout`, default 30s). The fast `<2s` CI assertion is an
 offline performance check with a mock provider, not a runtime deadline.
+
+**No time limits by default.** Provider calls, policy engine CLI (`pre_call`/`post_call`/
+ladder), capability probe, planner, recovery, and long job steps have **no default timeout** —
+a provider may take minutes and a task step may take 30+ minutes without being cut or killed
+(no wall clock, no idle kill, no CPU-time rlimit). Explicit positive `timeout` on a call or
+provider `advanced.timeout` (0 = unlimited) remains opt-in. `/api/system/runtime` reports
+`no_time_limits: true` and `wall_clock_unlimited: true`; `/api/runtime/metrics` reports stage
+p50/p95 as observability only.

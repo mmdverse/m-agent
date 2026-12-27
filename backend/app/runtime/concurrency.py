@@ -95,7 +95,7 @@ def resource_share(active: int = 1) -> dict[str, int]:
     n = max(1, int(active))
     return {
         "mem_mb": max(512, lim["mem_mb"] // n),
-        "cpu_s": max(lim["cpu_s"], 3700),
+        "cpu_s": 0,  # unlimited CPU time
         "nice": 10 + min(9, n - 1),
         "ionice_class": 2,
     }

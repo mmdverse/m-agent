@@ -4865,12 +4865,12 @@ function runOci(o) {
     const child = spawn(o.runtime, args, { stdio: ["ignore", "pipe", "pipe"], detached: true });
     let stdout = "";
     let stderr = "";
-    const timer = setTimeout(() => {
+    const timer = o.timeoutMs > 0 ? setTimeout(() => {
       try {
         process.kill(-child.pid, "SIGKILL");
       } catch {
       }
-    }, o.timeoutMs);
+    }, o.timeoutMs) : null;
     child.stdout?.on("data", (d) => {
       stdout += d.toString("utf8");
     });
@@ -4878,7 +4878,7 @@ function runOci(o) {
       stderr += d.toString("utf8");
     });
     child.on("close", (code) => {
-      clearTimeout(timer);
+      if (timer !== null) clearTimeout(timer);
       resolve({ stdout, stderr, exitCode: code });
     });
   });
@@ -5030,7 +5030,7 @@ async function healthCheckLocalOpenWeight(cfg) {
   try {
     const res = await fetch(url, {
       headers: cfg.apiKey ? { authorization: `Bearer ${cfg.apiKey}` } : {},
-      signal: AbortSignal.timeout(cfg.timeoutMs ?? 3e3)
+      signal: cfg.timeoutMs && cfg.timeoutMs > 0 ? AbortSignal.timeout(cfg.timeoutMs) : void 0
     });
     if (!res.ok) return {
       status: "not_configured",
@@ -5482,7 +5482,7 @@ var SandboxGate = class _SandboxGate {
     this.egressMode = options.egress ?? "open";
     this.allowlist = [...options.egressAllowlist ?? []];
     this.envAllowlist = [...SAFE_ENV_KEYS, ...options.envAllowlist ?? []];
-    this.timeoutMs = options.timeoutMs ?? 15e3;
+    this.timeoutMs = options.timeoutMs ?? 0;
     this.maxOutputBytes = options.maxOutputBytes ?? 1024 * 1024;
     this.image = options.image ?? "python:3.12-slim";
     this.pidsLimit = options.pidsLimit ?? 64;
@@ -5598,10 +5598,10 @@ var SandboxGate = class _SandboxGate {
     let cgroup = { applied: false, path: "", reason: "not started" };
     let slirp = null;
     let timedOut = false;
-    const timer = setTimeout(() => {
+    const timer = timeoutMs > 0 ? setTimeout(() => {
       timedOut = true;
       if (child.pid) this.killTree(child.pid);
-    }, timeoutMs);
+    }, timeoutMs) : null;
     await new Promise((resolve) => {
       if (child.pid === void 0) {
         resolve();
@@ -5618,7 +5618,7 @@ var SandboxGate = class _SandboxGate {
         resolve();
       });
     });
-    clearTimeout(timer);
+    if (timer !== null) clearTimeout(timer);
     if (existsSync2(pidF)) {
       const innerPid = Number(readFileSync(pidF, "utf8").trim());
       cgroup = applyCgroupV2(innerPid, this.memoryMb, this.pidsLimit);
@@ -5677,10 +5677,10 @@ var SandboxGate = class _SandboxGate {
       });
       let stdout = "", stderr = "";
       let killed = false;
-      const timer = setTimeout(() => {
+      const timer = timeoutMs > 0 ? setTimeout(() => {
         killed = true;
         if (child.pid) this.killTree(child.pid);
-      }, timeoutMs);
+      }, timeoutMs) : null;
       child.stdout?.on("data", (d) => {
         if (stdout.length < this.maxOutputBytes) stdout += d.toString("utf8");
       });
@@ -5688,7 +5688,7 @@ var SandboxGate = class _SandboxGate {
         if (stderr.length < this.maxOutputBytes) stderr += d.toString("utf8");
       });
       child.on("close", (code, signal) => {
-        clearTimeout(timer);
+        if (timer !== null) clearTimeout(timer);
         resolve({
           stdout,
           stderr,

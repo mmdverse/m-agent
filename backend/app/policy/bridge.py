@@ -13,7 +13,7 @@ class PolicyEngineUnavailable(RuntimeError):
     pass
 
 
-def call_engine(payload: dict[str, Any], *, timeout: float = 20.0) -> dict[str, Any]:
+def call_engine(payload: dict[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
     if not CLI.is_file():
         raise PolicyEngineUnavailable(f"Missing build: {CLI} (run npm run build in policy-engine)")
     try:
@@ -22,7 +22,7 @@ def call_engine(payload: dict[str, Any], *, timeout: float = 20.0) -> dict[str, 
             input=json.dumps(payload, ensure_ascii=False),
             capture_output=True,
             text=True,
-            timeout=timeout,
+            timeout=timeout,  # None = no timeout on the policy engine
             cwd=str(ROOT),
             check=True,
         )

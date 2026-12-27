@@ -19,9 +19,14 @@ def _uid() -> str:
 def _default_advanced() -> dict:
     return {
         "context_length": 200000, "max_output_tokens": 65536, "temperature": 0.7,
-        "timeout": 30, "retry_count": 1, "priority": 50, "custom_headers": {},
+        "timeout": 0, "retry_count": 1, "priority": 50, "custom_headers": {},  # 0 = unlimited
         "custom_api_path": "", "compatibility": {},
     }
+
+
+def _provider_timeout(adv: dict) -> int | None:
+    t = adv.get("timeout", 0)
+    return int(t) if t and int(t) > 0 else None
 
 
 def get_client(db: Session, provider: Provider) -> OpenAICompatibleClient:
@@ -35,9 +40,9 @@ def get_client(db: Session, provider: Provider) -> OpenAICompatibleClient:
     key = deobfuscate_key(provider.api_key_enc)
     if is_agentrouter(provider.name, provider.base_url):
         return AgentRouterClient(provider.base_url, key, advanced=adv,
-                                 timeout=int(adv.get("timeout", 30)))
+                                 timeout=_provider_timeout(adv))
     return OpenAICompatibleClient(provider.base_url, key, advanced=adv,
-                                  timeout=int(adv.get("timeout", 30)))
+                                  timeout=_provider_timeout(adv))
 
 
 def serialize_provider(db: Session, p: Provider) -> dict:

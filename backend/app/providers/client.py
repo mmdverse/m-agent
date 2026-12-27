@@ -15,14 +15,15 @@ class ProviderError(Exception):
 
 
 class OpenAICompatibleClient:
-    def __init__(self, base_url: str, api_key: str, *, advanced: dict | None = None, timeout: int = 30):
+    def __init__(self, base_url: str, api_key: str, *, advanced: dict | None = None, timeout: int | None = None):
         adv = advanced or {}
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.path = adv.get("custom_api_path") or "/chat/completions"
         if not self.path.startswith("/"):
             self.path = "/" + self.path
-        self.timeout = float(adv.get("timeout") or timeout)
+        _t = adv.get("timeout", timeout)
+        self.timeout = float(_t) if _t and float(_t) > 0 else None  # None = unlimited
         self.retries = max(0, min(3, int(adv.get("retry_count", 1))))
         self.headers = {"Content-Type": "application/json"}
         if api_key:

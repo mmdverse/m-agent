@@ -134,10 +134,10 @@ class JobManager:
                     workspace: str | None = None,
                     on_decision: Callable[[dict, str], Any] | None = None) -> dict:
         from app.terminal.executor import terminal
-        from app.runtime.budgets import DEFAULT_STEP_BUDGET_S
+        # No default wall/step/idle limit: 0 = unlimited (user correction).
+        # Explicit positive `timeout` is still honored when a caller asks for one.
         workdir = terminal.safe_cwd(cwd)
-        # Clause 4: step_budget is generous, task_budget = 0 (unlimited).
-        step_budget = float(timeout or getattr(config, "RUNTIME_MAX_WALL_CLOCK_S", DEFAULT_STEP_BUDGET_S))
+        step_budget = float(timeout or 0)
         job_id = "job-" + uuid.uuid4().hex[:12]
         ws = workspace or str(config.WORKSPACE_DIR)
         job = Job(job_id, command, timeout=int(step_budget),
@@ -233,7 +233,13 @@ class JobManager:
         try:
             while True:
                 pump = asyncio.create_task(self._pump(job, proc))
-                done, _pending = await asyncio.wait({pump}, timeout=max(0.2, job.budgets.idle_budget_s))
+                if job.budgets.idle_budget_s <= 0:
+                    # No idle watchdog: wait for the process for as long as it takes.
+                    await pump
+                    done = {pump}
+                else:
+                    done, _pending = await asyncio.wait(
+                        {pump}, timeout=max(0.2, job.budgets.idle_budget_s))
                 if pump in done:
                     await pump
                     if proc.returncode is None:

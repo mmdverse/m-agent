@@ -14,8 +14,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-DEFAULT_STEP_BUDGET_S = 3600.0
-DEFAULT_IDLE_BUDGET_S = 60.0
+DEFAULT_STEP_BUDGET_S = 0.0  # 0 = unlimited
+DEFAULT_IDLE_BUDGET_S = 0.0   # 0 = disabled (no time-based kill)
 
 
 def _env_float(name: str, default: float) -> float:
@@ -54,7 +54,7 @@ class JobBudgets:
             self.cost_spent += cost
 
     def idle_exceeded(self) -> bool:
-        return (time.monotonic() - self.last_progress) >= self.idle_budget_s
+        return self.idle_budget_s > 0 and (time.monotonic() - self.last_progress) >= self.idle_budget_s
 
     def elapsed(self) -> float:
         return time.monotonic() - self.started_at
@@ -73,6 +73,8 @@ class JobBudgets:
 
         Never uses elapsed time alone as a kill reason.
         """
+        if self.idle_budget_s <= 0:
+            return {"action": "continue", "reason": "idle_budget_disabled"}
         if not self.idle_exceeded():
             return {"action": "continue", "reason": "progress"}
         if self.retries < self.max_retries:

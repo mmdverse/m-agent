@@ -211,7 +211,7 @@ export class SandboxGate {
         this.egressMode = options.egress ?? 'open';
         this.allowlist = [...(options.egressAllowlist ?? [])];
         this.envAllowlist = [...SAFE_ENV_KEYS, ...(options.envAllowlist ?? [])];
-        this.timeoutMs = options.timeoutMs ?? 15000;
+        this.timeoutMs = options.timeoutMs ?? 0; // 0 = no timeout (long tasks allowed)
         this.maxOutputBytes = options.maxOutputBytes ?? 1024 * 1024;
         this.image = options.image ?? 'python:3.12-slim';
         this.pidsLimit = options.pidsLimit ?? 64;
@@ -321,11 +321,11 @@ export class SandboxGate {
         let cgroup = { applied: false, path: '', reason: 'not started' };
         let slirp = null;
         let timedOut = false;
-        const timer = setTimeout(() => {
+        const timer = timeoutMs > 0 ? setTimeout(() => {
             timedOut = true;
             if (child.pid)
                 this.killTree(child.pid);
-        }, timeoutMs);
+        }, timeoutMs) : null;
         await new Promise((resolve) => {
             if (child.pid === undefined) {
                 resolve();
@@ -339,7 +339,8 @@ export class SandboxGate {
             }, 25);
             child.once('exit', () => { clearInterval(poll); resolve(); });
         });
-        clearTimeout(timer);
+        if (timer !== null)
+            clearTimeout(timer);
         if (existsSync(pidF)) {
             const innerPid = Number(readFileSync(pidF, 'utf8').trim());
             cgroup = applyCgroupV2(innerPid, this.memoryMb, this.pidsLimit);
@@ -386,14 +387,17 @@ export class SandboxGate {
             });
             let stdout = '', stderr = '';
             let killed = false;
-            const timer = setTimeout(() => { killed = true; if (child.pid)
-                this.killTree(child.pid); }, timeoutMs);
+            const timer = timeoutMs > 0
+                ? setTimeout(() => { killed = true; if (child.pid)
+                    this.killTree(child.pid); }, timeoutMs)
+                : null;
             child.stdout?.on('data', (d) => { if (stdout.length < this.maxOutputBytes)
                 stdout += d.toString('utf8'); });
             child.stderr?.on('data', (d) => { if (stderr.length < this.maxOutputBytes)
                 stderr += d.toString('utf8'); });
             child.on('close', (code, signal) => {
-                clearTimeout(timer);
+                if (timer !== null)
+                    clearTimeout(timer);
                 resolve({ stdout, stderr, exitCode: code, signal: killed ? 'SIGKILL' : signal,
                     cgroup: { applied: false, path: '', reason: 'env boundary only' } });
             });

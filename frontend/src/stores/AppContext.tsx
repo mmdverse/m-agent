@@ -102,9 +102,12 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({ children })
   const setLang = useCallback((v: Lang) => {
     setLangState(v); put('/settings', { values: { language: v } }).catch(() => {})
   }, [])
-  const waitTaskDone = useCallback((runId: string, timeoutMs = 360000) => new Promise<string | null>(resolve => {
-    const timer = window.setTimeout(() => { doneWaiters.current.delete(runId); resolve(null) }, timeoutMs)
-    doneWaiters.current.set(runId, status => { window.clearTimeout(timer); resolve(status) })
+  const waitTaskDone = useCallback((runId: string, timeoutMs = 0) => new Promise<string | null>(resolve => {
+    // timeoutMs = 0 means no waiter deadline (long 30+ minute tasks stay attached).
+    const timer = timeoutMs > 0
+      ? window.setTimeout(() => { doneWaiters.current.delete(runId); resolve(null) }, timeoutMs)
+      : null
+    doneWaiters.current.set(runId, status => { if (timer !== null) window.clearTimeout(timer); resolve(status) })
   }), [])
 
   // Live structured backend events over a single stable WebSocket.

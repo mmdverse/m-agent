@@ -54,9 +54,11 @@ class TerminalEngine:
 
     @staticmethod
     def _wall_clock(timeout: int | None) -> int:
+        """0 = unlimited (default). Explicit positive timeout is still honored."""
+        if timeout is None or int(timeout) <= 0:
+            return 0
         ceiling = max(86400, int(getattr(config, "RUNTIME_MAX_WALL_CLOCK_S", 3600)))
-        default = int(getattr(config, "RUNTIME_MAX_WALL_CLOCK_S", 3600))
-        return max(1, min(ceiling, int(timeout or default)))
+        return max(1, min(ceiling, int(timeout)))
 
     @staticmethod
     def _egress_ok(command: str) -> tuple[bool, str]:
@@ -183,7 +185,7 @@ class TerminalEngine:
                                           run_id=task_id, agent=agent_id, tool="terminal_execute",
                                           status="running", component="terminal",
                                           data={"execution_id": exec_id, "stream": True}, persist=False)
-            await asyncio.wait_for(_pump(proc), timeout=wall)
+            await (_pump(proc) if wall <= 0 else asyncio.wait_for(_pump(proc), timeout=wall))
             await proc.wait()
             output = "".join(chunks)
             exit_code = proc.returncode
@@ -195,7 +197,7 @@ class TerminalEngine:
                 self._processes[exec_id] = proc2
                 chunks = []
                 emitted = 0
-                await asyncio.wait_for(_pump(proc2), timeout=wall)
+                await (_pump(proc2) if wall <= 0 else asyncio.wait_for(_pump(proc2), timeout=wall))
                 await proc2.wait()
                 output = ("syn-scan unavailable (NET_RAW missing), fell back to -sT\n"
                           + "".join(chunks))
@@ -333,7 +335,7 @@ class TerminalEngine:
         from app.core import config as cfg
         wall = int(getattr(cfg, "RUNTIME_MAX_WALL_CLOCK_S", 3600))
         return {
-            "cpu_s": max(wall + 60, int(getattr(cfg, "RUNTIME_MAX_CPU_SECONDS", 3700))),
+            "cpu_s": 0,  # no CPU-time cap (long 30+ minute builds must not be killed)
             "mem_mb": max(128, int(getattr(cfg, "RUNTIME_MAX_MEMORY_MB", 2048))),
             "file_mb": max(64, int(getattr(cfg, "RUNTIME_MAX_FILE_MB", 4096))),
         }
@@ -349,10 +351,7 @@ class TerminalEngine:
             return None
 
         def apply() -> None:
-            try:
-                resource.setrlimit(resource.RLIMIT_CPU, (lim["cpu_s"], lim["cpu_s"] + 30))
-            except Exception:
-                pass
+            # No RLIMIT_CPU: task steps may take 30+ minutes of CPU time.
             try:
                 mb = lim["file_mb"] * 1024 * 1024
                 resource.setrlimit(resource.RLIMIT_FSIZE, (mb, mb))
@@ -570,7 +569,8 @@ class TerminalEngine:
             "container_network": "none" if egress == "none" else "host (DNS UDP 53 open)",
             "egress": egress,
             "egress_allowlist": list(getattr(config, "RUNTIME_EGRESS_ALLOWLIST", [])),
-            "max_wall_clock_s": int(getattr(config, "RUNTIME_MAX_WALL_CLOCK_S", 3600)),
+            "max_wall_clock_s": 0,  # unlimited by default (explicit caller timeout still honored)
+            "wall_clock_unlimited": True,
             "workspace_jail": str(config.WORKSPACE_DIR),
             "resource_limits": TerminalEngine._limits(),
             "uploads_directory": "uploads",

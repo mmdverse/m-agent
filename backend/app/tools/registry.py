@@ -1,6 +1,6 @@
 """Centralized dynamic Tool Registry: schemas, permissions, availability, execution logs."""
 from __future__ import annotations
-import asyncio, inspect, json, time, uuid
+import asyncio, inspect, json, os, time, uuid
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 from app.core import config
@@ -141,9 +141,15 @@ class ToolRegistry:
         approval = None
         try:
             result_or_coro = spec.handler(safe_args, ctx)
-            tool_timeout = max(int(spec.timeout), int(getattr(config, "RUNTIME_MAX_WALL_CLOCK_S", 3600))) \
-                if spec.category in ("terminal", "ssh", "deploy") else spec.timeout
-            raw = await asyncio.wait_for(result_or_coro, timeout=tool_timeout) if inspect.isawaitable(result_or_coro) else result_or_coro
+            # No enforced tool timeout by default: providers and long steps may take 30+ min.
+            # Explicit opt-in via M_AGENT_ENFORCE_TOOL_TIMEOUT=1 keeps advisory spec.timeout active.
+            enforce = os.getenv("M_AGENT_ENFORCE_TOOL_TIMEOUT", "0") == "1"
+            tool_timeout = int(spec.timeout or 0) if enforce else 0
+            if inspect.isawaitable(result_or_coro):
+                raw = await (asyncio.wait_for(result_or_coro, timeout=tool_timeout)
+                             if tool_timeout > 0 else result_or_coro)
+            else:
+                raw = result_or_coro
             output = raw if isinstance(raw, (dict, list, str, int, float, bool, type(None))) else str(raw)
             status, error_text = "completed", ""
         except asyncio.TimeoutError:

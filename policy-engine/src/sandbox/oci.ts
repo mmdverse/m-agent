@@ -62,11 +62,13 @@ export function runOci(o: OciOptions): Promise<{ stdout: string; stderr: string;
     const child = spawn(o.runtime, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     let stdout = '';
     let stderr = '';
-    const timer = setTimeout(() => { try { process.kill(-child.pid!, 'SIGKILL'); } catch {} }, o.timeoutMs);
+    const timer = o.timeoutMs > 0
+      ? setTimeout(() => { try { process.kill(-child.pid!, 'SIGKILL'); } catch {} }, o.timeoutMs)
+      : null;
     child.stdout?.on('data', (d: Buffer) => { stdout += d.toString('utf8'); });
     child.stderr?.on('data', (d: Buffer) => { stderr += d.toString('utf8'); });
     child.on('close', (code: number | null) => {
-      clearTimeout(timer);
+      if (timer !== null) clearTimeout(timer);
       resolve({ stdout, stderr, exitCode: code });
     });
   });

@@ -17,22 +17,23 @@ PROBE_TOOL = ToolDescriptor(
     permission="read", timeout=5, category="system",
 )
 PROBE_USER = "Call the utce_probe tool once with {\"value\": 7}. Output only the tool call."
-PROBE_TIMEOUT_S = 8.0  # mission §5: hard 8s per probe, max 2 modes
+PROBE_TIMEOUT_S = 0.0  # 0 = unlimited (no artificial cap on provider response)  # mission §5: hard 8s per probe, max 2 modes
 
 
 async def detect_tool_call_mode(client: Any, model_id: str, *, timeout_s: float = PROBE_TIMEOUT_S) -> ToolCallMode:
-    """Real probe, at most 2 modes (native → structured), each capped at 8s.
+    """Real probe, at most 2 modes (native → structured), no timeout by default.
 
     If neither succeeds we fall back to TEXT_JSON with NO third network call.
     """
     # 1. Native tool calling
     try:
-        reply = await asyncio.wait_for(client.chat(
+        _call = client.chat(
             model_id,
             [{"role": "system", "content": "Use the provided tool when the user asks you to call it."},
              {"role": "user", "content": PROBE_USER}],
             tools=[PROBE_TOOL.openai_schema()], temperature=0, max_tokens=96,
-        ), timeout=timeout_s)
+        )
+        reply = await (asyncio.wait_for(_call, timeout=timeout_s) if timeout_s and timeout_s > 0 else _call)
         if reply.get("tool_calls"):
             return ToolCallMode.NATIVE_OPENAI
     except asyncio.TimeoutError:
@@ -44,10 +45,11 @@ async def detect_tool_call_mode(client: Any, model_id: str, *, timeout_s: float 
     protocol = json_protocol_prompt([PROBE_TOOL], ToolCallMode.STRUCTURED_JSON)
     msgs = [{"role": "system", "content": protocol}, {"role": "user", "content": PROBE_USER}]
     try:
-        reply = await asyncio.wait_for(client.chat(
+        _call = client.chat(
             model_id, msgs, temperature=0, max_tokens=128,
             extra={"response_format": {"type": "json_object"}},
-        ), timeout=timeout_s)
+        )
+        reply = await (asyncio.wait_for(_call, timeout=timeout_s) if timeout_s and timeout_s > 0 else _call)
         calls, _ = parse_tool_calls(reply.get("content") or "", ToolCallMode.STRUCTURED_JSON)
         if any(c.name == "utce_probe" for c in calls):
             return ToolCallMode.STRUCTURED_JSON

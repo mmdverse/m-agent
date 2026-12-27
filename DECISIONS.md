@@ -103,3 +103,17 @@ performance checks with a local mock provider**, never runtime cutoffs. Stage p5
 are observability only. Probe timeout (8s) and `idle_budget` (60s no-output watchdog for
 detached jobs) are unchanged. Regression probes: `test_fast_path_has_no_artificial_model_timeout`
 (6s healthy provider → real answer), `test_no_artificial_model_call_timeouts`.
+
+### User correction — zero time limits everywhere (overrides clause 2/4/5 explicit caps)
+Providers differ widely in latency and task steps may last 30+ minutes. **No default time
+limit exists on any call**: provider HTTP clients (`timeout=None`), policy-engine bridge
+(`timeout=None`, no `3.0s` CLI cap in `policy/turn.py`), capability probe (`PROBE_TIMEOUT_S=0`),
+planner, recovery, ladder, token-cap ladder (no timeout shrinking), terminal/detached jobs
+(`step_budget=0`, `task_budget=0`, `idle_budget=0`, `RLIMIT_CPU` removed, no wall `wait_for`),
+tool registry (advisory `spec.timeout` never enforced unless `M_AGENT_ENFORCE_TOOL_TIMEOUT=1`),
+policy-engine sandbox defaults (`timeoutMs=0`, explicit test timeouts preserved), and the
+frontend task waiter (`timeoutMs=0`). An explicit positive `timeout` passed by a caller or
+provider `advanced.timeout` is still honored as an opt-in; `0`/`None` means unlimited everywhere.
+Manifest reports `no_time_limits: true` and `wall_clock_unlimited: true`. Stage p50/p95 stay
+observability only. Regression probes: `test_no_artificial_model_call_timeouts` and
+`test_long_silent_task_has_no_idle_or_wall_kill`.
