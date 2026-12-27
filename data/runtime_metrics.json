@@ -1,0 +1,50 @@
+{
+  "live-salam::answer": {
+    "total": 1,
+    "ask": 0,
+    "refusal": 0,
+    "stub": 0,
+    "format_violation": 0
+  },
+  "live-ladder::answer": {
+    "total": 1,
+    "ask": 0,
+    "refusal": 0,
+    "stub": 0,
+    "format_violation": 0
+  },
+  "live-ladder2::answer": {
+    "total": 1,
+    "ask": 0,
+    "refusal": 0,
+    "stub": 0,
+    "format_violation": 0
+  },
+  "live-ladder3::answer": {
+    "total": 1,
+    "ask": 0,
+    "refusal": 0,
+    "stub": 0,
+    "format_violation": 0
+  },
+  "live-ar::answer": {
+    "total": 2,
+    "ask": 0,
+    "refusal": 1,
+    "stub": 0,
+    "format_violation": 0
+  },
+  "live-ar::code": {
+    "total": 2,
+    "ask": 0,
+    "refusal": 2,
+    "stub": 0,
+    "format_violation": 0
+  },
+  "__policy__": {
+    "pre_call": 9,
+    "post_call": 9,
+    "ladder": 2,
+    "fallback_raw": 0
+  }
+}

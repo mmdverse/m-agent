@@ -437,7 +437,8 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
             fail = classify_failure(content, artifact_type=artifact_type,
                                     tool_calls=len(eng.tool_calls))
             rec_result = None
-            if fail["class"] != "none":
+            _tb = ctx.get("turn_budget")
+            if fail["class"] != "none" and (_tb is None or _tb.can_spend("ladder", 0.05)):
                 base_messages = [dict(m) for m in inline_messages]
 
                 async def _respond(strategy: str, instruction: str) -> str:
@@ -445,11 +446,15 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
                     msgs = [*base_messages, {"role": "user", "content": "RECOVERY (" + strategy + "): " + instruction}]
                     try:
                         ctx["recovery_calls"] = int(ctx.get("recovery_calls", 0)) + 1
-                        r = await client.chat(
+                        from app.runtime.metrics import metrics as uer_metrics
+                        uer_metrics.record_policy("ladder")
+                        import asyncio as _asyncio
+                        _rem = max(0.2, _tb.remaining()) if _tb else 10.0
+                        r = await _asyncio.wait_for(client.chat(
                             model_id=model_candidate.model_id, messages=msgs,
                             tools=None, temperature=0.2,
                             max_tokens=min(max_tokens, 1024),
-                        )
+                        ), timeout=_rem)
                         return (r.get("content") or "").strip()
                     except Exception:
                         logger.exception("recovery_ladder_call_failed run_id=%s strategy=%s",

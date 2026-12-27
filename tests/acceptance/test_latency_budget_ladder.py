@@ -203,6 +203,8 @@ def test_synthetic_refusal_ladder_makes_real_second_call(client, monkeypatch):
         assert task["status"] == "completed", task.get("error")
         assert sum("RECOVERY (" in s for s in _user_texts(prov)) >= 1
         assert "def add" in task["result"]
+        from app.runtime.metrics import metrics
+        assert metrics.policy_stats()["ladder"] >= 1
         client.delete(f"/api/providers/{pid}")
     finally:
         prov.close()
