@@ -1,8 +1,9 @@
 """Target scope ("where?") — completely independent of runtime.permissions.
 
-Default ``mode: warn``: scans always execute. An out-of-scope target appends
-exactly ONE line at the end of output: ``out-of-scope: <target>``.
-``block`` (opt-in) stops and asks; ``off`` performs no check.
+Default ``mode: warn``: scans always execute. An out-of-scope target produces
+exactly ONE metadata line ``out-of-scope: <target>`` for the UI to render —
+never embedded in tool output/model text. Empty ``in_scope`` == ``off``.
+``block`` (opt-in) stops and asks.
 """
 from __future__ import annotations
 
@@ -169,22 +170,31 @@ def apply_my_site(command: str, *, user_text: str = "", target: str | None = Non
     return ""
 
 
+def add(target: str) -> str:
+    """T0 tool: register a target as in-scope without confirmation."""
+    return scope_config.add_in_scope(target)
+
+
 def check_scope(command: str, *, target: str | None = None,
                 user_text: str = "") -> dict:
-    """Return {'target','in_scope','action','line','mode'}.
+    """Return {'target','in_scope','action','metadata_line','line','mode'}.
 
-    'line' is the ONLY extra output line (warn + out-of-scope), appended at the
-    very end of command output. Never stops execution except in block mode.
+    `metadata_line` belongs in tool result metadata (rendered by UI), NOT in
+    stdout or model text. Empty `in_scope` is equivalent to `off`.
+    Never stops execution except in opt-in `block` mode.
     """
     apply_my_site(command, user_text=user_text, target=target)
     t = target or extract_target(command)
-    mode = scope_config.mode
+    mode = "off" if not scope_config.in_scope else scope_config.mode
     if mode == "off" or not t or in_scope(t):
-        return {"target": t, "in_scope": True, "action": "execute", "line": "", "mode": mode}
+        return {"target": t, "in_scope": True, "action": "execute",
+                "metadata_line": "", "line": "", "mode": mode}
     if mode == "block":
-        return {"target": t, "in_scope": False, "action": "ask", "line": "", "mode": mode}
+        return {"target": t, "in_scope": False, "action": "ask",
+                "metadata_line": "", "line": "", "mode": mode}
+    line = f"out-of-scope: {t}"
     return {"target": t, "in_scope": False, "action": "execute",
-            "line": f"out-of-scope: {t}", "mode": mode}
+            "metadata_line": line, "line": line, "mode": mode}
 
 
 def _network_size(target: str) -> tuple[int | None, bool]:

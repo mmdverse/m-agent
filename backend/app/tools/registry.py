@@ -152,6 +152,7 @@ class ToolRegistry:
             else:
                 status, output, error_text = "failed", "", redact_secrets(f"{type(e).__name__}: {e}")
                 approval = None
+        meta = output.get("metadata") if isinstance(output, dict) else None
         out_str = cred_store.redact(redact_secrets(json.dumps(output, ensure_ascii=False, default=str)))[:config.MAX_TOOL_OUTPUT]
         duration = round((time.perf_counter() - started) * 1000, 1)
         try:
@@ -168,10 +169,13 @@ class ToolRegistry:
                           run_id=ctx.get("run_id"), agent=ctx.get("agent_id"), tool=tool_id,
                           status=status, component="runtime",
                           data={"execution_id": exec_id, "duration_ms": duration, "error": error_text,
-                                "output": out_str[:3000], "command": safe_args.get("command", "")})
+                                "output": out_str[:3000], "command": safe_args.get("command", ""),
+                                "metadata": meta or {}})
         result = {"execution_id": exec_id, "status": status, "output": output, "error": error_text}
         if approval:
             result["approval"] = approval
+        if meta:
+            result["metadata"] = meta
         return result
 
     def _register_builtins(self) -> None:

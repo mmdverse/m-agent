@@ -226,6 +226,10 @@ export const ChatPage: React.FC = () => {
                     {m.content ? <Markdown content={m.content}/>
                       : <div className="text-xs muted flex items-center gap-2"><span className="w-1.5 h-1.5 rounded-full pulse-dot" style={{ background: 'var(--err)' }}/>
                         {lang === 'fa' ? 'پاسخی ثبت نشد' : 'No response recorded'}</div>}
+                    {m.metadata?.scope_notes?.length > 0 && <div data-testid="scope-notes"
+                      className="mt-2 pt-2 border-t text-[11px] muted font-mono whitespace-pre-wrap">
+                       {(m.metadata?.scope_notes || []).join('\n')}
+                    </div>}
                   </>}
               {m.metadata?.artifacts?.length > 0 && <div className="mt-3 flex flex-wrap gap-1.5">
                 {(m.metadata?.artifacts || []).map((a: string) => <a key={a} href={`/api/files/download?path=${encodeURIComponent(a)}`}

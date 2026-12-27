@@ -200,10 +200,9 @@ class TerminalEngine:
                 output = ("syn-scan unavailable (NET_RAW missing), fell back to -sT\n"
                           + "".join(chunks))
                 exit_code = proc2.returncode
-            # Append at most ONE scope line at the very end; no preamble, no question.
-            tail = "\n".join(prepared["notes"]).strip()
-            if tail:
-                output = (output.rstrip("\n") + "\n" + tail) if output else tail
+            # Scope notes go into result METADATA (UI renders), never into stdout/model text.
+            if prepared["notes"]:
+                record["metadata"] = {"scope_notes": prepared["notes"]}
             if len(output) > config.MAX_TOOL_OUTPUT:
                 output = output[:config.MAX_TOOL_OUTPUT] + f"\n…[truncated {len(output) - config.MAX_TOOL_OUTPUT} chars]"
             record["output"] = output
@@ -225,7 +224,8 @@ class TerminalEngine:
             record["duration_ms"] = round((time.perf_counter() - started) * 1000, 1)
             await events.emit("terminal_done", f"Terminal {record['status']}",
                               run_id=task_id, agent=agent_id, tool="terminal_execute",
-                              status=record["status"], component="terminal", data={"execution_id": exec_id})
+                              status=record["status"], component="terminal",
+                              data={"execution_id": exec_id, "metadata": record.get("metadata", {})})
         return record
 
     @staticmethod

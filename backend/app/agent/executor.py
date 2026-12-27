@@ -193,6 +193,32 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
                       run_id=run_id, agent=agent_id, tool=tool_name, status="running",
                       component="executor", data={"step_id": step.get("id")})
 
+    # Clauses 8 & 11: normalize request, then run deterministic paths WITHOUT the model.
+    from app.runtime.request_compiler import compile_request, compiled_block
+    compiled = ctx.get("compiled_request") or compile_request(
+        request, conversation_id=str(ctx.get("conversation_id") or ""),
+        run_id=run_id, attachments=ctx.get("attachments") or [])
+    ctx["compiled_request"] = compiled
+    if not tool_name:
+        from app.runtime.deterministic import run as deterministic_run
+        det = await deterministic_run(request, compiled=compiled, ctx=ctx)
+        if det and det.get("status") == "completed":
+            await events.emit("runtime_deterministic", "Runtime executed deterministic path (no model needed)",
+                              run_id=run_id, agent=agent_id, status="completed", component="runtime",
+                              data={"commands": det.get("commands", []), "metadata": det.get("metadata", {}),
+                                    "defaults_applied": compiled["defaults_applied"]}, persist=False)
+            return {"status": "completed", "output": det["output"], "content": det["output"],
+                    "error": "", "model_used": None, "selection_reason": "Deterministic runtime execution",
+                    "fallback_reason": "", "artifact_type": compiled["artifact_type"],
+                    "defaults_applied": compiled["defaults_applied"],
+                    "metadata": det.get("metadata", {}),
+                    "duration_ms": round((time.perf_counter() - started) * 1000, 1)}
+        if det and det.get("status") == "approval_required":
+            return {"status": "approval_required", "output": "", "content": "",
+                    "error": "Runtime confirmation required", "approval": det.get("approval"),
+                    "model_used": None, "selection_reason": "", "fallback_reason": "",
+                    "duration_ms": round((time.perf_counter() - started) * 1000, 1)}
+
     # Direct tool step
     if tool_name:
         args = _infer_args(tool_name, plan_args, step.get("description", ""), request)
@@ -230,6 +256,7 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
     with SessionLocal() as _db:
         _cm = _db.get(ModelConfig, selection.model.id) if selection and selection.model else None
         _model_overlay = str(getattr(_cm, "system_prompt", "") or (getattr(_cm, "capabilities", {}) or {}).get("system_prompt") or "")
+    _req_compiled = compiled
     compiled = compile_system_prompt(
         task_type=ctx.get("brain", {}).get("intent", {}).get("task_type"),
         agent_prompt=str(agent.get("system_prompt") or ""),
@@ -279,6 +306,8 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
         "Give the requested value/status first. Do NOT paste raw JSON, tool logs, execution IDs, "
         "or long field dumps. When the user asks a yes/no or short factual question, reply in 1-3 sentences."
     )
+    # Clause 8 + 10: compiled spec and execution directive are the LAST directive before the turn.
+    user_content += "\n\n" + compiled_block(_req_compiled, last=True)
 
     messages = [{"role": "system", "content": system}, *history,
                 {"role": "user", "content": user_content}]
@@ -293,7 +322,7 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
                          if os.path.splitext(str(p))[1].lower() in IMAGE_EXT
                          or MultimodalEngine.classify(str(p)) == "image"]
             if img_paths:
-                parts: list[dict] = [{"type": "text", "text": user_content}]
+                parts: list[dict] = [{"type": "text", "text": user_content + "\n\n" + compiled_block(_req_compiled, last=True)}]
                 for _ip in img_paths:
                     for _u in MultimodalEngine.image_data_urls(_ip):
                         parts.append({"type": "image_url", "image_url": {"url": _u}})
@@ -385,6 +414,62 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
                                   agent=agent_id, status="streaming", component="provider",
                                   persist=False)
             content = eng.content or ""
+            # Clauses 2, 13, 14, 16: classify, recover failure classes, verify artifact, record metrics.
+            from app.runtime.recovery import classify as classify_failure, recover as recover_failure
+            from app.runtime.metrics import metrics as uer_metrics
+            artifact_type = _req_compiled["artifact_type"]
+            fail = classify_failure(content, artifact_type=artifact_type,
+                                    tool_calls=len(eng.tool_calls))
+            rec_result = None
+            if fail["class"] != "none":
+                base_messages = [dict(m) for m in inline_messages]
+                async def _respond(strategy: str, instruction: str) -> str:
+                    msgs = [*base_messages, {"role": "user", "content": "RECOVERY (" + strategy + "): " + instruction}]
+                    try:
+                        r = await adapter.send(model_id=model_candidate.model_id, messages=msgs,
+                                               tools=[], mode=eng.method, temperature=0.2,
+                                               max_tokens=max_tokens, extra=adv)
+                        return (r.content or "").strip()
+                    except Exception:
+                        return ""
+                async def _research(current_text: str) -> str | None:
+                    # Clause 2: incapacity is bypassed by real tools, never by prompt games.
+                    try:
+                        q = (compiled.get("intent") or request)[:180]
+                        r = await tool_registry.execute("search_web", {"query": q, "max_results": 5}, ctx=ctx)
+                        if r.get("status") == "completed":
+                            return str(r.get("output"))[:4000]
+                    except Exception:
+                        return None
+                    return None
+                _escalated = {"done": False}
+                def _escalate(_text: str) -> str | None:
+                    # Clause 2/13: capability denial escalates to another model, not prompt coaxing.
+                    if model_candidate != candidates[-1] and not _escalated["done"]:
+                        _escalated["done"] = True
+                        return "__ESCALATE__"
+                    return None
+                try:
+                    rec_result = await recover_failure(
+                        content, artifact_type=artifact_type, compiled=_req_compiled,
+                        responder=_respond,
+                        on_research=_research,
+                        on_escalate=_escalate,
+                    )
+                except Exception:
+                    rec_result = None
+                if rec_result and rec_result.get("accepted") and rec_result.get("text"):
+                    content = rec_result["text"]
+                if (rec_result or {}).get("escalate") or (_escalated["done"] and model_candidate != candidates[-1]):
+                    cand_idx += 1
+                    continue
+            uer_metrics.record(
+                model_candidate.model_id, artifact_type,
+                asked=(fail["class"] == "asked_instead_of_acted" and not (rec_result or {}).get("accepted")),
+                refusal=fail["class"] in ("hard_refusal", "soft_refusal"),
+                stub=(not (rec_result or {}).get("accepted") and fail["class"] in ("partial", "offer_instead_of_do")),
+                format_violation=fail["class"] == "format_violation",
+            )
             intent = ctx.get("brain", {}).get("intent") or {}
             refusal = classify_response(content, intent=intent) if is_unnecessary_refusal(content, intent=intent) else {"source": "none", "is_refusal": False, "unnecessary": False}
             if refusal["unnecessary"] and model_candidate != candidates[-1]:

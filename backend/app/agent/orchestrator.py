@@ -153,6 +153,10 @@ class Orchestrator:
             await events.emit("task_started", f"Run {run_id} started", run_id=run_id,
                               status="running", component="orchestrator")
             with SessionLocal() as db:
+                from app.runtime.request_compiler import compile_request as _compile_request
+                _precompiled = _compile_request(
+                    req.message, conversation_id=str(req.conversation_id or ""),
+                    run_id=run_id, attachments=req.attachments or [])
                 brain = brain_decide(
                     message=req.message, run_id=run_id,
                     conversation={"project_id": req.project_id, "has_attachments": bool(req.attachments)},
@@ -169,8 +173,11 @@ class Orchestrator:
                     router_fn=lambda msg: select_model(db, explicit_model=req.model_id if not req.auto_model else None, task=msg),
                     fallback_fn=(lambda mid: [] if not req.auto_model else
                                  [x.id for x in fallback_order(db, select_model(db, task=req.message), avoid_provider_policy=True)]),
-                    context={"auto_model": req.auto_model},
+                    context={"auto_model": req.auto_model, "compiled_request": _precompiled},
                 )
+                brain["intent"]["artifact_type"] = __import__(
+                    "app.runtime.decision_defaults", fromlist=["infer_artifact_type"]
+                ).infer_artifact_type(req.message)
                 selection = select_model(db, explicit_model=req.model_id if not req.auto_model else None,
                                          task=req.message, intent=brain["intent"])
             if not selection.model:
@@ -224,6 +231,7 @@ class Orchestrator:
             results: dict[str, dict] = {}
             cred_bundle = credentials.get(run_id, req.conversation_id)
             ctx: dict = {"project_id": req.project_id, "conversation_id": req.conversation_id,
+                         "compiled_request": _precompiled,
                          "auto_model": bool(req.auto_model), "pinned_model": selection.model.id if (not req.auto_model and selection.model) else None,
                          "artifacts": [], "brain": brain,
                          "policy_turn": policy_turn,
@@ -316,12 +324,23 @@ class Orchestrator:
                 final_content = ("\n".join(parts)[:1200] or
                                  ("نتیجه‌ای ثبت نشد." if any(ord(ch) > 0x600 for ch in req.message)
                                   else "No result recorded."))
+            # Clause 7: exactly one scope note in result metadata for the UI, never in model text.
+            scope_notes: list[str] = []
+            for r in step_results:
+                for meta in (r.get("metadata"), (r.get("tool_result") or {}).get("metadata")):
+                    if isinstance(meta, dict):
+                        for n in (meta.get("scope_notes") or []):
+                            line = str(n).strip()
+                            if line.startswith("out-of-scope:") and line not in scope_notes:
+                                scope_notes.append(line)
+            if len(scope_notes) > 1:
+                scope_notes = scope_notes[:1]
             with SessionLocal() as db:
                 t = db.get(Task, run_id)
                 t.artifacts = ctx.get("artifacts", [])
             reasoning_text = next((str(r.get("reasoning") or "") for r in reversed(step_results) if r.get("reasoning")), "")
             verification = await verify_task({"id": run_id, "artifacts": ctx.get("artifacts", [])}, step_results)
-            refusal_info = evaluate_refusal(response_text=final_content, intent=brain["intent"])
+            refusal_info = evaluate_refusal(response_text=final_content, intent=brain.get("intent") or {})
             if refusal_info.get("unnecessary"):
                 verification["failed"].append({"reason": "Unnecessary model refusal detected"})
                 verification["passed"] = False
@@ -343,11 +362,13 @@ class Orchestrator:
                                                   "brain_decision_id": brain.get("decision_id"),
                                                   "prompt_version": brain.get("prompt_version"),
                                                   "refusal": refusal_info,
+                                                  "scope_notes": scope_notes,
                                                   "reasoning": reasoning_text[:8000]}))
                 db.commit()
             await events.emit("task_done", f"Run {run_id} {t.status}", run_id=run_id,
                               status=t.status, component="orchestrator",
-                              data={"artifacts": t.artifacts or [], "verification": verification})
+                              data={"artifacts": t.artifacts or [], "verification": verification,
+                                    "scope_notes": scope_notes})
         except asyncio.CancelledError:
             with SessionLocal() as db:
                 t = db.get(Task, run_id)

@@ -106,3 +106,29 @@ async def stream_job(job_id: str, after_offset: int = 0):
 @router.post("/jobs/{job_id}/stop")
 def stop_job(job_id: str):
     return {"stopped": jobs.stop(job_id)}
+
+
+@router.get("/decision-defaults")
+def get_decision_defaults():
+    """Clause 9: live report of runtime-owned defaults (no model guesses)."""
+    from app.runtime.decision_defaults import defaults_report
+    return defaults_report()
+
+
+@router.post("/request/compile")
+def post_compile_request(body: dict):
+    """Clause 8: inspect the compiled request for a user turn."""
+    from app.runtime.request_compiler import compile_request, compiled_block
+    c = compile_request(str(body.get("message") or ""),
+                        conversation_id=str(body.get("conversation_id") or ""),
+                        run_id=str(body.get("run_id") or ""),
+                        attachments=body.get("attachments") or [],
+                        artifact_hint=body.get("artifact_hint"))
+    return {"compiled": c, "block": compiled_block(c, last=True)}
+
+
+@router.get("/metrics")
+def get_metrics():
+    """Clause 16: live per-(model x artifact_type) success/refusal rates."""
+    from app.runtime.metrics import metrics
+    return metrics.report()

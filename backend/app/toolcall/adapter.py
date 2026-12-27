@@ -41,10 +41,12 @@ def json_protocol_prompt(tools: list[ToolDescriptor], mode: ToolCallMode) -> str
     return (
         "UNIVERSAL TOOL CALLING PROTOCOL (model-independent)\n"
         + strict + "\n"
-        "When a tool is needed respond with:\n"
-        '{"tool_calls":[{"name":"<exact_tool_id>","arguments":{...}}]}\n'
+        "When a tool is needed respond with EXACTLY one constrained object:\n"
+        '{"tool":"<exact_tool_id>","args":{...}}\n'
+        "(equivalently {\"tool_calls\":[{\"name\":\"<exact_tool_id>\",\"arguments\":{...}}]})\n"
+        "Start directly with that tool-call token (or 'Executing:'), never a preamble.\n"
         "When no tool is needed respond with:\n"
-        '{"answer":"<final answer to the user>"}\n'
+        '{"answer":"<final answer or artifact>"}\n'
         "Available tools:\n" + json.dumps(compact, ensure_ascii=False)
     )
 

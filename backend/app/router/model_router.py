@@ -106,6 +106,14 @@ def _capability_score(model: ModelConfig, intent: dict) -> tuple[float, list[str
         score += 0.05
         reasons.append("low_latency")
 
+    # Clause 16: live per-(model x artifact_type) performance drives routing.
+    _at = (intent.get("artifact_type") or
+           __import__("app.runtime.decision_defaults", fromlist=["infer_artifact_type"]).infer_artifact_type(intent.get("raw", "")))
+    _pen = __import__("app.runtime.metrics", fromlist=["metrics"]).metrics.router_penalty(model.model_id, _at)
+    if _pen:
+        score -= _pen
+        reasons.append(f"runtime_penalty={_pen:.3f}")
+
     if model.status == "healthy":
         score += 0.2
         reasons.append("verified_healthy")

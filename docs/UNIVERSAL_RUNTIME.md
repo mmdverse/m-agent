@@ -126,3 +126,29 @@ background jobs with streaming reattach so a UI disconnect never kills them.
   fed back to a model with **no native tool calling**, real Playwright browser navigation,
   clicking links, real form submission (`https://httpbin.org/forms/post` → `/post`), tabs,
   back/forward and screenshots, and rootless real `nmap` package installation — no simulated success.
+
+## Guaranteed Execution Layer — 18-clause governing contract
+
+The Persian prompt «پرامپت نهایی — لایه‌ی اجرای تضمین‌شده در m-agent» governs all conflicts
+with earlier specs. Full decisions table: `DECISIONS.md`.
+
+- **Three independent modules**: `app.runtime.permissions` (T0..T3 — whether it runs),
+  `app.workspace.scope` (where — never stops execution in `warn`), and
+  `app.runtime.decision_defaults` (what/with which parameters).
+- **Compiled request** (`app/runtime/request_compiler.py`):
+  `{intent, artifact_type, constraints[], done_criteria[], defaults_applied[]}` with the closed
+  9-type enum; clause-10 Persian execution directive is appended LAST before every model turn.
+- **Deterministic paths** (`app/runtime/deterministic.py`): runtime executes install, clone,
+  build, tests, scripts, format, move/copy, curl/wget/nmap directly without the model.
+  Executor output starts with `Executing:` or a constrained `{tool, args}` tool-call token.
+- **Scope metadata**: one `out-of-scope: <target>` line in `metadata.scope_notes`, rendered by
+  the UI (`data-testid="scope-notes"`), never inside model text. Empty `in_scope` == `off`.
+- **Failure recovery** (`app/runtime/recovery.py`): 9 distinct classes, class→strategy map,
+  hard attempt cap, cheap deterministic artifact verifier; reluctance/paralysis broken by
+  mechanism, incapacity bypassed via real research/model escalation.
+- **Metrics → router** (`app/runtime/metrics.py`): per-(model × artifact_type)
+  `askRate/refusalRate/stubRate/formatViolationRate` drive `_capability_score`.
+- **New APIs**: `GET /api/runtime/decision-defaults`, `POST /api/runtime/request/compile`,
+  `GET /api/runtime/metrics`.
+- **§17 probes**: `tests/acceptance/test_guaranteed_execution.py` (5 probes per artifact_type,
+  asking-fixture recovery, «؟» = failure) is included in `npm run verify`.

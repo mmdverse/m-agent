@@ -37,6 +37,10 @@ def decide(
     ctx = dict(context or {})
     ctx.setdefault("has_attachments", bool(conv.get("has_attachments")))
     intent = analyze_intent(message, context=ctx)
+    _compiled = ctx.get("compiled_request")
+    if _compiled and _compiled.get("intent"):
+        intent["artifact_type"] = _compiled["artifact_type"]
+        intent["compiled_request"] = _compiled
     tt = intent["task_type"]
 
     # Model preference from router when injected; otherwise from supplied model list

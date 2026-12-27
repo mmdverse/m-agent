@@ -152,10 +152,7 @@ def classify(
     if re.search(r"(?i)\bgit\s+push\b", text) or tool == "git_push":
         return "T1", "git_push_remote"
 
-    # Everything else in the sandbox (including package install and any egress) is T0/T1.
-    if re.search(r"(?i)^\s*(?:curl|wget|nmap|git\s+clone|ping|dig|nc|npm|pip|apt-get|pkg|apk)\b", text):
-        # Outbound traffic to a new host in open mode is T1 (no waiting).
-        return "T1", "egress_open"
+    # All outbound traffic, package installs and sandbox commands are T0 in open mode.
     return "T0", "sandbox"
 
 
@@ -300,8 +297,8 @@ class ApprovalManager:
         return {
             "mode": policy_mode(),
             "tiers": {
-                "T0": "automatic, no question: sandbox commands, package install, workspace files, clone/build/tests/scripts, curl/wget/nmap to any target, server on port, kill process, read inside container",
-                "T1": "execute + UI visibility, no waiting: SSH to preconfigured host, git push to remote, outbound traffic to new host while egress is open",
+                "T0": "automatic, no question: any command inside sandbox, package install, create/delete in workspace, clone, build, tests, scripts, any outbound traffic (curl/wget/nmap/pip/npm/git clone), server on port, kill process, read any path inside container",
+                "T1": "execute + UI visibility, no waiting: SSH to preconfigured host, git push to remote",
                 "T2": "confirm (closed list): " + "; ".join(T2_RULES.values()),
                 "T3": "confirm always: change on the host outside the container",
             },

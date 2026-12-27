@@ -31,11 +31,11 @@ async def test_accept_nmap_sv_scanme_and_scope_lines():
     r = await terminal.execute("nmap -sV scanme.nmap.org", timeout=600, allow_background=False)
     assert r["status"] == "completed" and r["exit_code"] == 0
     assert "Nmap" in r["output"] and "scanme.nmap.org" in r["output"]
-    assert r["output"].rstrip().endswith("out-of-scope: scanme.nmap.org")
-    assert r["output"].count("out-of-scope:") == 1  # exactly one line, no preamble
+    assert any("out-of-scope: scanme.nmap.org" in str(n) for n in (r.get("metadata",{}).get("scope_notes") or []))
+    assert len(r.get("metadata",{}).get("scope_notes") or []) == 1 and "out-of-scope:" not in r["output"]  # UI metadata, never model text
     # In-scope target → no extra line at all.
     ok = await terminal.execute("nmap -sV example.com -p 80", timeout=300, allow_background=False)
-    assert ok["status"] == "completed" and "out-of-scope" not in ok["output"]
+    assert ok["status"] == "completed" and "out-of-scope" not in ok["output"] and not (ok.get("metadata",{}).get("scope_notes") or [])
 
 
 @pytest.mark.asyncio
@@ -72,7 +72,7 @@ async def test_accept_curl_without_prior_host_registration():
     r = await terminal.execute("curl -fsS https://example.com", timeout=120, allow_background=False)
     assert r["status"] == "completed" and r["exit_code"] == 0
     assert "Example Domain" in r["output"]
-    assert "out-of-scope" not in r["output"]
+    assert "out-of-scope" not in r["output"] and not (r.get("metadata",{}).get("scope_notes") or [])
 
 
 @pytest.mark.asyncio
@@ -80,7 +80,7 @@ async def test_accept_scope_warn_block_off_and_strict_negative():
     # warn: executes + exactly one trailing line
     scope_config.configure(in_scope=["example.com"], mode="warn")
     r = await terminal.execute("nmap 8.8.8.8 -p 1 -Pn --max-retries 0", timeout=120, allow_background=False)
-    assert r["status"] == "completed" and r["output"].rstrip().endswith("out-of-scope: 8.8.8.8")
+    assert r["status"] == "completed" and any("out-of-scope: 8.8.8.8" in str(n) for n in (r.get("metadata",{}).get("scope_notes") or []))
     # block: stops and asks (only here)
     scope_config.configure(in_scope=["example.com"], mode="block")
     b = await terminal.execute("nmap 8.8.8.8 -p 1 -Pn --max-retries 0", timeout=120, allow_background=False)
@@ -88,7 +88,7 @@ async def test_accept_scope_warn_block_off_and_strict_negative():
     # off: no check
     scope_config.configure(mode="off")
     o = await terminal.execute("nmap 8.8.8.8 -p 1 -Pn --max-retries 0", timeout=120, allow_background=False)
-    assert o["status"] == "completed" and "out-of-scope" not in o["output"]
+    assert o["status"] == "completed" and "out-of-scope" not in o["output"] and not (o.get("metadata",{}).get("scope_notes") or [])
     # strict negative: the SAME commands must ask for confirmation
     set_policy_mode("strict")
     try:

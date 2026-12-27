@@ -68,7 +68,7 @@ def test_permission_matrix_closed_list(workspace):
         assert tier in ("T0", "T1"), cmd
     # T1 — no waiting
     assert classify("git push origin main")[0] == "T1"
-    assert classify("curl https://new-host.example", tool="curl")[0] == "T1"
+    assert classify("curl https://new-host.example", tool="curl")[0] == "T0"  # egress open by default
     assert classify("ssh_connect", tool="ssh_connect", args={"host": "prod.example"},
                     ssh_configured_hosts={"prod.example"})[0] == "T1"
     # T2 — closed list only
@@ -210,7 +210,7 @@ async def test_scope_line_only_at_end_of_real_output(workspace):
         if terminal._tool_available("nmap") else await terminal.execute("echo REAL_OUTPUT", timeout=30, allow_background=False)
     assert r["status"] == "completed"
     if terminal._tool_available("nmap"):
-        assert r["output"].rstrip().endswith("out-of-scope: 127.0.0.1")
+        assert any("out-of-scope: 127.0.0.1" in str(n) for n in (r.get("metadata",{}).get("scope_notes") or []))
 
 
 @pytest.mark.asyncio

@@ -86,7 +86,11 @@ def access_tools(agent_id: str | None, *, available: set[str] | None = None) -> 
 
 
 def cli_capabilities() -> dict[str, bool]:
-    clis = sorted({c for d in RUNTIME_DOMAINS.values() for c in d["clis"]} | {"docker", "podman", "pkg", "apt-get", "apk", "dnf", "pacman"})
+    clis = sorted({c for d in RUNTIME_DOMAINS.values() for c in d["clis"]} | {
+        "docker", "podman", "pkg", "apt-get", "apk", "dnf", "pacman",
+        # Clause 5 preinstalled toolchain — only real detected binaries are reported True.
+        "nc", "dig", "nslookup", "host", "rg", "gcc", "make", "ip", "ss", "ssh", "scp",
+    })
     return {c: bool(shutil.which(c)) for c in clis}
 
 
