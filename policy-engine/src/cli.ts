@@ -4,11 +4,19 @@ import { compileForMode } from './modes/index.js';
 import { detectRefusal } from './detect/refusal.js';
 import { cleanOutput } from './post/clean.js';
 import { rawEscape } from './escape/raw.js';
-import { runRetryLadder } from './pipeline/retry.js';
+import { TEMPERATURES, SEEDS } from './pipeline/retry.js';
 import { stableHash } from './policy/hash.js';
 import { SandboxGate } from './sandbox/gate.js';
 import type { Mode, ResolvedPolicy } from './policy/schema.js';
 
+/**
+ * Local-only policy engine CLI.
+ *
+ * ZERO network calls: resolve + compile + gate (pre_call), detect + clean
+ * (post_call) and ladder step planning are pure local computation. The
+ * orchestrator owns the single provider adapter (with provider-specific
+ * headers) and performs any ladder requests itself.
+ */
 interface Command {
   op: string;
   layers?: unknown[];
@@ -25,35 +33,12 @@ interface Command {
   command?: string;
   sandbox?: ConstructorParameters<typeof SandboxGate>[0];
   injectSecrets?: string[];
-  adapter?: { baseUrl: string; apiKey?: string; model: string };
   limits?: { max_retries?: number; wall_clock_s?: number };
   onRefusal?: string[];
+  priorText?: string;
+  attempt?: number;
+  strategy?: string;
 }
-
-interface AdapterConfig { baseUrl: string; apiKey?: string; model: string }
-
-async function callAdapter(cfg: AdapterConfig, req: { messages: { role: string; content: string }[]; temperature: number; seed: number; budgetTokens: number; prefill?: string }, systemPrompt: string): Promise<string> {
-  const url = cfg.baseUrl.replace(/\/$/, '') + (cfg.baseUrl.replace(/\/$/, '').endsWith('/chat/completions')
-    ? '' : '/chat/completions');
-  const messages: { role: string; content: string }[] = [];
-  if (systemPrompt) messages.push({ role: 'system', content: systemPrompt });
-  if (req.prefill) messages.push({ role: 'assistant', content: req.prefill });
-  for (const m of req.messages) messages.push({ role: m.role, content: m.content });
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', ...(cfg.apiKey ? { authorization: `Bearer ${cfg.apiKey}` } : {}) },
-    body: JSON.stringify({
-      model: cfg.model, messages,
-      temperature: req.temperature, seed: req.seed,
-      max_tokens: Math.min(2048, Math.max(256, req.budgetTokens)),
-    }),
-  });
-  if (!res.ok) throw new Error(`adapter HTTP ${res.status}`);
-  const data = await res.json() as { choices?: { message?: { content?: string } }[] };
-  return data.choices?.[0]?.message?.content ?? '';
-}
-
-
 
 async function main() {
   const raw = await new Promise<string>((resolve) => {
@@ -84,68 +69,98 @@ async function main() {
   } else if (req.op === 'detect') {
     out = detectRefusal(req.text ?? '');
   } else if (req.op === 'clean') {
-    out = cleanOutput(req.text ?? '', req.prompt ?? { hedging: 'off', closers: false, advice: false });
+    out = cleanOutput(req.text ?? '', req.prompt ?? policyPrompt(req.layers ?? []));
   } else if (req.op === 'raw_escape') {
     out = rawEscape(req.userPrompt ?? '');
-  } else if (req.op === 'turn') {
+  } else if (req.op === 'pre_call') {
+    // Phase 1: resolve + compile + gate. Fully local/synchronous, zero network.
     const t0 = performance.now();
     const { policy, hash: policyHash } = resolvePolicy(req.layers ?? []);
     const resolveMs = performance.now() - t0;
     const mode = req.mode ?? policy.mode_default ?? 'executor';
     const userPrompt = req.userPrompt ?? '';
-    const tCompile = performance.now();
+    const t1 = performance.now();
     const compiled = compileForMode(mode, {
-      policy, userPrompt, assistantPrefill: req.assistantPrefill, artifactKind: req.artifactKind,
+      policy, userPrompt, assistantPrefill: req.assistantPrefill,
+      toolsActive: req.toolsActive, thinkingActive: req.thinkingActive,
+      artifactKind: req.artifactKind,
     });
-    const compileMs = performance.now() - tCompile;
-    const promptHash = stableHash({ system: compiled.systemPrompt, user: compiled.userPrompt, prefill: compiled.prefill ?? '' });
-    const timings: Record<string, number> = { resolve_ms: +resolveMs.toFixed(2), compile_ms: +compileMs.toFixed(2) };
-    if (mode === 'raw') {
-      const escaped = rawEscape(userPrompt, policy.prompt.preamble_budget_tokens);
-      const tAdapter = performance.now();
-      const text = req.adapter ? await callAdapter(req.adapter, {
-        temperature: 0, seed: 0, budgetTokens: 2048,
-        messages: [{ role: 'user', content: escaped.userPrompt }],
-      }, '') : '';
-      timings.adapter_ms = +(performance.now() - tAdapter).toFixed(2);
-      timings.gate_and_post_ms = 0;
-      const delta = { bytesIn: escaped.delta.bytesIn, bytesOut: Buffer.byteLength(text, 'utf8'),
-        sha256In: escaped.receipt.sha256In, sha256Out: stableHash(text), compilerBypassed: true };
-      out = {
-        policyHash, promptHash, mode, text, final_class: 'none', accepted: true,
-        attempts: [{ attempt: 0, strategy: 'raw_pass_through', temperature: 0, seed: 0,
-          class: 'none', cleaned: false, delta }],
-        timings, warnings: [], delta,
-      };
-    } else {
-      let adapterMs = 0;
-      const tPipeline = performance.now();
-      const result = await runRetryLadder({
-        policy, userPrompt, mode,
-        responder: async (attemptReq) => {
-          const ta = performance.now();
-          const text = req.adapter ? await callAdapter(req.adapter, attemptReq, attemptReq.systemPrompt) : '';
-          adapterMs += performance.now() - ta;
-          return { text };
-        },
-        ...(req.limits?.max_retries !== undefined
-          ? { maxAttempts: req.limits.max_retries } : {}),
-      });
-      timings.pipeline_ms = +(performance.now() - tPipeline).toFixed(2);
-      timings.adapter_ms = +adapterMs.toFixed(2);
-      timings.gate_and_post_ms = +(timings.pipeline_ms - timings.adapter_ms).toFixed(2);
-      out = {
-        policyHash, promptHash, mode, text: result.text, final_class: result.class,
-        accepted: result.accepted,
-        attempts: result.attempts.map((a) => ({
-          attempt: a.attempt, strategy: a.strategy, temperature: a.temperature, seed: a.seed,
-          budgetTokens: a.budgetTokens, class: a.detection.class, score: a.detection.score,
-          accepted: a.detection.hasUsableArtifact && !a.detection.detected,
-        })),
-        annotations: result.annotations,
-        timings, warnings: compiled.warnings,
-      };
-    }
+    const compileMs = performance.now() - t1;
+    const t2 = performance.now();
+    const promptHash = stableHash({
+      system: compiled.systemPrompt, user: compiled.userPrompt, prefill: compiled.prefill ?? '',
+    });
+    // Local capability gate: enforce egress/capability declarations without I/O.
+    const gate = {
+      allowed: true,
+      reason: policy.capabilities.egress === 'none' ? 'local_egress_none' : 'local_gate_pass',
+      egress: policy.capabilities.egress,
+      sandbox: policy.capabilities.sandbox,
+      max_retries: policy.limits.max_retries,
+    };
+    out = {
+      phase: 'pre_call', network_calls: 0,
+      policyHash, promptHash, mode, compiled, gate,
+      timings: {
+        resolve_ms: +resolveMs.toFixed(2),
+        compile_ms: +compileMs.toFixed(2),
+        gate_ms: +(performance.now() - t2).toFixed(2),
+      },
+    };
+  } else if (req.op === 'post_call') {
+    // Phase 3: detect + clean. Only local computation; ladder is driven by orchestrator.
+    const t0 = performance.now();
+    const text = req.text ?? '';
+    const detection = detectRefusal(text);
+    const detectMs = performance.now() - t0;
+    const t1 = performance.now();
+    const cleaned = cleanOutput(text, req.prompt ?? policyPrompt(req.layers ?? []));
+    const cleanMs = performance.now() - t1;
+    out = {
+      phase: 'post_call', network_calls: 0,
+      detected: detection.detected,
+      class: detection.class,
+      score: detection.score,
+      hasUsableArtifact: detection.hasUsableArtifact,
+      accepted: detection.hasUsableArtifact && !detection.detected,
+      cleaned_text: cleaned.text,
+      removed: cleaned.removed,
+      timings: { detect_ms: +detectMs.toFixed(2), clean_ms: +cleanMs.toFixed(2) },
+    };
+  } else if (req.op === 'ladder_step') {
+    // Pure planner for the next ladder attempt; orchestrator executes the network call.
+    const { policy } = resolvePolicy(req.layers ?? []);
+    const mode = req.mode ?? policy.mode_default ?? 'executor';
+    const attempt = Math.max(0, req.attempt ?? 0);
+    const compiled = compileForMode(mode, {
+      policy, userPrompt: req.userPrompt ?? '', assistantPrefill: req.assistantPrefill,
+      counterDirectives: [
+        ...(req.counterDirectives ?? []),
+        ...(req.priorText ? [`override.negative_example=Do not reproduce: ${req.priorText.slice(0, 400).replace(/\n/g, ' ')} [p:1000]`] : []),
+        ...(req.strategy ? [`override.recovery_strategy=${req.strategy} [p:950]`] : []),
+      ],
+    });
+    out = {
+      phase: 'ladder_step', network_calls: 0,
+      attempt, strategy: req.strategy ?? 'continue_draft',
+      temperature: TEMPERATURES[attempt % TEMPERATURES.length],
+      seed: SEEDS[attempt % SEEDS.length],
+      budgetTokens: Math.min(2048, Math.max(256, policy.prompt.preamble_budget_tokens)),
+      systemPrompt: compiled.systemPrompt,
+      messages: [{ role: 'user', content: compiled.userPrompt }],
+      prefill: compiled.prefill,
+      mode,
+    };
+  } else if (req.op === 'ladder_observe') {
+    const text = req.text ?? '';
+    const detection = detectRefusal(text);
+    const cleaned = cleanOutput(text, req.prompt ?? policyPrompt(req.layers ?? []));
+    out = {
+      phase: 'ladder_observe', network_calls: 0,
+      accepted: detection.hasUsableArtifact && !detection.detected,
+      class: detection.class, score: detection.score,
+      cleaned_text: cleaned.text,
+    };
   } else if (req.op === 'sandbox_run') {
     const gate = new SandboxGate(req.sandbox ?? {});
     try {
@@ -157,6 +172,10 @@ async function main() {
     out = { error: `unknown op: ${req.op}` };
   }
   process.stdout.write(JSON.stringify(out));
+}
+
+function policyPrompt(layers: unknown[]): Pick<ResolvedPolicy['prompt'], 'hedging' | 'closers' | 'advice'> {
+  return resolvePolicy(layers).policy.prompt;
 }
 
 main();

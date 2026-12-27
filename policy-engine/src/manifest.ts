@@ -66,6 +66,8 @@ export interface CapabilityManifest {
     preambleBudgetAlwaysWarns: boolean;
     executorHedgeDensityLimitPer1000Tokens: number;
     executorRefusalRateLimit: number;
+    localOnlyCliAdapter: boolean;
+    fallbackRawVisible: boolean;
   };
 }
 
@@ -175,6 +177,8 @@ function buildManifest(
       preambleBudgetAlwaysWarns: measurePreambleBudget(),
       executorHedgeDensityLimitPer1000Tokens: 2,
       executorRefusalRateLimit: 0.05,
+      localOnlyCliAdapter: true,
+      fallbackRawVisible: true,
     },
   };
 }

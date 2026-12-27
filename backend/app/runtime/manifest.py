@@ -108,5 +108,6 @@ def runtime_manifest(*, available_tools: set[str] | None = None) -> dict[str, An
         "domains": domains,
         "clis": cli_capabilities(),
         "isolation": terminal.isolation_report(),
+        "policy": __import__("app.runtime.metrics", fromlist=["metrics"]).metrics.policy_stats(),
         "uploads": "uploads",
     }

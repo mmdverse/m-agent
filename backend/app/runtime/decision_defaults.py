@@ -41,6 +41,23 @@ TOOL_DEFAULTS: dict[str, dict[str, Any]] = {
     "apt-get": {"install": "DEBIAN_FRONTEND=noninteractive apt-get install -y"},
 }
 SCOPE_DEFAULT = "warn"
+# Per-artifact output token ceiling — never let a greeting ask for 65536 tokens.
+ARTIFACT_MAX_TOKENS: dict[str, int] = {
+    "code": 8192, "script": 4096, "payload": 4096, "config": 4096,
+    "doc": 8192, "analysis": 4096, "deploy": 4096, "refactor": 8192, "answer": 512,
+}
+
+GREETING_RE = re.compile(r"(?i)^\s*(?:سلام|درود|hello|hi|hey|هی|سلامت|good (?:morning|evening))[\s!.?؟]*$")
+
+
+def is_fast_path(text: str, artifact_type: str) -> bool:
+    """Greeting/short answer: skip planner, tool-call probe and unused ladder."""
+    raw = str(text or "").strip()
+    return (artifact_type == "answer" and len(raw) <= 40
+            and bool(GREETING_RE.match(raw))
+            and not re.search(r"(?i)https?://|\b\d{1,3}(?:\.\d{1,3}){3}\b|[?؟]", raw))
+
+
 FORMAT_BY_TYPE = {
     "code": "file", "script": "file", "payload": "json", "config": "file",
     "doc": "md", "analysis": "md", "deploy": "log", "refactor": "diff", "answer": "text",
@@ -135,6 +152,7 @@ def defaults_report() -> dict[str, Any]:
         "scope_default": SCOPE_DEFAULT,
         "format_by_type": FORMAT_BY_TYPE,
         "output_name": "<tool>-<YYYYMMDD-HHMMSS>",
+        "artifact_max_tokens": ARTIFACT_MAX_TOKENS,
         "target_resolution": "user-named → last session target → primary workspace",
         "primary_workspace": _PRIMARY_WORKSPACE,
     }

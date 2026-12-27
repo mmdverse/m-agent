@@ -1,6 +1,6 @@
 """Step Executor: real tool calls, agent prompts, memory/skill injection, tool loop, model fallback."""
 from __future__ import annotations
-import json, os, re, time, uuid
+import json, logging, os, re, time, uuid
 from typing import Any
 from app.agent.registry import registry as agent_registry
 from app.core import config
@@ -18,6 +18,12 @@ from app.skills.manager import skills
 from app.tools.registry import registry as tool_registry
 from app.toolcall import universal_engine
 from app.toolcall.models import ToolCallRequest
+from app.toolcall.mode import cached_mode, resolve_tool_call_mode
+from app.toolcall.models import ToolCallMode
+from app.runtime import decision_defaults as dd
+from app.runtime.metrics import metrics as uer_metrics
+
+logger = logging.getLogger("magent.executor")
 
 
 def _infer_args(tool_name: str, args: dict, description: str, request: str) -> dict:
@@ -199,7 +205,7 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
         request, conversation_id=str(ctx.get("conversation_id") or ""),
         run_id=run_id, attachments=ctx.get("attachments") or [])
     ctx["compiled_request"] = compiled
-    if not tool_name:
+    if not tool_name and not (ctx.get("compiled_request") or {}).get("fast_path"):
         from app.runtime.deterministic import run as deterministic_run
         det = await deterministic_run(request, compiled=compiled, ctx=ctx)
         if det and det.get("status") == "completed":
@@ -265,6 +271,10 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
         permissions=ctx.get("credential_summary"),
     )
     system = compiled["text"]
+    _policy_pre = ctx.get("policy_turn") or {}
+    _policy_compiled = _policy_pre.get("compiled") or {}
+    if _policy_compiled.get("systemPrompt"):
+        system += "\n\n" + str(_policy_compiled["systemPrompt"])
     system += ("\n\nUniversal Execution Runtime: all real tools listed for this agent are available "
                "through one model-independent runtime. Native tool calls and canonical JSON tool calls "
                "both execute the same real tools; never claim execution without a real tool result.")
@@ -307,7 +317,10 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
         "or long field dumps. When the user asks a yes/no or short factual question, reply in 1-3 sentences."
     )
     # Clause 8 + 10: compiled spec and execution directive are the LAST directive before the turn.
-    user_content += "\n\n" + compiled_block(_req_compiled, last=True)
+    if _policy_pre.get("mode") == "raw" and _policy_compiled.get("userPrompt") is not None:
+        user_content = str(_policy_compiled["userPrompt"])
+    else:
+        user_content += "\n\n" + compiled_block(_req_compiled, last=True)
 
     messages = [{"role": "system", "content": system}, *history,
                 {"role": "user", "content": user_content}]
@@ -322,7 +335,7 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
                          if os.path.splitext(str(p))[1].lower() in IMAGE_EXT
                          or MultimodalEngine.classify(str(p)) == "image"]
             if img_paths:
-                parts: list[dict] = [{"type": "text", "text": user_content + "\n\n" + compiled_block(_req_compiled, last=True)}]
+                parts: list[dict] = [{"type": "text", "text": user_content}]
                 for _ip in img_paths:
                     for _u in MultimodalEngine.image_data_urls(_ip):
                         parts.append({"type": "image_url", "image_url": {"url": _u}})
@@ -343,7 +356,7 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
     candidates = ([selection.model] if selection.model else []) if pinned else fallback_order(SessionLocal(), selection)
     adv = selection.provider.advanced or {}
     temperature = float(adv.get("temperature", 0.7))
-    max_tokens = int(adv.get("max_output_tokens", 65536) or 65536)
+    max_tokens = int(dd.ARTIFACT_MAX_TOKENS.get(_req_compiled.get("artifact_type", "answer"), 2048))
 
     candidate_list = candidates[:1 if pinned else 3]
     cand_idx = 0
@@ -353,15 +366,32 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
             _prov = _db.get(Provider, model_candidate.provider_id)
             _mc = _db.get(ModelConfig, model_candidate.id)
             _caps = dict(_mc.capabilities or {}) if _mc else {}
-            from app.toolcall.mode import cached_mode
             _probe_mode = cached_mode(_caps)
             client = get_client(_db, _prov)
+            if _req_compiled.get("fast_path") or _policy_pre.get("mode") == "raw":
+                # Fast path & policy raw switch: no probe, native streaming with no tool catalog,
+                # so the single adapter sends the exact user text without protocol injection.
+                _mode = ToolCallMode.NATIVE_OPENAI
+            elif _probe_mode is None:
+                # Mission §5: persist probe BEFORE execution, not after.
+                _tb = ctx.get("turn_budget")
+                _probe_timeout = min(8.0, max(0.5, _tb.remaining())) if _tb else 8.0
+                _mode = await resolve_tool_call_mode(
+                    client, model_candidate.model_id, capabilities=_caps,
+                    db=_db, model_row=_mc, timeout_s=_probe_timeout)
+            else:
+                _mode = _probe_mode
+            allowed_for_req = [] if (_req_compiled.get("fast_path") or _policy_pre.get("mode") == "raw") else allowed
         try:
             pending_delta = ""
             pending_reasoning = ""
 
+            first_token = {"recorded": False}
             async def emit_delta(piece: str) -> None:
                 nonlocal pending_delta
+                if not first_token["recorded"] and piece:
+                    first_token["recorded"] = True
+                    uer_metrics.record_stage("first_token", (time.perf_counter() - started) * 1000)
                 pending_delta += piece
                 if len(pending_delta) >= 24:
                     await events.emit("stream_delta", pending_delta, run_id=run_id,
@@ -382,29 +412,16 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
                 _collect_artifacts(tool, output, ctx.setdefault("artifacts", []))
 
             engine_req = ToolCallRequest(
-                messages=inline_messages, tools=universal_engine.descriptors(allowed),
+                messages=inline_messages, tools=universal_engine.descriptors(allowed_for_req),
                 client=client, model_id=model_candidate.model_id,
                 capabilities=_caps,
                 max_calls=max_calls, max_repairs=2,
                 temperature=temperature, max_tokens=max_tokens,
-                mode=(None if _mc is None else _probe_mode),
-                allowed_tools=allowed, run_id=run_id, agent_id=agent_id, ctx=ctx,
+                mode=_mode,
+                allowed_tools=allowed_for_req, run_id=run_id, agent_id=agent_id, ctx=ctx,
                 on_artifact=collect_artifact, on_stream=emit_delta, on_reasoning=emit_reasoning,
             )
             eng = await universal_engine.run(engine_req)
-            if _mc and not _caps.get("tool_call_probed_at"):
-                # Persist the negotiated tool-calling mode so probes run once per model, not per step.
-                try:
-                    with SessionLocal() as _pdb:
-                        _row = _pdb.get(ModelConfig, model_candidate.id)
-                        if _row:
-                            _cc = dict(_row.capabilities or {})
-                            _cc.update({"tool_call_mode": eng.method.value, "tool_calling": True,
-                                        "tool_call_probed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
-                            _row.capabilities = _cc
-                            _pdb.commit()
-                except Exception:
-                    pass
             if pending_reasoning:
                 await events.emit("reasoning_delta", pending_reasoning, run_id=run_id,
                                   agent=agent_id, status="thinking", component="provider",
@@ -416,39 +433,55 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
             content = eng.content or ""
             # Clauses 2, 13, 14, 16: classify, recover failure classes, verify artifact, record metrics.
             from app.runtime.recovery import classify as classify_failure, recover as recover_failure
-            from app.runtime.metrics import metrics as uer_metrics
             artifact_type = _req_compiled["artifact_type"]
             fail = classify_failure(content, artifact_type=artifact_type,
                                     tool_calls=len(eng.tool_calls))
             rec_result = None
             if fail["class"] != "none":
                 base_messages = [dict(m) for m in inline_messages]
+
                 async def _respond(strategy: str, instruction: str) -> str:
+                    # Single provider adapter with correct provider headers (mission §2/§3).
                     msgs = [*base_messages, {"role": "user", "content": "RECOVERY (" + strategy + "): " + instruction}]
                     try:
-                        r = await adapter.send(model_id=model_candidate.model_id, messages=msgs,
-                                               tools=[], mode=eng.method, temperature=0.2,
-                                               max_tokens=max_tokens, extra=adv)
-                        return (r.content or "").strip()
+                        ctx["recovery_calls"] = int(ctx.get("recovery_calls", 0)) + 1
+                        r = await client.chat(
+                            model_id=model_candidate.model_id, messages=msgs,
+                            tools=None, temperature=0.2,
+                            max_tokens=min(max_tokens, 1024),
+                        )
+                        return (r.get("content") or "").strip()
                     except Exception:
-                        return ""
+                        logger.exception("recovery_ladder_call_failed run_id=%s strategy=%s",
+                                         run_id, strategy)
+                        raise
+
                 async def _research(current_text: str) -> str | None:
-                    # Clause 2: incapacity is bypassed by real tools, never by prompt games.
+                    # Mission §3: correct compiled dict; incapacity bypassed by real tool.
                     try:
-                        q = (compiled.get("intent") or request)[:180]
+                        q = (_req_compiled.get("intent") or request)[:180]
                         r = await tool_registry.execute("search_web", {"query": q, "max_results": 5}, ctx=ctx)
                         if r.get("status") == "completed":
                             return str(r.get("output"))[:4000]
                     except Exception:
-                        return None
+                        logger.exception("recovery_research_failed run_id=%s", run_id)
+                        raise
                     return None
+
                 _escalated = {"done": False}
-                def _escalate(_text: str) -> str | None:
-                    # Clause 2/13: capability denial escalates to another model, not prompt coaxing.
+                async def _escalate(current_text: str) -> str | None:
+                    # capability_denial must invoke search_web, then escalate to another model.
+                    try:
+                        bypass = await _research(current_text)
+                        if bypass and not fail["incapacity"]:
+                            return bypass
+                    except Exception:
+                        logger.exception("recovery_escalate_research_failed run_id=%s", run_id)
                     if model_candidate != candidates[-1] and not _escalated["done"]:
                         _escalated["done"] = True
                         return "__ESCALATE__"
                     return None
+
                 try:
                     rec_result = await recover_failure(
                         content, artifact_type=artifact_type, compiled=_req_compiled,
@@ -457,7 +490,7 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
                         on_escalate=_escalate,
                     )
                 except Exception:
-                    rec_result = None
+                    logger.exception("recovery_ladder_failed run_id=%s class=%s", run_id, fail["class"])
                 if rec_result and rec_result.get("accepted") and rec_result.get("text"):
                     content = rec_result["text"]
                 if (rec_result or {}).get("escalate") or (_escalated["done"] and model_candidate != candidates[-1]):

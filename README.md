@@ -117,3 +117,25 @@ npm run verify          # unit + integration + real acceptance + §17 probes + p
 npm run verify:soak     # additionally waits 610s on a live slow nmap job
 ```
 Details: `docs/UNIVERSAL_RUNTIME.md`, `DECISIONS.md`, `policy-engine/DECISIONS.md`.
+
+## Phase-split policy & hard latency budget
+
+The policy engine remains in the turn path but is **local-only** (`policy-engine/dist/cli.js`
+contains zero `fetch`): `pre_call` = resolve + compile + gate (no network), orchestrator
+calls the provider with its **single** adapter (correct provider headers), `post_call` =
+detect + clean (local), and the refusal ladder runs only when a class was detected.
+Healthy turns make zero extra adapter calls.
+
+Recovery is live: `executor._respond` uses the orchestrator client, `_research` uses the
+compiled intent, `capability_denial` calls `search_web`, and no `except` in the recovery
+path is silent (every failure logs `logger.exception` or re-raises).
+
+Per-turn decision budget `M_AGENT_TURN_BUDGET_S=5.0` (tool execution still uses
+`max_wall_clock_s=3600`). `GET /api/runtime/metrics` reports `latency` p50/p95 for
+`resolve`, `compile`, `plan`, `probe`, `first_token`, `total` and `policy` counters
+including `fallback_raw` (also `WARNING` logged and exposed in `/api/system/runtime`).
+Greeting fast-path skips planner, probe and ladder; CI hard gate: «سلام» < 5s with mock
+provider (`tests/acceptance/test_latency_budget_ladder.py`, included in `npm run verify`).
+Probe result is saved before execution (timeout 8s, max 2 modes); `max_tokens` is derived
+from `artifact_type`; AgentRouter token cap ladder is 3 steps on HTTP 400 with shorter
+timeout per step.

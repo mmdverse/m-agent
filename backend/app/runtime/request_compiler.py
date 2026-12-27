@@ -48,6 +48,7 @@ def compile_request(
         "done_criteria": list(dd.DONE_CRITERIA[at]),
         "defaults_applied": defaults_applied,
         "target": target,
+        "fast_path": dd.is_fast_path(raw, at),
         "announcement": announcement,
         "execution_directive": EXECUTION_DIRECTIVE,
     }

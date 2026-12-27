@@ -26,7 +26,9 @@ ANTHROPIC_BETA = (
 )
 # Claude Opus 4.x supports 64k output tokens; downgrade only if a specific
 # model on AgentRouter advertises a lower ceiling (400 max_tokens error).
-TOKEN_CAP_LADDER = (65536, 32768, 16384, 8192, 4096)
+# Mission §5: only on HTTP 400 max_tokens rejection, max 3 steps, shorter timeout per step.
+TOKEN_CAP_LADDER = (16384, 8192, 4096)
+TOKEN_CAP_TIMEOUT_FACTOR = (1.0, 0.7, 0.5)
 
 
 def is_agentrouter(name: str, base_url: str) -> bool:
@@ -89,6 +91,7 @@ class AgentRouterClient(OpenAICompatibleClient):
         if isinstance(compat.get("extra_body"), dict):
             self.extra_body = compat["extra_body"]
         self._token_cap = TOKEN_CAP_LADDER[0]
+        self._step_timeout = self.timeout
 
     def _client(self) -> httpx.AsyncClient:
         async def guard(resp: httpx.Response) -> None:
@@ -98,8 +101,8 @@ class AgentRouterClient(OpenAICompatibleClient):
                 await resp.aread()
                 raise self._err(resp)
 
-        return httpx.AsyncClient(timeout=self.timeout, follow_redirects=True,
-                                 headers=self.headers,
+        return httpx.AsyncClient(timeout=self._step_timeout, follow_redirects=True,
+                                 headers={**self.headers, "x-stainless-timeout": str(int(self._step_timeout))},
                                  event_hooks={"response": [guard]})
 
     async def list_models(self) -> tuple[bool, list[str], str]:
@@ -144,8 +147,9 @@ class AgentRouterClient(OpenAICompatibleClient):
     async def chat(self, model_id: str, messages: list[dict], *, tools: list[dict] | None = None,
                    temperature: float | None = None, max_tokens: int | None = None,
                    stream: bool = False, extra: dict | None = None) -> Any:
-        for cap in TOKEN_CAP_LADDER:
+        for idx, cap in enumerate(TOKEN_CAP_LADDER):
             self._token_cap = cap
+            self._step_timeout = max(3.0, self.timeout * TOKEN_CAP_TIMEOUT_FACTOR[idx])
             try:
                 return await super().chat(model_id, messages, tools=tools,
                                           temperature=temperature, max_tokens=max_tokens,
@@ -160,8 +164,9 @@ class AgentRouterClient(OpenAICompatibleClient):
                           temperature: float | None = None, max_tokens: int | None = None,
                           extra: dict | None = None) -> AsyncIterator[dict]:
         url = self.base_url + self.path
-        for cap in TOKEN_CAP_LADDER:
+        for idx, cap in enumerate(TOKEN_CAP_LADDER):
             self._token_cap = cap
+            self._step_timeout = max(3.0, self.timeout * TOKEN_CAP_TIMEOUT_FACTOR[idx])
             body = self._body(model_id, messages, tools=tools, temperature=temperature,
                               max_tokens=max_tokens, stream=True, extra=extra)
             client = self._client()

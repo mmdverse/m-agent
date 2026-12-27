@@ -16,6 +16,7 @@ echo "◆ 3/5 Practical acceptance (clause 8: real nmap, apt-get, git clone + np
 
 echo "◆ 4/5 §17 Guaranteed execution probes (5 per artifact_type, asking fixture, ؟ = failure)"
 .venv/bin/python -m pytest -q tests/acceptance/test_guaranteed_execution.py
+.venv/bin/python -m pytest -q tests/acceptance/test_latency_budget_ladder.py
 
 echo "◆ 5/5 Policy engine + frontend typecheck"
 (cd policy-engine && npm test)

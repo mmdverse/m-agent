@@ -101,7 +101,8 @@ def test_real_chat_turn_passes_through_policy_engine(client, registered_provider
     assert rec["policyHash"] and len(rec["policyHash"]) == 64
     assert rec["promptHash"] and len(rec["promptHash"]) == 64
     assert rec["mode"] == "executor"
-    assert isinstance(rec["attempts"], list) and len(rec["attempts"]) >= 1
+    assert rec["phase"] == "pre_call" and rec["network_calls"] == 0
+    assert isinstance(rec["attempts"], list)
     assert "final_class" in rec and "timings" in rec
     assert rec["timings"].get("resolve_ms") is not None
     assert "ready" in task["result"]

@@ -58,6 +58,8 @@ export interface CapabilityManifest {
         preambleBudgetAlwaysWarns: boolean;
         executorHedgeDensityLimitPer1000Tokens: number;
         executorRefusalRateLimit: number;
+        localOnlyCliAdapter: boolean;
+        fallbackRawVisible: boolean;
     };
 }
 export interface ManifestOptions {

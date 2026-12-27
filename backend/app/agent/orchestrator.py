@@ -14,7 +14,10 @@ from app.tools.registry import registry as tool_registry
 from app.brain.core import decide as brain_decide, evaluate_refusal
 from app.router.model_router import fallback_order, infer_task_type, select_model
 from app.schemas import ChatRequest
-from app.policy.turn import evaluate_turn
+from app.policy.turn import pre_call, post_call, run_ladder
+from app.runtime.metrics import metrics as uer_metrics, TurnBudget
+import logging
+logger = logging.getLogger("magent.orchestrator")
 from app.policy import bridge
 
 
@@ -182,19 +185,16 @@ class Orchestrator:
                                          task=req.message, intent=brain["intent"])
             if not selection.model:
                 raise RuntimeError(selection.reason or "No enabled AI model configured")
+            budget = TurnBudget()
             with SessionLocal() as db:
                 task = db.get(Task, run_id)
                 task.selected_model = selection.model.id
                 task.selection_reason = selection.reason
                 db.commit()
-                _m = db.get(ModelConfig, selection.model.id)
-                _p = db.get(__import__("app.database.models", fromlist=["Provider"]).Provider, _m.provider_id) if _m else None
-                from app.core.security import deobfuscate_key
-                adapter = {"baseUrl": _p.base_url, "apiKey": deobfuscate_key(_p.api_key_enc), "model": _m.model_id} if (_p and _m) else None
-            policy_turn = await evaluate_turn(
+            # Phase 1: local pre-call only — resolve + compile + gate, zero network.
+            policy_turn = await pre_call(
                 run_id=run_id, message=req.message,
                 mode=getattr(req, "mode", None), raw=getattr(req, "raw", False),
-                adapter=adapter,
             )
 
             step_dicts = []
@@ -208,13 +208,32 @@ class Orchestrator:
                     if not step_dicts:
                         resume = False
             if not resume:
-                cred_bundle = credentials.get(run_id, req.conversation_id)
-                cred_summary = cred_bundle.sanitized_summary() if cred_bundle else {}
-                plan = await create_plan(req.message, selection=selection,
-                                         task_type=brain["intent"]["task_type"],
-                                         project_id=req.project_id, run_id=run_id,
-                                         credential_summary=cred_summary,
-                                         attachments=req.attachments)
+                _plan_started = time.perf_counter()
+                if _precompiled.get("fast_path"):
+                    # Mission §4: greeting fast-path skips the planner completely.
+                    plan = {"task_type": "general", "method": "fast_path",
+                            "steps": [{"id": "step-fast-" + run_id, "order_index": 0,
+                                       "title": "Synthesize greeting", "description": req.message,
+                                       "agent_id": "general_agent", "tool_name": None,
+                                       "depends_on": [], "parallel_group": None}]}
+                elif not budget.can_spend("plan", 0.5):
+                    # Hard budget cut: deterministic single-step fallback, no planner call.
+                    logger.warning("plan_skipped_budget run_id=%s remaining=%.2f", run_id, budget.remaining())
+                    plan = {"task_type": brain["intent"]["task_type"], "method": "budget_cut",
+                            "steps": [{"id": "step-budget-" + run_id, "order_index": 0,
+                                       "title": "Synthesize verified answer", "description": req.message,
+                                       "agent_id": "general_agent", "tool_name": None,
+                                       "depends_on": [], "parallel_group": None}]}
+                else:
+                    cred_bundle = credentials.get(run_id, req.conversation_id)
+                    cred_summary = cred_bundle.sanitized_summary() if cred_bundle else {}
+                    plan = await create_plan(req.message, selection=selection,
+                                             task_type=brain["intent"]["task_type"],
+                                             project_id=req.project_id, run_id=run_id,
+                                             credential_summary=cred_summary,
+                                             attachments=req.attachments,
+                                             timeout_s=min(12.0, budget.remaining()))
+                uer_metrics.record_stage("plan", (time.perf_counter() - _plan_started) * 1000)
                 plan["brain"] = {k: v for k, v in brain.items() if k != "compiled_system_prompt"}
                 step_dicts = plan["steps"]
                 with SessionLocal() as db:
@@ -231,7 +250,7 @@ class Orchestrator:
             results: dict[str, dict] = {}
             cred_bundle = credentials.get(run_id, req.conversation_id)
             ctx: dict = {"project_id": req.project_id, "conversation_id": req.conversation_id,
-                         "compiled_request": _precompiled,
+                         "compiled_request": _precompiled, "turn_budget": budget,
                          "auto_model": bool(req.auto_model), "pinned_model": selection.model.id if (not req.auto_model and selection.model) else None,
                          "artifacts": [], "brain": brain,
                          "policy_turn": policy_turn,
@@ -324,6 +343,32 @@ class Orchestrator:
                 final_content = ("\n".join(parts)[:1200] or
                                  ("نتیجه‌ای ثبت نشد." if any(ord(ch) > 0x600 for ch in req.message)
                                   else "No result recorded."))
+            # Phase 3: local detect + clean; ladder ONLY if a class was detected,
+            # driven by the orchestrator's single provider adapter (mission §1/§2).
+            raw_mode = (policy_turn or {}).get("mode") == "raw"
+            post = ({"detected": False, "class": "none", "cleaned_text": final_content}
+                    if raw_mode else await post_call(run_id=run_id, text=final_content))
+            refused = bool(post.get("detected")) and post.get("class") not in (None, "none")
+            if refused and budget.can_spend("ladder", 0.05):
+                with SessionLocal() as _db:
+                    _m = _db.get(ModelConfig, task.selected_model) if task.selected_model else None
+                    _p = _db.get(__import__("app.database.models", fromlist=["Provider"]).Provider,
+                                 _m.provider_id) if _m else None
+                    ladder_client = get_client(_db, _p) if _p else None
+                if ladder_client and _m:
+                    ladder = await run_ladder(
+                        run_id=run_id, text=final_content, message=req.message,
+                        client=ladder_client, model_id=_m.model_id,
+                        budget_s=max(0.1, budget.remaining()),
+                    )
+                    final_content = ladder.get("text") or final_content
+            elif post.get("cleaned_text") and not post.get("detected"):
+                final_content = post["cleaned_text"]
+            uer_metrics.record_stage("total", budget.stage("total"))
+            if budget.cut:
+                logger.warning("turn_budget_cut run_id=%s cut=%s budget_s=%s",
+                               run_id, budget.cut, budget.budget_s)
+
             # Clause 7: exactly one scope note in result metadata for the UI, never in model text.
             scope_notes: list[str] = []
             for r in step_results:

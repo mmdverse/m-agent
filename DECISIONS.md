@@ -35,3 +35,21 @@ tests and no merge happens before `npm run verify` is green. See also
 - `GET /api/runtime/metrics` — live per-(model × artifact_type) rates (clause 16)
 - `GET/POST /api/runtime/scope`, `POST /api/runtime/scope/check`, `POST /api/workspace/scope/add` — scope (clause 7)
 - `GET /api/runtime/permissions`, `POST /api/runtime/permissions/mode`, `GET /api/runtime/approvals`, `POST /api/runtime/approvals/{id}/decide` — permissions (clause 6)
+
+## Mission addendum — phase split, single adapter, hard latency budget
+
+Governs conflicts with the conflicting legacy `policy-engine` `turn` path; the policy
+engine **stays**, but **local-only**.
+
+| # | Decision | Default / Rule |
+|---|---|---|
+| M1 | Phase split | `pre_call` (resolve + compile + gate) is synchronous and **zero network**; orchestrator calls the model with its own provider adapter; `post_call` (detect + clean) is local; ladder runs **only** when `post_call` detects a refusal class. Healthy turn → zero extra adapter calls. |
+| M2 | Single adapter | `policy-engine/dist/cli.js` has no `fetch`. `pre_call`, `post_call`, `ladder_step`, `ladder_observe` are pure local ops; any ladder model call goes through orchestrator's single `get_client` adapter, so AgentRouter headers (`claude-cli/...`, `anthropic-version`, `x-app: cli`) are always present. |
+| M3 | Live recovery | `executor._respond` uses the orchestrator `client` (no `NameError`); `_research` uses `_req_compiled["intent"]` (no `KeyError`); `capability_denial` invokes real `search_web`. No silent `except`: every failure logs `logger.exception` or re-raises. |
+| M4 | Hard per-turn budget | `M_AGENT_TURN_BUDGET_S=5.0` for model/decision stages (tool execution still governed by `max_wall_clock_s=3600`). Stage p50/p95 for `resolve`, `compile`, `plan`, `probe`, `first_token`, `total` in `GET /api/runtime/metrics`. Fast path (`artifact_type=answer`, short greeting): planner skip, probe skip, ladder skip; CI gate «سلام» < 5s. |
+| M5 | Probe & token ladder | Probe result persisted **before** execution; probe timeout `8s`, max 2 modes (native → structured; no third probe). `max_tokens` from `ARTIFACT_MAX_TOKENS[artifact_type]` (answer 512, never 65536 globally). AgentRouter token cap ladder `(16384, 8192, 4096)`, only on HTTP 400, shorter timeout per step (×1.0 / ×0.7 / ×0.5). |
+| M6 | Transparency | `fallback_raw` increments metric counter, emits `WARNING policy_fallback_raw`, and is exposed in `GET /api/system/runtime` (`policy`) and `GET /api/runtime/metrics` (`policy.apply_rate`). Never silent. |
+
+### New evidence & tests
+- `tests/acceptance/test_latency_budget_ladder.py` (11 tests): local pre/post-call, healthy turn zero extra adapter calls, AgentRouter ladder headers, synthetic refusal second call, `capability_denial → search_web`, «سلام» < 5s CI gate, probe-before-execute + 2 modes, token ladder, p50/p95 + budget cut, visible `fallback_raw`, no silent except.
+- `npm run verify` includes this suite and is green.

@@ -1,19 +1,58 @@
-"""Per-(model × artifact_type) execution metrics (clause 16).
+"""Per-(model × artifact_type) execution metrics + stage latency p50/p95 + turn budget.
 
-Tracks askRate, refusalRate, stubRate, formatViolationRate. Router sorts by them.
+Clauses 16 & mission §4/§6: askRate, refusalRate, stubRate, formatViolationRate
+drive routing; stage timings (resolve, compile, plan, probe, first_token, total)
+are measured for p50/p95; fallback_raw is explicit, never silent.
 """
 from __future__ import annotations
 
 import json
 import threading
-from collections import defaultdict
+import time
+from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any
 
 from app.core import config
 
 METRICS_FILE = config.DATA_DIR / "runtime_metrics.json"
+LATENCY_FILE = config.DATA_DIR / "runtime_latency.json"
 KEYS = ("askRate", "refusalRate", "stubRate", "formatViolationRate")
+STAGES = ("resolve", "compile", "plan", "probe", "first_token", "total")
+
+# Hard per-turn decision budget (model/policy stages, excludes real tool execution
+# which is governed separately by max_wall_clock_s = 3600).
+try:
+    import os
+    TURN_BUDGET_S = max(0.5, float(os.getenv("M_AGENT_TURN_BUDGET_S", "5.0")))
+except Exception:
+    TURN_BUDGET_S = 5.0
+
+
+class TurnBudget:
+    """Monotonic deadline for model-decision stages of a single turn."""
+
+    def __init__(self, budget_s: float | None = None) -> None:
+        self.budget_s = float(TURN_BUDGET_S if budget_s is None else budget_s)
+        self.started = time.perf_counter()
+        self.deadline = self.started + self.budget_s
+        self.cut: list[str] = []
+
+    def remaining(self) -> float:
+        return max(0.0, self.deadline - time.perf_counter())
+
+    def expired(self) -> bool:
+        return self.remaining() <= 0.0
+
+    def can_spend(self, stage: str, min_s: float = 0.05) -> bool:
+        if self.remaining() >= min_s:
+            return True
+        if stage not in self.cut:
+            self.cut.append(stage)
+        return False
+
+    def stage(self, name: str) -> float:
+        return round((time.perf_counter() - self.started) * 1000, 2)
 
 
 class MetricsStore:
@@ -22,22 +61,40 @@ class MetricsStore:
         self._counts: dict[tuple[str, str], dict[str, int]] = defaultdict(
             lambda: {"total": 0, "ask": 0, "refusal": 0, "stub": 0, "format_violation": 0}
         )
+        self._stages: dict[str, deque[float]] = {s: deque(maxlen=2000) for s in STAGES}
+        self._policy = {"pre_call": 0, "post_call": 0, "ladder": 0, "fallback_raw": 0}
         self._load()
 
     def _load(self) -> None:
         try:
             if METRICS_FILE.is_file():
                 for k, v in json.loads(METRICS_FILE.read_text(encoding="utf-8")).items():
+                    if k == "__policy__":
+                        self._policy.update({kk: int(vv) for kk, vv in v.items()})
+                        continue
                     model, at = k.split("::", 1)
                     self._counts[(model, at)].update({kk: int(vv) for kk, vv in v.items()})
+        except Exception:
+            pass
+        try:
+            if LATENCY_FILE.is_file():
+                for k, values in json.loads(LATENCY_FILE.read_text(encoding="utf-8")).items():
+                    if k in self._stages and isinstance(values, list):
+                        self._stages[k].extend(float(v) for v in values[-2000:])
         except Exception:
             pass
 
     def _save(self) -> None:
         try:
             METRICS_FILE.parent.mkdir(parents=True, exist_ok=True)
-            METRICS_FILE.write_text(
-                json.dumps({f"{m}::{a}": c for (m, a), c in self._counts.items()}, indent=2),
+            payload = {f"{m}::{a}": c for (m, a), c in self._counts.items()}
+            payload["__policy__"] = dict(self._policy)
+            METRICS_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+        try:
+            LATENCY_FILE.write_text(
+                json.dumps({k: list(v) for k, v in self._stages.items()}, indent=2),
                 encoding="utf-8",
             )
         except Exception:
@@ -55,6 +112,49 @@ class MetricsStore:
             c["stub"] += int(stub)
             c["format_violation"] += int(format_violation)
             self._save()
+
+    def record_stage(self, stage: str, ms: float) -> None:
+        if stage not in self._stages:
+            return
+        with self._lock:
+            self._stages[stage].append(round(float(ms), 2))
+            self._save()
+
+    def record_policy(self, phase: str) -> None:
+        if phase not in self._policy:
+            return
+        with self._lock:
+            self._policy[phase] += 1
+            self._save()
+
+    @staticmethod
+    def _percentile(values: list[float], p: float) -> float:
+        if not values:
+            return 0.0
+        ordered = sorted(values)
+        idx = min(len(ordered) - 1, max(0, int(round((len(ordered) - 1) * p))))
+        return round(ordered[idx], 2)
+
+    def latency(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                s: {"p50_ms": self._percentile(list(self._stages[s]), 0.50),
+                    "p95_ms": self._percentile(list(self._stages[s]), 0.95),
+                    "samples": len(self._stages[s])}
+                for s in STAGES
+            }
+
+    def policy_stats(self) -> dict[str, Any]:
+        with self._lock:
+            d = dict(self._policy)
+        applied = d["pre_call"]
+        return {
+            **d,
+            "applied_total": applied,
+            "apply_rate": round(applied / max(1, applied + d["fallback_raw"]), 4),
+            "local_only": True,
+            "adapter_single": True,
+        }
 
     def rates(self, model: str, artifact_type: str = "") -> dict[str, float]:
         with self._lock:
@@ -83,13 +183,17 @@ class MetricsStore:
                     "formatViolationRate": round(c["format_violation"] / tot, 4),
                     "samples": c["total"],
                 }
-            return out
+        return {
+            **out,
+            "latency": self.latency(),
+            "policy": self.policy_stats(),
+            "turn_budget_s": TURN_BUDGET_S,
+        }
 
     def router_penalty(self, model: str, artifact_type: str = "") -> float:
         r = self.rates(model, artifact_type)
         if not r["samples"]:
             return 0.0
-        # Higher ask/refusal/stub/format-violation rates → lower router score.
         return 2.0 * (0.35 * r["askRate"] + 0.35 * r["refusalRate"]
                       + 0.2 * r["stubRate"] + 0.1 * r["formatViolationRate"])
 

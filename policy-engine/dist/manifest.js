@@ -109,6 +109,8 @@ function buildManifest(ladder, health, liveProbeMeasurement) {
             preambleBudgetAlwaysWarns: measurePreambleBudget(),
             executorHedgeDensityLimitPer1000Tokens: 2,
             executorRefusalRateLimit: 0.05,
+            localOnlyCliAdapter: true,
+            fallbackRawVisible: true,
         },
     };
 }

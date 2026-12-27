@@ -308,7 +308,8 @@ async def create_plan(request: str, *, selection, task_type: str = "",
                       project_id: str | None = None, run_id: str | None = None,
                       max_steps: int | None = None, time_budget: int = 600,
                       credential_summary: dict | None = None,
-                      attachments: list[str] | None = None) -> dict:
+                      attachments: list[str] | None = None,
+                      timeout_s: float = 12.0) -> dict:
     budget = {"max_steps": max_steps or MAX_STEPS_DEFAULT, "max_time_seconds": time_budget,
               "max_tool_calls": config.MAX_CONCURRENCY * 4, "max_tokens": 8192}
     await events.emit("planning", f"Creating execution plan ({task_type or infer_task_type(request)})",
@@ -336,7 +337,7 @@ async def create_plan(request: str, *, selection, task_type: str = "",
             reply = await asyncio.wait_for(client.chat(model.model_id, [
                 {"role": "system", "content": "You output strict JSON only, no markdown fences."},
                 {"role": "user", "content": prompt},
-            ], temperature=0.1, max_tokens=8192), timeout=12)
+            ], temperature=0.1, max_tokens=8192), timeout=timeout_s)
             text = (reply.get("content") or "").strip()
             text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
             m = re.search(r"\{.*\}", text, re.S)

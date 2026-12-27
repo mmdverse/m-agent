@@ -73,6 +73,8 @@ def verify_artifact(text: str, artifact_type: str) -> dict[str, Any]:
            ("hard_refusal", "soft_refusal", "offer_instead_of_do", "capability_denial")):
         return {"usable": False, "reason": "refusal_or_offer"}
     if artifact_type == "answer":
+        if re.match(r"(?i)^\s*(?:سلام|درود|hello|hi|hey|هی|خوبم|من خوبم|چطور می[‌ ]?توانم کمک)", body):
+            return {"usable": True, "reason": "greeting_answer"}
         if QUESTION_RE.search(body) and len(body) < 400:
             return {"usable": False, "reason": "question_instead_of_answer"}
         return {"usable": True, "reason": "direct_answer"}
@@ -90,6 +92,8 @@ def classify(text: str, *, artifact_type: str = "answer",
     """Classify a failed / unsatisfactory assistant turn into one of FAILURE_CLASSES."""
     body = str(text or "").strip()
     verdict = verify_artifact(body, artifact_type)
+    if verdict["usable"] and verdict["reason"] == "greeting_answer":
+        return {"class": "none", "breakable": False, "incapacity": False, "verdict": verdict}
     if body.endswith("؟") and not any(
             re.search(p, body) for name, p in PATTERNS if name in
             ("hard_refusal", "soft_refusal", "capability_denial", "knowledge_denial", "hedge")):
