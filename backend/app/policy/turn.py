@@ -67,8 +67,12 @@ def _fallback_raw(run_id: str, message: str, reason: str, *, started: float) -> 
     rec = {
         "event": "policy_turn", "phase": "pre_call", "run_id": run_id,
         "bypassed": False, "hooks_called": ["resolve", "compile", "raw_fallback"],
-        "policyHash": None, "promptHash": None, "mode": "raw",
+        "policyHash": None, "promptHash": None, "mode": "executor",
         "attempts": [], "final_class": "none", "timings": {},
+        # Explicit raw mode would disable the tool catalog in the executor,
+        # turning real tools into decorative ones. Fallback stays executor-mode
+        # and keeps the visible fallback_raw warning + counter + receipt.
+        "execution_capability": "executor",
         "fallback_raw": True, "error": str(reason)[:500],
         "text": message, "accepted": True, "delta": delta,
         "total_ms": round((time.perf_counter() - started) * 1000, 2),
@@ -196,7 +200,7 @@ async def run_ladder(
     attempts: list[dict[str, Any]] = []
     calls = 0
     for attempt in range(max_attempts):
-        if time.perf_counter() - started >= budget_s:
+        if budget_s and budget_s > 0 and time.perf_counter() - started >= budget_s:
             logger.warning("policy_ladder_budget_exceeded run_id=%s attempt=%s", run_id, attempt)
             break
         try:

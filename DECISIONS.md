@@ -117,3 +117,42 @@ provider `advanced.timeout` is still honored as an opt-in; `0`/`None` means unli
 Manifest reports `no_time_limits: true` and `wall_clock_unlimited: true`. Stage p50/p95 stay
 observability only. Regression probes: `test_no_artificial_model_call_timeouts` and
 `test_long_silent_task_has_no_idle_or_wall_kill`.
+
+### Deep audit — real tools must execute, raw dumps must never become answers
+Screenshot triage (21:26–21:29) exposed that user turns like «قیمت بیتی دوج» and
+«قیمت میمگ ببی دوج» were answered with `Live market price: {'asset': 'Bitcoin',
+'price': 49967.0, ...}` or a Persian apology about BabyDoge data. Root causes
+verified by reproduction, all fixed with regression tests in
+`tests/acceptance/test_live_tool_grounding.py` (included in `npm run verify`):
+
+1. **Raw tool output as assistant answer** — `_looks_like_log` only caught
+   `execution_id`/`\"status\"` envelopes; the fallback literally emitted
+   `f"{step_title}: {raw_tool_output}"`. New `runtime/answer.py` guards every
+   final answer, renders human-readable evidence (`Dogecoin: 0.049 USD
+   (CoinGecko)`), retries grounded synthesis twice, and finally falls back to
+   `summarize_results()` built only from verified tool results — never Python
+   dict repr, JSON envelopes, execution IDs or step-title prefixes.
+2. **Silent Bitcoin substitution** — `planner._is_price_query` + `prices.ASSETS`
+   defaulted to `bitcoin` for any unrecognised coin name, feeding real Bitcoin
+   prices as "verified evidence" for BabyDoge/Doge questions. `planner._extract_asset`
+   now preserves the user-named asset; `prices._resolve_asset` resolves arbitrary
+   coins via CoinGecko `/search` and Binance ticker, and raises honestly when a
+   coin cannot be resolved (never defaults to BTC).
+3. **Policy fallback disabled every tool** — `policy/turn.py:_fallback_raw`
+   returned `mode: "raw"`, which made the executor send `tools=None` and skip
+   the probe, turning the whole runtime decorative on any policy-engine error.
+   Fallback now stays in `executor` mode (still emitting the visible
+   `fallback_raw` WARNING + counter + receipt). `policy-engine` schema now
+   accepts `wall_clock_s=0` (unlimited) without falling back.
+4. **Oversized unfocused catalog & prose tool calls** — every native call sent
+   all 143 tool schemas; `runtime/tool_selection.py` curates a task-relevant
+   catalog (7–24 tools) with core tools always present. `toolcall/parser.py` now
+   parses prose-prefixed calls (`Executing: terminal_execute {'command': ...}`)
+   and executes them on the real registry; `toolcall/engine.py` repairs raw
+   tool-result dumps instead of returning them as final text.
+5. **Residual timeouts removed** — `executor.py` 8s probe, `orchestrator.py`
+   12s planner call / 3600s ladder budget, `policy/turn.py` ladder budget,
+   `tools/registry.py` 30s/300s handler defaults, and `policy.json`
+   `wall_clock_s` all set to unlimited (`0`/`None`); explicit positive caller
+   timeouts remain opt-in. Permission/preflight exceptions are now logged and
+   raised rather than swallowed by silent `except: pass`.

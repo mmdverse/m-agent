@@ -197,6 +197,26 @@ def parse_tool_calls(text: str, mode: ToolCallMode = ToolCallMode.TEXT_JSON) -> 
         if not raw_spans:
             raw_spans = [clean]
 
+    # Prose-prefixed tool calls: "Executing: terminal_execute {\"command\": ...}" or
+    # "terminal_execute {\"command\": ...}". Only exact registered tool IDs qualify,
+    # so ordinary text containing a dict (e.g. "Live market price: {\"asset\": ...}")
+    # is NOT mistaken for a tool invocation.
+    if not calls:
+        try:
+            from app.tools.registry import registry
+            known = {t["id"] for t in registry.list()}
+        except Exception:
+            known = set()
+        for m in re.finditer(r"(?<![A-Za-z0-9_])([a-z][a-z0-9_]{2,})\s*(?::|=|\s)\s*(?=\{)", clean):
+            name = m.group(1)
+            if name not in known:
+                continue
+            pos = clean.find("{", m.end())
+            spans = _json_spans(clean[pos:])
+            if not spans:
+                continue
+            raw_spans.append(json.dumps({"tool": name, "args": spans[0]}, ensure_ascii=False))
+
     for raw in raw_spans:
         try:
             obj, repaired = _loads_maybe_repair(raw)

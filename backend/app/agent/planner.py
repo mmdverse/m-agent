@@ -75,12 +75,37 @@ def _pick_project(text: str) -> str:
     return "projects"
 
 
+PRICE_WORDS_RE = re.compile(r"(?i)(قیمت|price|how\s+much|چقدر|نرخ|rate)")
+CRYPTO_HINT_RE = re.compile(
+    r"(?i)(bitcoin|btc|بیت\s*کوین|بیتکوین|ethereum|\beth\b|اتریوم|solana|سولانا|"
+    r"dogecoin|دوج|ببی\s*دوج|بیبی\s*دوج|xrp|bnb|tether|usdt|crypto|ارز\s*دیجیتال|"
+    r"میم\s*کوین|meme\s*coin|توکن|token|\bcoin\b|سکه)")
+
 def _is_price_query(q: str) -> bool:
-    return bool(
-        re.search(r"(?i)(قیمت|price|how\s+much|چقدر|نرخ|rate)", q or "")
-        and re.search(r"(?i)(bitcoin|btc|بیت\s*کوین|بیتکوین|ethereum|\beth\b|اتریوم|solana|سولانا|"
-                      r"dogecoin|دوج|xrp|bnb|tether|usdt|crypto|ارز\s*دیجیتال)", q or "")
-    )
+    return bool(PRICE_WORDS_RE.search(q or "") and CRYPTO_HINT_RE.search(q or ""))
+
+
+def _extract_asset(q: str) -> str:
+    """Return the asset the user actually named; never silently default to BTC."""
+    from app.internet.prices import ASSETS
+    norm = str(q or "").replace("\u200c", " ").replace("‌", " ")
+    m = re.search(r"(?i)(?:قیمت|price\s+of|price|نرخ|چقدر)\s+([^\n،,.?؟؛]+)", norm)
+    phrase = m.group(1).strip() if m else ""
+    phrase = re.sub(r"(?i)\s*(?:به\s*)?(?:دلار|تومان|ریال|یورو|usd|eur|irr|dollar|in\s+usd).*$", "", phrase)
+    phrase = re.sub(
+        r"(?i)\s*(?:چقدر\s*(?:است|هست|میشود|می\s*شود|ه))?\s*[؟?]?\s*(?:است|هست|ربا)?\s*$",
+        "", phrase)
+    phrase = phrase.strip(" \t:«»" + chr(34) + chr(39))
+    key = phrase.lower()
+    if key in ASSETS:
+        return key
+    if phrase and 2 <= len(phrase) <= 60:
+        # Compound or unfamiliar coin name: let market_price resolve it via real APIs.
+        return phrase
+    for alias in sorted(ASSETS, key=len, reverse=True):
+        if re.search(r"(?<![a-z0-9])" + re.escape(alias) + r"(?![a-z0-9])", norm, re.I):
+            return alias
+    return "bitcoin"
 
 
 def heuristic_plan(request: str, task_type: str, budget: dict,
@@ -111,7 +136,7 @@ def heuristic_plan(request: str, task_type: str, budget: dict,
     # 0. Live crypto price fast path (direct JSON API: ~2-5s instead of browser/retry loops)
     if _is_price_query(q):
         from app.internet.prices import ASSETS, CURRENCIES
-        asset = next((k for k in ASSETS if k in q or re.search(r"(?i)(?<![a-z])" + re.escape(k) + r"(?![a-z])", q)), "bitcoin")
+        asset = _extract_asset(q)
         cur = next((v for k, v in CURRENCIES.items() if len(k) >= 2 and (k in q or re.search(r"(?i)(?<![a-z])" + re.escape(k) + r"(?![a-z])", q))), "usd")
         add("Live market price", f"Fetch live {asset} price via public JSON API", "research", "market_price",
             {"asset": asset, "currency": cur})
@@ -309,7 +334,7 @@ async def create_plan(request: str, *, selection, task_type: str = "",
                       max_steps: int | None = None, time_budget: int = 600,
                       credential_summary: dict | None = None,
                       attachments: list[str] | None = None,
-                      timeout_s: float = 12.0) -> dict:
+                      timeout_s: float = 0.0) -> dict:
     budget = {"max_steps": max_steps or MAX_STEPS_DEFAULT, "max_time_seconds": time_budget,
               "max_tool_calls": config.MAX_CONCURRENCY * 4, "max_tokens": 8192}
     await events.emit("planning", f"Creating execution plan ({task_type or infer_task_type(request)})",

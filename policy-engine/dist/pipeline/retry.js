@@ -76,7 +76,7 @@ export async function runRetryLadder(input) {
     const available = input.policy.fallbacks.on_refusal.map((s) => s.name);
     const cap = Math.min(input.maxAttempts ?? input.policy.limits.max_retries, TEMPERATURES.length);
     const started = Date.now();
-    const wallClockMs = input.wallClockMs ?? input.policy.limits.wall_clock_s * 1000;
+    const wallClockMs = input.wallClockMs ?? input.policy.limits.wall_clock_s * 1000; // 0 = unlimited
     const annotations = ['state=idle'];
     const records = [];
     let policy = input.policy;
@@ -89,7 +89,7 @@ export async function runRetryLadder(input) {
     let prefill;
     let extraMessages = [];
     for (let attempt = 0; attempt < cap; attempt++) {
-        if (attempt > 0 && Date.now() - started >= wallClockMs) {
+        if (wallClockMs > 0 && attempt > 0 && Date.now() - started >= wallClockMs) {
             annotations.push(`stop=wall_clock_budget_exceeded attempts=${records.length}`);
             break;
         }

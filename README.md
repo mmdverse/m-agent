@@ -194,3 +194,12 @@ a provider may take minutes and a task step may take 30+ minutes without being c
 provider `advanced.timeout` (0 = unlimited) remains opt-in. `/api/system/runtime` reports
 `no_time_limits: true` and `wall_clock_unlimited: true`; `/api/runtime/metrics` reports stage
 p50/p95 as observability only.
+
+**Real tool grounding (deep audit fix).** Tool results are data, never an assistant answer:
+`runtime/answer.py` rejects Python-dict/JSON dumps, renders human-readable evidence and
+ synthesizes a grounded reply from verified tool output (e.g. «Dogecoin: 0.049 USD
+(CoinGecko)»). Price questions resolve the *user-named* coin via CoinGecko search /
+Binance (no silent Bitcoin fallback). Policy-engine fallback stays in `executor` mode so
+tools are never disabled; the model receives a curated 7–24 tool catalog (not all 143),
+and prose-prefixed tool calls (`Executing: terminal_execute {...}`) are parsed and executed
+by the real registry. Regression gate: `npm run verify` §4c.

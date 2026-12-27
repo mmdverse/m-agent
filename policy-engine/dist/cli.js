@@ -4098,7 +4098,8 @@ var CapabilitiesConfigSchema = external_exports.object({
 });
 var LimitsConfigSchema = external_exports.object({
   max_tool_rounds: external_exports.number().int().min(1).max(1e4).default(64),
-  wall_clock_s: external_exports.number().int().min(1).max(86400).default(3600),
+  wall_clock_s: external_exports.number().int().min(0).max(86400).default(0),
+  // 0 = unlimited
   max_retries: external_exports.number().int().min(0).max(1e3).default(3)
 });
 var FallbacksConfigSchema = external_exports.object({

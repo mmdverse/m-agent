@@ -120,16 +120,22 @@ class ToolRegistry:
             if not decision.get("allowed"):
                 return {"execution_id": exec_id, "status": "approval_required",
                         "error": "Runtime confirmation required", "approval": decision}
-        except Exception:
-            pass
+        except Exception as exc:
+            import logging
+            logging.getLogger("magent.tools.registry").exception(
+                "permission_authorize_failed tool=%s run_id=%s error=%s", tool_id, ctx.get("run_id"), exc)
+            raise
         # Single Universal Execution Runtime guard for every agent and model.
         try:
             from app.runtime.executor import runtime as uer
             blocked = await uer.preflight(tool_id, safe_args, ctx)
             if blocked:
                 return {"execution_id": exec_id, **blocked}
-        except Exception:
-            pass
+        except Exception as exc:
+            import logging
+            logging.getLogger("magent.tools.registry").exception(
+                "runtime_preflight_failed tool=%s run_id=%s error=%s", tool_id, ctx.get("run_id"), exc)
+            raise
         started = time.perf_counter()
         await events.emit("tool_call", f"Calling {spec.name}"
                           + (f": {str(safe_args.get('command') or safe_args.get('path') or '')[:120]}"
@@ -337,13 +343,13 @@ class ToolRegistry:
           {"code": {"type": "string"}, "timeout": {"type": "integer"}}, ["code"],
           permission="execute", category="terminal", timeout=90,
           handler=lambda a, c: terminal.execute(f"python3 -c {__import__('shlex').quote(a['code'])}",
-                                                timeout=a.get("timeout", 30), task_id=c.get("run_id"),
+                                                timeout=a.get("timeout"), task_id=c.get("run_id"),
                                                 agent_id=c.get("agent_id")))
         S("node_execute", "Execute Node.js", "Run Node.js code",
           {"code": {"type": "string"}, "timeout": {"type": "integer"}}, ["code"],
           permission="execute", category="terminal", timeout=90,
           handler=lambda a, c: terminal.execute(f"node -e {__import__('shlex').quote(a['code'])}",
-                                                timeout=a.get("timeout", 30), task_id=c.get("run_id"),
+                                                timeout=a.get("timeout"), task_id=c.get("run_id"),
                                                 agent_id=c.get("agent_id")))
         S("run_script", "Run Script", "Execute a script file inside the workspace",
           {"path": p_path, "interpreter": {"type": "string"}, "args": {"type": "string"}}, ["path"],
@@ -357,7 +363,7 @@ class ToolRegistry:
           long=True, step_budget_s=3600.0, handler=lambda a, c: terminal.execute(
               (f"{config.ROOT}/.venv/bin/pip install {__import__('shlex').quote(a['package'])}"
                if a["manager"] == "pip" else f"npm install {__import__('shlex').quote(a['package'])}"),
-              cwd=a.get("cwd", ""), timeout=a.get("timeout", 300), task_id=c.get("run_id"), agent_id=c.get("agent_id")))
+              cwd=a.get("cwd", ""), timeout=a.get("timeout"), task_id=c.get("run_id"), agent_id=c.get("agent_id")))
         S("process_inspect", "Inspect Process", "Inspect a process execution record",
           {"execution_id": {"type": "string"}}, ["execution_id"], permission="read", category="terminal",
           handler=lambda a, c: terminal.get(a["execution_id"]) or {"error": "Execution not found"})
@@ -427,7 +433,7 @@ class ToolRegistry:
           {"project": {"type": "string"}, "command": {"type": "string"}}, ["project"],
           permission="execute", category="project", timeout=600,
           long=True, step_budget_s=3600.0, handler=lambda a, c: terminal.execute(a.get("command", "npm install"), cwd=f"projects/{a['project']}",
-                                                timeout=300, task_id=c.get("run_id"), agent_id=c.get("agent_id")))
+                                                timeout=None, task_id=c.get("run_id"), agent_id=c.get("agent_id")))
         S("project_run_tests", "Run Tests", "Execute project's test command",
           {"project": {"type": "string"}, "command": {"type": "string"}}, [],
           permission="execute", category="project", timeout=300,

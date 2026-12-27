@@ -324,7 +324,7 @@ def test_fallback_raw_is_visible(client, monkeypatch, caplog):
     before = uer_metrics.policy_stats()["fallback_raw"]
     with caplog.at_level(logging.WARNING, logger="magent.policy"):
         rec = __import__("asyncio").run(policy_turn.pre_call(run_id="r-broken", message="hello"))
-    assert rec["fallback_raw"] is True and rec["mode"] == "raw"
+    assert rec["fallback_raw"] is True and rec["mode"] == "executor"
     assert uer_metrics.policy_stats()["fallback_raw"] == before + 1
     assert any("policy_fallback_raw" in r.message for r in caplog.records)
     m = client.get("/api/system/runtime").json()

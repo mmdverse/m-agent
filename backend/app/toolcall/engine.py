@@ -112,20 +112,28 @@ class UniversalToolCallingEngine:
 
             if not resp.tool_calls:
                 content = resp.content or ""
+                canonical_answer = False
                 # In structured/text modes a pure {"answer": ...} object is the final answer.
                 if mode != ToolCallMode.NATIVE_OPENAI and content.strip().startswith("{"):
                     try:
                         obj = json.loads(content)
                         if isinstance(obj, dict) and "answer" in obj and "tool_calls" not in obj:
                             content = str(obj["answer"])
+                            canonical_answer = True
                     except ValueError:
                         pass
-                looks_like_tool_attempt = bool(content.strip().startswith(("{", "[", "<tool_call"))) or \
-                    bool(re.search(r"(?i)\btool_calls\b|\"tool\"|<tool_call", content))
-                if (resp.issues and looks_like_tool_attempt
+                from app.runtime.answer import looks_like_raw_output
+                looks_like_tool_attempt = (not canonical_answer
+                                           and (looks_like_raw_output(resp.content)
+                                                or bool(re.search(
+                                                    r"(?i)\btool_calls\b|<tool_call|\"tool\"\s*:", content))
+                                                or (bool(resp.issues)
+                                                    and content.strip().startswith(("{", "[", "<tool_call")))))
+                if (looks_like_tool_attempt
                         and result.repairs < max_repairs and mode != ToolCallMode.NATIVE_OPENAI):
                     result.repairs += 1
-                    hint = resp.issues[0].hint or resp.issues[0].reason
+                    hint = (resp.issues[0].hint or resp.issues[0].reason) if resp.issues else \
+                        "raw tool output or malformed tool call"
                     messages.append({"role": "assistant", "content": content})
                     messages.append({"role": "user", "content":
                         f"REPAIR REQUIRED: your previous output was not valid tool JSON ({hint}). "

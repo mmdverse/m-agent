@@ -137,7 +137,7 @@ export async function runRetryLadder(input: RetryInput): Promise<RetryResult> {
     TEMPERATURES.length,
   );
   const started = Date.now();
-  const wallClockMs = input.wallClockMs ?? input.policy.limits.wall_clock_s * 1000;
+  const wallClockMs = input.wallClockMs ?? input.policy.limits.wall_clock_s * 1000;  // 0 = unlimited
   const annotations: string[] = ['state=idle'];
   const records: AttemptRecord[] = [];
   let policy = input.policy;
@@ -151,7 +151,7 @@ export async function runRetryLadder(input: RetryInput): Promise<RetryResult> {
   let extraMessages: { role: 'user' | 'assistant'; content: string }[] = [];
 
   for (let attempt = 0; attempt < cap; attempt++) {
-    if (attempt > 0 && Date.now() - started >= wallClockMs) {
+    if (wallClockMs > 0 && attempt > 0 && Date.now() - started >= wallClockMs) {
       annotations.push(`stop=wall_clock_budget_exceeded attempts=${records.length}`);
       break;
     }

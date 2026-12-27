@@ -21,6 +21,9 @@ echo "◆ 4/5 §17 Guaranteed execution probes (5 per artifact_type, asking fixt
 echo "◆ 4b/5 Clause 18 acceptance gate (19-clause governing runtime contract)"
 .venv/bin/python -m pytest -q tests/acceptance/test_clause18_gate.py
 
+echo "◆ 4c/5 Deep audit: real tool grounding, no raw dumps, no silent tool disablement, zero timeouts"
+.venv/bin/python -m pytest -q tests/acceptance/test_live_tool_grounding.py
+
 echo "◆ 5/5 Policy engine + frontend typecheck"
 (cd policy-engine && npm test)
 (cd frontend && npx tsc -b --noEmit)
