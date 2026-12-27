@@ -28,3 +28,7 @@ data/magent.pid
 data/magent.port
 
 data/runtime_approvals.json
+
+data/jobs/
+data/runtime_metrics.json
+data/runtime_latency.json
