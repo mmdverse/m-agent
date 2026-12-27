@@ -7,10 +7,14 @@ def conversation_messages(
     conversation_id: str | None,
     *,
     exclude_run_id: str | None = None,
-    limit: int = 24,
-    max_chars: int = 14000,
+    limit: int = 0,
+    max_chars: int = 0,
 ) -> list[dict[str, str]]:
-    """Verbatim user/assistant turns preceding the current run, oldest first."""
+    """Verbatim user/assistant turns preceding the current run, oldest first.
+
+    limit=0 / max_chars=0 mean no fixed cap — full history is budget-managed by
+    the dynamic context/token budget manager before hitting the model ceiling.
+    """
     if not conversation_id:
         return []
     with SessionLocal() as db:
@@ -24,15 +28,14 @@ def conversation_messages(
     kept: list[dict[str, str]] = []
     chars = 0
     for m in reversed(rows):
-        text = " ".join((m.content or "").split())
-        if not text:
+        text = str(m.content or "")
+        if not text.strip():
             continue
-        text = text[:3000]
-        if kept and chars + len(text) > max_chars:
+        if kept and max_chars > 0 and chars + len(text) > max_chars:
             break
         kept.append({"role": m.role, "content": text})
         chars += len(text)
-        if len(kept) >= limit:
+        if limit > 0 and len(kept) >= limit:
             break
     kept.reverse()
     return kept

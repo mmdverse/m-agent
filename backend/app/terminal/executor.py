@@ -205,7 +205,7 @@ class TerminalEngine:
             # Scope notes go into result METADATA (UI renders), never into stdout/model text.
             if prepared["notes"]:
                 record["metadata"] = {"scope_notes": prepared["notes"]}
-            if len(output) > config.MAX_TOOL_OUTPUT:
+            if config.MAX_TOOL_OUTPUT > 0 and len(output) > config.MAX_TOOL_OUTPUT:
                 output = output[:config.MAX_TOOL_OUTPUT] + f"\n…[truncated {len(output) - config.MAX_TOOL_OUTPUT} chars]"
             record["output"] = output
             record["exit_code"] = exit_code

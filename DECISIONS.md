@@ -156,3 +156,38 @@ verified by reproduction, all fixed with regression tests in
    `wall_clock_s` all set to unlimited (`0`/`None`); explicit positive caller
    timeouts remain opt-in. Permission/preflight exceptions are now logged and
    raised rather than swallowed by silent `except: pass`.
+
+## Unlimited Task Ingestion & Continuous Execution (UTICE)
+
+1. **Verbatim lossless chunking** — `ingest/chunks.py` partitions arbitrarily large
+   messages and files into ordered, contiguous, non-overlapping line chunks;
+   `"".join(chunk.text) == raw` is asserted, and `verify_coverage` detects any gap,
+   duplicate or ordering break. `ingest/store.py` persists the exact original source,
+   every chunk, the requirement ledger and execution state atomically under
+   `data/ingestion/<task_id>/`, idempotent by SHA-256 so restarts never duplicate or drop.
+2. **Full-fidelity ledgers, summary never a substitute** — `ingest/extract.py` processes
+   EVERY chunk in full with absolute `L<n> | ` line prefixes and stores each extracted
+   requirement with exact source, line range and verbatim quote. On 400 `context_length_exceeded`
+   or 413 `body_too_large` it recursively splits verbatim; on 400 `max_tokens` it lowers the
+   output budget; on provider outage it falls back to a deterministic line-accurate ledger
+   and retries until complete. Agents re-read any original line with `ingest_source_lines`.
+3. **Measured capacity, no fixed assumptions** — `ingest/budget.py` discovers real
+   input/output capacity from provider `advanced`, model `capabilities` or observed 400/413
+   narrowing (AgentRouter GPT-5.5 922K/128K, Opus/GLM 1M, 100milionseek 198K/64K and <2MB
+   Free body are *measured*, not hardcoded defaults). `providers/errors.py` classifies typed
+   `ContextOverflowError`, `RequestTooLargeError`, `OutputCapError` in both provider adapters.
+4. **Continuous parallel execution** — `ingest/runner.py` converts the complete ledger into
+   bounded independent requirement packages (each with exact citations and paging pointers)
+   plus an ordered final verification step; `agent/orchestrator.py` executes ready packages
+   concurrently via `asyncio.gather`, retries transient failures, and never waits for another
+   user prompt. `MAX_TOOL_OUTPUT`, file/document/history char caps and planner `[:3000]` are
+   set to unlimited (0); full tool outputs are persisted on disk when context excerpts are used.
+5. **Real file generation fixed** — registry handlers now pass `task_id=` as a keyword to
+   `FileManager.write`; previously all `file_write` / `file_create` / `file_edit` /
+   `project_generate_files` calls failed with `TypeError: takes 3 positional arguments but
+   4 were given`. UTICE steps always keep core file/terminal/ingest tools available.
+
+Regression gate: `npm run verify` §4d (`tests/unit/test_utice.py`,
+`tests/acceptance/test_utice_e2e.py`) — 3000-line MD with an 8K-context provider,
+300K-char direct message, 413/400 real HTTP adaptation, mid-processing outage/restart
+resume, and 40-file parallel generation with line-coverage audit.

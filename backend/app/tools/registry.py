@@ -29,6 +29,32 @@ class ToolSpec:
     handler: Handler | None = None
 
 
+def _ingest_status(task_id: str) -> dict:
+    from app.ingest.store import IngestionStore
+    st = IngestionStore(task_id)
+    return {"task_id": task_id, "coverage": st.coverage(),
+            "ledger": st.ledger(), "requirements": len(st.requirements())}
+
+
+def _ingest_requirements(task_id: str, start: int = 0, limit: int = 0) -> dict:
+    from app.ingest.store import IngestionStore
+    reqs = IngestionStore(task_id).requirements()
+    sel = reqs[max(0, start):] if limit <= 0 else reqs[max(0, start):max(0, start) + limit]
+    return {"task_id": task_id, "total": len(reqs), "requirements": sel}
+
+
+def _ingest_source_lines(task_id: str, source_id: str, start_line: int = 1, end_line: int = 0) -> dict:
+    from app.ingest.store import IngestionStore
+    lines = IngestionStore(task_id).source_lines(source_id, start_line=start_line, end_line=end_line)
+    return {"task_id": task_id, "source_id": source_id, "start_line": start_line,
+            "end_line": end_line or len(lines.splitlines()), "verbatim_text": lines}
+
+
+def _ingest_chunk_status(task_id: str, chunk_id: str, status: str) -> dict:
+    from app.ingest.store import IngestionStore
+    return IngestionStore(task_id).set_chunk_status(chunk_id, status)
+
+
 class ToolRegistry:
     def __init__(self) -> None:
         self._tools: dict[str, ToolSpec] = {}
@@ -168,7 +194,7 @@ class ToolRegistry:
                 status, output, error_text = "failed", "", redact_secrets(f"{type(e).__name__}: {e}")
                 approval = None
         meta = output.get("metadata") if isinstance(output, dict) else None
-        out_str = cred_store.redact(redact_secrets(json.dumps(output, ensure_ascii=False, default=str)))[:config.MAX_TOOL_OUTPUT]
+        out_str = config.limit_output(cred_store.redact(redact_secrets(json.dumps(output, ensure_ascii=False, default=str))))
         duration = round((time.perf_counter() - started) * 1000, 1)
         try:
             with SessionLocal() as db:
@@ -378,14 +404,14 @@ class ToolRegistry:
           permission="read", category="files", handler=lambda a, c: files.read(a["path"]))
         S("file_write", "Write File", "Create or overwrite a file in the workspace",
           {**p_path, "content": {"type": "string"}}, ["path", "content"],
-          permission="write", category="files", handler=lambda a, c: files.write(a["path"], a["content"], c.get("run_id")))
+          permission="write", category="files", handler=lambda a, c: files.write(a["path"], a["content"], task_id=c.get("run_id")))
         S("file_edit", "Edit File", "Replace exact text in a workspace file",
           {**p_path, "old_text": {"type": "string"}, "new_text": {"type": "string"}},
           ["path", "old_text", "new_text"], permission="write", category="files",
-          handler=lambda a, c: (lambda cur: files.write(a["path"], cur.replace(a["old_text"], a["new_text"], 1), c.get("run_id")))(files.read(a["path"])["content"]))
+          handler=lambda a, c: (lambda cur: files.write(a["path"], cur.replace(a["old_text"], a["new_text"], 1), task_id=c.get("run_id")))(files.read(a["path"])["content"]))
         S("file_create", "Create File", "Create a file with content",
           {**p_path, "content": {"type": "string"}}, ["path"], permission="write", category="files",
-          handler=lambda a, c: files.write(a["path"], a.get("content", ""), c.get("run_id")))
+          handler=lambda a, c: files.write(a["path"], a.get("content", ""), task_id=c.get("run_id")))
         S("file_rename", "Rename File", "Rename/move a file",
           {"source": {"type": "string"}, "destination": {"type": "string"}}, ["source", "destination"],
           permission="write", category="files", handler=lambda a, c: files.rename(a["source"], a["destination"]))
@@ -416,6 +442,31 @@ class ToolRegistry:
           permission="write", category="files", timeout=60,
           handler=lambda a, c: files.generate_document(a["kind"], a["filename"], a["content"], a.get("title", "")))
 
+        # --- Unlimited Task Ingestion & Continuous Execution (verbatim source re-read)
+        S("ingest_status", "Ingestion Status",
+          "Show persistent ingestion coverage, chunk statuses and execution state for a task_id",
+          {"task_id": {"type": "string"}}, ["task_id"],
+          permission="read", category="ingest", timeout=20,
+          handler=lambda a, c: _ingest_status(a["task_id"]))
+        S("ingest_requirements", "Ingestion Requirements",
+          "Return the full extracted requirements ledger with exact source and line-range citations",
+          {"task_id": {"type": "string"}, "start": {"type": "integer"}, "limit": {"type": "integer"}},
+          ["task_id"], permission="read", category="ingest", timeout=20,
+          handler=lambda a, c: _ingest_requirements(a["task_id"], int(a.get("start", 0)), int(a.get("limit", 0))))
+        S("ingest_source_lines", "Read Verbatim Source Lines",
+          "Re-read exact original lines from an ingested verbatim source (1-based inclusive line range)",
+          {"task_id": {"type": "string"}, "source_id": {"type": "string"},
+           "start_line": {"type": "integer"}, "end_line": {"type": "integer"}},
+          ["task_id", "source_id"], permission="read", category="ingest", timeout=20,
+          handler=lambda a, c: _ingest_source_lines(a["task_id"], a["source_id"],
+                                                    int(a.get("start_line", 1)), int(a.get("end_line", 0))))
+        S("ingest_chunk_status", "Set Chunk Status",
+          "Mark an ingested chunk status (pending/processing/done/error) in the persistent ledger",
+          {"task_id": {"type": "string"}, "chunk_id": {"type": "string"},
+           "status": {"type": "string"}}, ["task_id", "chunk_id", "status"],
+          permission="write", category="ingest", timeout=20,
+          handler=lambda a, c: _ingest_chunk_status(a["task_id"], a["chunk_id"], a["status"]))
+
         # --- Project tools
         def _proj_path(name: str) -> str:
             return f"projects/{name}"
@@ -427,7 +478,7 @@ class ToolRegistry:
         S("project_generate_files", "Generate Project Files", "Write multiple files into a project",
           {"project": {"type": "string"}, "files": {"type": "object"}}, ["project", "files"],
           permission="write", category="project",
-          handler=lambda a, c: [files.write(f"projects/{a['project']}/{k.lstrip('/')}", v, c.get("run_id"))
+          handler=lambda a, c: [files.write(f"projects/{a['project']}/{k.lstrip('/')}", v, task_id=c.get("run_id"))
                                 for k, v in a["files"].items()])
         S("project_install_dependencies", "Install Project Dependencies", "Install dependencies in project folder",
           {"project": {"type": "string"}, "command": {"type": "string"}}, ["project"],

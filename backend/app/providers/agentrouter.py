@@ -91,7 +91,15 @@ class AgentRouterClient(OpenAICompatibleClient):
                     self.headers[str(k)] = str(v)
         if isinstance(compat.get("extra_body"), dict):
             self.extra_body = compat["extra_body"]
-        self._token_cap = TOKEN_CAP_LADDER[0]
+        configured_cap = 0
+        try:
+            configured_cap = int(adv.get("max_output_tokens") or 0)
+        except (TypeError, ValueError):
+            configured_cap = 0
+        # Honour provider/model output capacity; fall back to the 400-downgrade ladder.
+        self._output_ladder = tuple(sorted({max(TOKEN_CAP_LADDER[-1], configured_cap), *TOKEN_CAP_LADDER},
+                                           reverse=True)) if configured_cap > TOKEN_CAP_LADDER[-1] else TOKEN_CAP_LADDER
+        self._token_cap = self._output_ladder[0]
         self._step_timeout = self.timeout
 
     def _client(self) -> httpx.AsyncClient:
@@ -125,10 +133,24 @@ class AgentRouterClient(OpenAICompatibleClient):
                 status_code=resp.status_code,
                 retryable=resp.status_code in {408, 429, 500, 502, 503, 504},
             )
+        from app.providers.errors import classify_http_error
+        detail = ""
+        try:
+            b = resp.json()
+            detail = str(b.get("error", {}).get("message") if isinstance(b.get("error"), dict)
+                         else b.get("error") or b.get("message") or "")
+        except Exception:
+            detail = resp.text[:400]
+        special = classify_http_error(resp.status_code, detail)
+        if special is not None:
+            return special(f"HTTP {resp.status_code}: {detail or resp.reason_phrase}")
         return OpenAICompatibleClient._err(resp)
 
     @staticmethod
     def _max_tokens_rejected(err: ProviderError) -> bool:
+        from app.providers.errors import OutputCapError
+        if isinstance(err, OutputCapError):
+            return True
         msg = str(err).lower()
         return (err.status_code == 400 and (
             "max_tokens" in msg or "max_output_tokens" in msg or "too large" in msg
@@ -150,7 +172,7 @@ class AgentRouterClient(OpenAICompatibleClient):
     async def chat(self, model_id: str, messages: list[dict], *, tools: list[dict] | None = None,
                    temperature: float | None = None, max_tokens: int | None = None,
                    stream: bool = False, extra: dict | None = None) -> Any:
-        for idx, cap in enumerate(TOKEN_CAP_LADDER):
+        for idx, cap in enumerate(self._output_ladder):
             self._token_cap = cap
             self._step_timeout = self.timeout  # never shrunk by the token ladder
             try:
@@ -158,7 +180,7 @@ class AgentRouterClient(OpenAICompatibleClient):
                                           temperature=temperature, max_tokens=max_tokens,
                                           stream=stream, extra=extra)
             except ProviderError as e:
-                if self._max_tokens_rejected(e) and cap > TOKEN_CAP_LADDER[-1]:
+                if self._max_tokens_rejected(e) and idx + 1 < len(self._output_ladder):
                     continue
                 raise
         raise ProviderError("All max_tokens caps rejected by AgentRouter")
@@ -167,7 +189,7 @@ class AgentRouterClient(OpenAICompatibleClient):
                           temperature: float | None = None, max_tokens: int | None = None,
                           extra: dict | None = None) -> AsyncIterator[dict]:
         url = self.base_url + self.path
-        for idx, cap in enumerate(TOKEN_CAP_LADDER):
+        for idx, cap in enumerate(self._output_ladder):
             self._token_cap = cap
             self._step_timeout = self.timeout  # never shrunk by the token ladder
             body = self._body(model_id, messages, tools=tools, temperature=temperature,
@@ -178,7 +200,7 @@ class AgentRouterClient(OpenAICompatibleClient):
                 if resp.status_code >= 400:
                     err = self._err(resp)
                     await client.aclose()
-                    if self._max_tokens_rejected(err) and cap > TOKEN_CAP_LADDER[-1]:
+                    if self._max_tokens_rejected(err) and idx + 1 < len(self._output_ladder):
                         continue
                     raise err
                 if "text/event-stream" in resp.headers.get("content-type", "").lower():

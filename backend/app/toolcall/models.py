@@ -77,6 +77,7 @@ class ToolCallRequest:
     max_repairs: int = 2
     temperature: float | None = None
     max_tokens: int | None = None
+    max_tool_output_chars: int = 24000  # context-budget excerpt; full output always persisted
     extra: dict[str, Any] | None = None
     allowed_tools: list[str] | None = None
     run_id: str = ""
@@ -97,6 +98,8 @@ class ToolExecution:
     error: str = ""
     execution_id: str = ""
     repair_note: str = ""
+    output_file: str = ""       # full verbatim tool output on disk when excerpted
+    output_truncated: bool = False
 
 
 @dataclass

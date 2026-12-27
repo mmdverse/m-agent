@@ -203,3 +203,13 @@ Binance (no silent Bitcoin fallback). Policy-engine fallback stays in `executor`
 tools are never disabled; the model receives a curated 7–24 tool catalog (not all 143),
 and prose-prefixed tool calls (`Executing: terminal_execute {...}`) are parsed and executed
 by the real registry. Regression gate: `npm run verify` §4c.
+
+**Unlimited Task Ingestion & Continuous Execution (UTICE).** Large messages and documents
+are never cut to fit a prompt or a summary. Input is split verbatim into ordered line chunks
+with exact line numbers, stored atomically on disk, processed in full across as many sequential
+requests as needed, and traced in a persistent requirement ledger (source + line range + verbatim
+quote). Real provider capacity is discovered from provider/model metadata and adapted on 400/413;
+independent requirement packages execute in parallel, dependents in order, and execution resumes
+from the last valid state after an outage or restart. Originals stay re-readable at any time via
+`ingest_source_lines`. No manual file splitting or per-chunk continuation prompts are required.
+Regression gate: `npm run verify` §4d.

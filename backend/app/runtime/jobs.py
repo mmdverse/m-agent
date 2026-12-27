@@ -120,7 +120,7 @@ class Job:
             "checkpoint": checkpoints.report(self.id),
         }
         if include_output:
-            out["output"] = self.text(after_offset)[-config.MAX_TOOL_OUTPUT:]
+            out["output"] = config.limit_output(self.text(after_offset), tail=True)
         return out
 
 

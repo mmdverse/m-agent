@@ -328,6 +328,38 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
 
     messages = [{"role": "system", "content": system}, *history,
                 {"role": "user", "content": user_content}]
+    # Dynamic context/token budget manager: discover real capacity, manage before
+    # the ceiling, never drop source details. Full turns remain in DB/history;
+    # only the prompt view is compacted when capacity is actually exceeded.
+    try:
+        from app.ingest.budget import (
+            ModelCapacity, budget_plan, compact_history, estimate_tokens,
+        )
+        adv_caps = dict((selection.provider.advanced or {}) if selection.provider else {})
+        m_caps = _caps if '_caps' in locals() else {}
+        cap = ModelCapacity.discover(
+            provider=selection.provider, model=selection.model,
+            capacity_hint={**adv_caps, **m_caps})
+        _tool_schemas = tool_registry.openai_schemas(allowed_for_req if 'allowed_for_req' in locals() else allowed)
+        plan = budget_plan(
+            cap,
+            system_text=str(messages[0].get("content") or "") if messages else "",
+            history=messages[1:-1],
+            tool_schemas=_tool_schemas,
+            user_text=str(messages[-1].get("content") or "") if messages else "",
+        )
+        if plan["needs_compaction"]:
+            # Keep system + final user request verbatim; compact only middle history
+            # and tool catalog to fit the real discovered capacity.
+            middle = compact_history(messages[1:-1], int(plan["input_token_budget"] * 0.6))
+            messages = [messages[0], *middle, messages[-1]]
+            if 'inline_messages' in locals():
+                inline_messages = messages
+            ctx["budget_plan"] = plan
+        else:
+            ctx["budget_plan"] = plan
+    except Exception:
+        logger.exception("dynamic_budget_plan_failed run_id=%s", run_id)
     # Direct vision: if the chosen model declares image_input, send real image
     # data URLs inline so the user can attach a photo and ask about it directly.
     inline_messages = messages
@@ -349,6 +381,14 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
             inline_messages = messages
     from app.runtime.tool_selection import select_tool_ids
     allowed = select_tool_ids(allowed, request, compiled=_req_compiled)
+    if ctx.get("ingest_runner") is not None:
+        # Continuous execution must always be able to write real files and
+        # re-read verbatim ingested sources by line range.
+        utice_core = ("file_write", "file_edit", "file_read", "file_list",
+                      "terminal_execute", "ingest_source_lines",
+                      "ingest_requirements", "ingest_status")
+        have = set(allowed)
+        allowed = [*allowed, *(t for t in utice_core if t not in have)]
     tool_schemas = tool_registry.openai_schemas(allowed)
     max_calls = int((agent.get("resource_budget") or {}).get("max_tool_calls", 6))
     selection_reason = selection.reason

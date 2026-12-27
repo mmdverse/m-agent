@@ -91,17 +91,17 @@ class FileManager:
             "category": categorize(p.suffix.lower()),
         }
 
-    def read(self, path: str, *, max_chars: int = 200000) -> dict:
+    def read(self, path: str, *, max_chars: int = 0) -> dict:
         p = self.resolve(path, must_exist=True)
         if p.is_dir():
             raise IsADirectoryError(path)
         ext = p.suffix.lower()
         if ext in TEXT_EXT or ext in {".doc", ".xls", ".ppt", ".odt", ".ods", ".odp", ".rtf", ".epub"}:
             text = p.read_text(encoding="utf-8", errors="replace") if ext in TEXT_EXT else self.extract_text(p)
-            truncated = len(text) > max_chars
+            truncated = bool(max_chars and max_chars > 0 and len(text) > max_chars)
             return {"path": self.rel(p), "type": "text" if ext in TEXT_EXT else "binary",
-                    "content": text[:max_chars] if ext in TEXT_EXT else None,
-                    "extracted": text[:max_chars] if ext not in TEXT_EXT else None,
+                    "content": (text[:max_chars] if truncated else text) if ext in TEXT_EXT else None,
+                    "extracted": (text[:max_chars] if truncated else text) if ext not in TEXT_EXT else None,
                     "size": p.stat().st_size, "truncated": truncated}
         return {"path": self.rel(p), "type": "binary", "size": p.stat().st_size,
                 "category": categorize(ext)}

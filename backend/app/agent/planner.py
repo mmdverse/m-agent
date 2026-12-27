@@ -352,7 +352,7 @@ async def create_plan(request: str, *, selection, task_type: str = "",
             "Use ONLY these agents: " + ", ".join(agent_list) + ". "
             "Use ONLY these tool IDs (or omit tool_name for reasoning): " + ", ".join(tool_list[:120]) + ". "
             "Prefer 1-6 concrete steps; use parallel_group for independent steps; depends_on holds indices of prior steps. "
-            "Never invent capabilities. Request: " + request[:3000]
+            "Never invent capabilities. Request: " + request
         )
         if attachments:
             prompt += ("\nAttached workspace files (use these exact paths directly; do not ask the user for a path): "

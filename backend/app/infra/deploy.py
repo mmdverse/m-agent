@@ -168,7 +168,7 @@ class DeploymentEngine:
                 d.previous_release = previous
                 d.url = health_url or (f"http://{domain}" if domain else "")
                 d.health_check = health
-                d.logs = "\n".join(logs)[:config.MAX_TOOL_OUTPUT]
+                d.logs = config.limit_output("\n".join(logs))
                 d.rollback_info = {"previous_release": previous,
                                    "command": f"ln -sfn {remote_base}/releases/{previous} {remote_base}/current && systemctl restart {service_name}" if previous else "",
                                    "service": service_name if setup_systemd else "", "remote_base": remote_base}
@@ -185,7 +185,7 @@ class DeploymentEngine:
             with SessionLocal() as db:
                 d = db.get(Deployment, dep_id)
                 if d:
-                    d.status, d.error, d.logs, d.finished_at = "failed", err[:2000], "\n".join(logs)[:config.MAX_TOOL_OUTPUT], utcnow()
+                    d.status, d.error, d.logs, d.finished_at = "failed", err[:2000], config.limit_output("\n".join(logs)), utcnow()
                     db.commit()
             await events.emit("deploy_done", f"Deployment {dep_id} failed: {err[:140]}",
                               run_id=run_id or task_id, status="failed", component="deploy")

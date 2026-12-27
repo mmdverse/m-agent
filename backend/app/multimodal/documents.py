@@ -7,9 +7,13 @@ from app.core.events import events
 from app.files.manager import files
 
 
+def _cap(s: str, n: int) -> str:
+    return s[:n] if n > 0 else s
+
+
 class DocumentEngine:
     @staticmethod
-    def read(path: str, *, max_chars: int = 120000) -> dict:
+    def read(path: str, *, max_chars: int = 0) -> dict:
         p = files.resolve(path, must_exist=True)
         ext = p.suffix.lower()
         if ext == ".pdf":
@@ -19,13 +23,13 @@ class DocumentEngine:
                      for i, pg in enumerate(reader.pages)]
             text = "\n\n".join(f"[Page {pg['page']}]\n{pg['text']}" for pg in pages)
             return {"type": "pdf", "path": path, "pages": pages, "page_count": len(pages),
-                    "text": text[:max_chars], "truncated": len(text) > max_chars}
+                    "text": (text[:max_chars] if max_chars > 0 else text), "truncated": bool(max_chars > 0 and len(text) > max_chars)}
         if ext == ".docx":
             import docx
             d = docx.Document(str(p))
             paras = [para.text for para in d.paragraphs]
             tables = [[[c.text for c in row.cells] for row in t.rows] for t in d.tables]
-            return {"type": "docx", "path": path, "text": "\n".join(paras)[:max_chars],
+            return {"type": "docx", "path": path, "text": ("\n".join(paras)[:max_chars] if max_chars > 0 else "\n".join(paras)),
                     "paragraphs": len(paras), "tables": tables[:30]}
         if ext == ".xlsx":
             import openpyxl
@@ -38,7 +42,7 @@ class DocumentEngine:
             wb.close()
             text = "\n".join("\n".join("\t".join(r) for r in rows) for rows in sheets.values())
             return {"type": "xlsx", "path": path, "sheets": sheets,
-                    "text": text[:max_chars], "truncated": len(text) > max_chars}
+                    "text": (text[:max_chars] if max_chars > 0 else text), "truncated": bool(max_chars > 0 and len(text) > max_chars)}
         if ext == ".pptx":
             from pptx import Presentation
             prs = Presentation(str(p))
@@ -48,13 +52,13 @@ class DocumentEngine:
                 slides.append({"slide": i, "text": "\n".join(texts),
                                "notes": slide.notes_slide.notes_text_frame.text if slide.has_notes_slide else ""})
             return {"type": "pptx", "path": path, "slides": slides,
-                    "text": "\n\n".join(f"[Slide {s['slide']}]\n{s['text']}" for s in slides)[:max_chars]}
+                    "text": _cap("\n\n".join(f"[Slide {x['slide']}]\n{x['text']}" for x in slides), max_chars)}
         if ext == ".csv":
             with p.open(encoding="utf-8-sig", errors="replace", newline="") as f:
                 reader = csv.reader(f)
                 rows = list(reader)
             return {"type": "csv", "path": path, "headers": rows[0] if rows else [],
-                    "rows": rows[1:][:5000], "text": "\n".join("\t".join(r) for r in rows)[:max_chars]}
+                    "rows": rows[1:][:5000], "text": _cap("\n".join("\t".join(r) for r in rows), max_chars)}
         if ext == ".xls":
             import xlrd
             book = xlrd.open_workbook(str(p))
@@ -64,24 +68,24 @@ class DocumentEngine:
                                    for r in range(min(sh.nrows, 2000))]
             text = "\n".join("\n".join("\t".join(r) for r in rows) for rows in sheets.values())
             return {"type": "xls", "path": path, "sheets": sheets,
-                    "text": text[:max_chars], "truncated": len(text) > max_chars}
+                    "text": (text[:max_chars] if max_chars > 0 else text), "truncated": bool(max_chars > 0 and len(text) > max_chars)}
         if ext == ".tsv":
             with p.open(encoding="utf-8-sig", errors="replace", newline="") as f:
                 reader = csv.reader(f, delimiter="\t")
                 rows = list(reader)
             return {"type": "tsv", "path": path, "headers": rows[0] if rows else [],
-                    "rows": rows[1:][:5000], "text": "\n".join("\t".join(r) for r in rows)[:max_chars]}
+                    "rows": rows[1:][:5000], "text": _cap("\n".join("\t".join(r) for r in rows), max_chars)}
         if ext in {".odt", ".ods", ".odp"}:
             import zipfile, re as _re, xml.etree.ElementTree as ET
             with zipfile.ZipFile(str(p)) as zf:
                 root = ET.fromstring(zf.read("content.xml"))
                 text = " ".join(_re.sub(r"\s+", " ", t).strip() for t in root.itertext() if t and t.strip())
-            return {"type": ext.lstrip("."), "path": path, "text": text[:max_chars], "truncated": len(text) > max_chars}
+            return {"type": ext.lstrip("."), "path": path, "text": (text[:max_chars] if max_chars > 0 else text), "truncated": bool(max_chars > 0 and len(text) > max_chars)}
         if ext == ".rtf":
             import re as _re
             raw = p.read_text(encoding="latin-1", errors="replace")
             text = _re.sub(r"\s+", " ", _re.sub(r"\\([a-z]+-?[0-9]*\s?|[{}*])", "", raw)).strip()
-            return {"type": "rtf", "path": path, "text": text[:max_chars], "truncated": len(text) > max_chars}
+            return {"type": "rtf", "path": path, "text": (text[:max_chars] if max_chars > 0 else text), "truncated": bool(max_chars > 0 and len(text) > max_chars)}
         # Every remaining safe text/data format (json, yaml, csv, logs, source code, ...)
         from app.files.manager import TEXT_EXT
         if ext in TEXT_EXT or ext in {".doc", ".ppt", ".epub", ".mobi"}:
@@ -89,7 +93,7 @@ class DocumentEngine:
                 content = p.read_text(encoding="utf-8", errors="replace")
             else:
                 content = files.extract_text(p)
-            return {"type": "text", "path": path, "text": content[:max_chars], "truncated": len(content) > max_chars}
+            return {"type": "text", "path": path, "text": _cap(content, max_chars), "truncated": bool(max_chars > 0 and len(content) > max_chars)}
         raise ValueError(f"Unsupported document type: {ext}")
 
     @staticmethod

@@ -49,6 +49,10 @@ class OpenAICompatibleClient:
             detail = resp.text[:400]
         status = resp.status_code
         msg = f"HTTP {status}: {detail or resp.reason_phrase}" if detail or status else "Network failure"
+        from app.providers.errors import classify_http_error
+        special = classify_http_error(status, detail)
+        if special is not None:
+            return special(msg)
         return ProviderError(msg, status_code=status or None, retryable=status in {408, 429, 500, 502, 503, 504})
 
     def _body(self, model_id, messages, *, tools, temperature, max_tokens, stream, extra):

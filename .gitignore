@@ -32,3 +32,4 @@ data/runtime_approvals.json
 data/jobs/
 data/runtime_metrics.json
 data/runtime_latency.json
+data/ingestion/

@@ -199,6 +199,36 @@ class Orchestrator:
                                          task=req.message, intent=brain["intent"])
             if not selection.model:
                 raise RuntimeError(selection.reason or "No enabled AI model configured")
+            # UTICE: unlimited verbatim ingestion for large messages/files.
+            # Small turns (incl. fast path) are completely unaffected.
+            runner = None
+            from app.ingest.runner import LargeTaskRunner, is_large_task
+            if is_large_task(req.message, req.attachments or []):
+                from app.ingest.budget import ModelCapacity
+                from app.providers.manager import get_client
+                from app.database.models import Provider as _Provider, ModelConfig as _ModelConfig
+                runner = LargeTaskRunner(run_id)
+                with SessionLocal() as _db:
+                    _prov = _db.get(_Provider, selection.model.provider_id)
+                    _mod = _db.get(_ModelConfig, selection.model.id)
+                    _cap = ModelCapacity.discover(provider=_prov, model=_mod)
+                    _client = get_client(_db, _prov)
+                await events.emit("ingestion_started", "Ingesting complete input verbatim",
+                                  run_id=run_id, status="running", component="ingest")
+                async def _ing_progress(info: dict) -> None:
+                    await events.emit("ingestion_progress",
+                                      f"Chunk {info['index']}/{info['total']} processed",
+                                      run_id=run_id, status="running", component="ingest",
+                                      data=info)
+                ing = await runner.ingest(
+                    req.message, req.attachments or [], client=_client,
+                    model_id=selection.model.model_id, capacity=_cap,
+                    on_progress=_ing_progress,
+                )
+                await events.emit("ingestion_done", "Verbatim ingestion complete",
+                                  run_id=run_id, status="completed", component="ingest",
+                                  data={"coverage": ing["coverage"],
+                                        "requirements": ing["requirements"]})
             budget = TurnBudget()
             _path_decision = pathmod.choose_path(
                 req.message, artifact_type=_precompiled.get("artifact_type", "answer"))
@@ -240,6 +270,11 @@ class Orchestrator:
                                        "title": "Synthesize greeting", "description": req.message,
                                        "agent_id": "general_agent", "tool_name": None,
                                        "depends_on": [], "parallel_group": None}]}
+                elif runner is not None:
+                    with SessionLocal() as _db:
+                        agent_ids = {a.id for a in _db.query(Agent).all()} | {"main"}
+                    plan = runner.build_plan(request=req.message, compiled=_precompiled,
+                                             agent_ids=agent_ids)
                 else:
                     cred_bundle = credentials.get(run_id, req.conversation_id)
                     cred_summary = cred_bundle.sanitized_summary() if cred_bundle else {}
@@ -252,7 +287,9 @@ class Orchestrator:
                 uer_metrics.record_stage("plan", (time.perf_counter() - _plan_started) * 1000)
                 plan["brain"] = {k: v for k, v in brain.items() if k != "compiled_system_prompt"}
                 step_dicts = plan["steps"]
-                if _path_decision["decompose"] and not _precompiled.get("fast_path"):
+                if runner is not None:
+                    plan["method"] = "continuous_ingestion"
+                elif _path_decision["decompose"] and not _precompiled.get("fast_path"):
                     # Clause 8/10: reactive decomposition; model never sees the whole task.
                     pieces = decomposition_mod.plan_pieces(
                         req.message, domain=_precompiled.get("reluctance_domain", "none"),
@@ -288,7 +325,7 @@ class Orchestrator:
                          "policy_turn": policy_turn,
                          "authorized_destructive": False,
                          "credential_summary": cred_bundle.sanitized_summary() if cred_bundle else {},
-                         "attachments": req.attachments}
+                         "attachments": req.attachments, "ingest_runner": runner}
             pending = {s["id"]: s for s in step_dicts if s.get("status", "pending") not in ("completed",)}
             # Resume pre-completed steps into results
             if resume:
@@ -318,6 +355,20 @@ class Orchestrator:
                 # provider network timeout is owned by the provider adapter.
                 await asyncio.gather(*(run_one(s) for s in ready), return_exceptions=False)
 
+            if runner is not None:
+                try:
+                    ledger = runner.store.ledger()
+                    ledger["completed_steps"] = [s["id"] for s in step_dicts if s["id"] in results]
+                    ledger["remaining_steps"] = [s["id"] for s in step_dicts if s["id"] not in results]
+                    ledger["status"] = "completed" if not ledger["remaining_steps"] else "partial"
+                    ledger["step_results"] = [
+                        {"id": sid, "status": r.get("status", ""),
+                         "artifacts": r.get("artifacts") or []}
+                        for sid, r in results.items()
+                    ]
+                    runner.store.save_ledger(ledger)
+                except Exception:
+                    logger.exception("utice_ledger_finalize_failed run_id=%s", run_id)
             step_results = [results[s["id"]] for s in step_dicts if s["id"] in results]
             from app.runtime import answer as answer_mod
             final_content = ""
@@ -328,6 +379,9 @@ class Orchestrator:
                     break
             if not final_content and policy_turn and policy_turn.get("text") and not any(s.get("tool_name") for s in step_dicts):
                 final_content = policy_turn["text"]
+            if runner is not None:
+                report = runner.final_report(request=req.message, step_results=step_results)
+                final_content = report + ("\n\n" + final_content if final_content else "")
             if _precompiled.get("fast_path"):
                 # Clause 2: exactly one model call, no second synthesis call.
                 final_content = final_content or str(ctx["_counters"].get("streamed") or "").strip()
@@ -561,7 +615,7 @@ class Orchestrator:
             row = db.get(TaskStep, s["id"])
             if row:
                 row.status = outcome["status"]
-                row.result = output_text[:config.MAX_TOOL_OUTPUT]
+                row.result = config.limit_output(output_text)
                 row.error = (outcome.get("error") or "")[:2000]
                 row.duration_ms = duration
                 row.finished_at = utcnow()

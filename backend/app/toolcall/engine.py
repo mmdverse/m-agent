@@ -1,6 +1,7 @@
 """Universal Tool Calling Engine: one canonical pipeline for every model and provider."""
 from __future__ import annotations
-import asyncio, json, re, uuid
+import asyncio, json, os, re, uuid
+from pathlib import Path
 from typing import Any
 from app.core.events import events
 from app.toolcall.adapter import adapter_for_client
@@ -26,7 +27,7 @@ def _compact_output(output: Any) -> str:
                 return v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=str)
         return json.dumps(output, ensure_ascii=False, default=str)
     if isinstance(output, list):
-        return json.dumps(output[:10], ensure_ascii=False, default=str)
+        return json.dumps(output, ensure_ascii=False, default=str)
     return str(output or "")
 
 
@@ -78,12 +79,24 @@ class UniversalToolCallingEngine:
                     req.on_artifact(call.name, output)
                 except Exception:
                     pass
-            compact = _compact_output(output)[:6000]
+            full = _compact_output(output)  # never truncate the source of truth
+            cap = max(1024, int(getattr(req, "max_tool_output_chars", 24000) or 24000))
+            excerpt, out_file, truncated = full, "", False
+            if len(full) > cap:
+                from app.core import config
+                d = config.DATA_DIR / "tool_outputs" / (req.run_id or "adhoc")
+                d.mkdir(parents=True, exist_ok=True)
+                f = d / (call.id.replace(":", "_") + ".txt")
+                f.write_text(full, encoding="utf-8")
+                out_file, truncated = str(f), True
+                excerpt = (full[:cap] +
+                           f"\n…[full verbatim output ({len(full)} chars, {len(full.splitlines())} lines) "
+                           f"saved to {f}; read with file_read_lines(start_line, end_line)]")
             return ToolExecution(
                 call_id=call.id, tool_name=call.name, arguments=call.arguments,
-                status=res.get("status", "failed"), output=compact,
+                status=res.get("status", "failed"), output=excerpt,
                 error=res.get("error", ""), execution_id=res.get("execution_id", ""),
-                repair_note=call.repair_note,
+                repair_note=call.repair_note, output_file=out_file, output_truncated=truncated,
             )
 
         for _round in range(max_rounds):
@@ -196,19 +209,23 @@ class UniversalToolCallingEngine:
                     else:
                         payload = "VALIDATION ERROR: " + hint
                     messages.append({"role": "tool", "tool_call_id": cid,
-                                     "name": raw.name, "content": str(payload)[:6000]})
+                                     "name": raw.name, "content": str(payload)})
             else:
                 messages.append({"role": "assistant", "content": resp.content or ""})
                 records = []
                 for fixed, hint, raw in validated:
                     ex = execution_by_id.get(fixed.id if fixed else "")
                     if ex:
-                        records.append({"tool": ex.tool_name, "status": ex.status,
-                                        "output": ex.output, "error": ex.error})
+                        rec = {"tool": ex.tool_name, "status": ex.status,
+                               "output": ex.output, "error": ex.error}
+                        if ex.output_file:
+                            rec["output_file"] = ex.output_file
+                            rec["output_truncated"] = True
+                        records.append(rec)
                     else:
                         records.append({"tool": raw.name, "status": "validation_error", "error": hint})
                 messages.append({"role": "user", "content":
-                    "Canonical tool results:\n" + json.dumps(records, ensure_ascii=False, default=str)[:12000] +
+                    "Canonical tool results:\n" + json.dumps(records, ensure_ascii=False, default=str) +
                     "\n\nContinue with more {\"tool_calls\":[...]} if needed, or finish with {\"answer\":\"...\"}."})
 
             if invalid and result.repairs < max_repairs:

@@ -58,7 +58,16 @@ TEMP_DIR = WORKSPACE_DIR / "temp"
 MAX_CONCURRENCY = max(1, min(8, _env_int("M_AGENT_MAX_CONCURRENCY", 3)))
 DEFAULT_TIMEOUT = _env_int("M_AGENT_DEFAULT_TIMEOUT", 30)
 RUNTIME_TOOL_TIMEOUT = _env_int("M_AGENT_RUNTIME_TOOL_TIMEOUT", 3600)
-MAX_TOOL_OUTPUT = _env_int("M_AGENT_MAX_TOOL_OUTPUT", 20000)
+MAX_TOOL_OUTPUT = _env_int("M_AGENT_MAX_TOOL_OUTPUT", 0)  # 0 = unlimited; budget-managed upstream
+
+
+def limit_output(text: str, *, tail: bool = False) -> str:
+    """Apply MAX_TOOL_OUTPUT only when explicitly configured (>0)."""
+    s = str(text or "")
+    n = int(MAX_TOOL_OUTPUT or 0)
+    if n <= 0 or len(s) <= n:
+        return s
+    return s[-n:] if tail else s[:n]
 # Personal local-use mode: skip credential redaction/isolation and permission gates
 # that get in the way of direct SSH/deploy/GitHub operations. Set false for hardened mode.
 PERSONAL_MODE = _env_bool("M_AGENT_PERSONAL_MODE", True)

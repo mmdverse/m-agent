@@ -74,7 +74,7 @@ class GitEngine:
         output = redact_secrets(raw.decode("utf-8", errors="replace"))
         for s in credentials._active_secrets:
             if s: output = output.replace(s, "***REDACTED***")
-        return {"command": "git " + " ".join(args), "output": output[:config.MAX_TOOL_OUTPUT],
+        return {"command": "git " + " ".join(args), "output": config.limit_output(output),
                 "exit_code": proc.returncode, "status": "completed" if proc.returncode == 0 else "failed"}
 
     async def api(self, method: str, path: str, *, token: str, body: dict | None = None) -> dict:

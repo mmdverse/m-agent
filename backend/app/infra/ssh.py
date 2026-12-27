@@ -159,7 +159,7 @@ class SSHEngine:
         err = self._redact(stderr.read().decode("utf-8", errors="replace"))
         exit_code = stdout.channel.recv_exit_status()
         rec = {"session_id": s.id, "host": s.host, "command": self._redact(command),
-               "stdout": out[:config.MAX_TOOL_OUTPUT], "stderr": err[:config.MAX_TOOL_OUTPUT],
+               "stdout": config.limit_output(out), "stderr": config.limit_output(err),
                "exit_code": exit_code, "status": "completed" if exit_code == 0 else "failed",
                "duration_ms": round((time.time() - started) * 1000, 1)}
         self._history.append(rec)

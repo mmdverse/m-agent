@@ -265,7 +265,7 @@ class MCPManager:
         try:
             res = await actor.request("call", {"name": tool_name, "arguments": arguments})
             status = "failed" if res.get("isError") else "completed"
-            output = json.dumps(res, ensure_ascii=False)[:config.MAX_TOOL_OUTPUT]
+            output = config.limit_output(json.dumps(res, ensure_ascii=False))
             error = output if res.get("isError") else ""
         except Exception as e:
             status, output, error = "failed", "", redact_secrets(str(e))
