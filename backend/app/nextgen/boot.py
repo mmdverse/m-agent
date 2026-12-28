@@ -85,5 +85,17 @@ def boot(*, start_workers: bool = True, migrate: bool = True) -> dict[str, Any]:
         out["workers"] = w.start() if start_workers else {"started": False}
     except Exception as e:
         out["workers"] = {"error": f"{type(e).__name__}: {e}"}
+    try:
+        # Durable boot record: queryable at /api/nextgen/status regardless of log setup.
+        con = store.connect(DB)
+        try:
+            con.execute(
+                "INSERT INTO nextgen_meta(key, value, updated_at) VALUES('boot:last', ?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                (store.dumps({**out, "at": store.now()}), store.now()))
+        finally:
+            con.close()
+    except Exception:
+        logger.exception("nextgen_boot_record_failed")
     logger.info("nextgen_boot %s", json.dumps(out, default=str)[:600])
     return out

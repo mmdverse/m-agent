@@ -9,7 +9,7 @@
 | Frontend | **byte-identical** — see `M_AGENT_FRONTEND_UNCHANGED_REPORT.md` |
 | Eval harness | 50 scenarios, **50/50 passing** (`eval_report.json`) |
 | Test suite | **204 passed**, 3 failed — all 3 proven pre-existing at baseline |
-| API compatibility | 214/214 baseline operations still present, 18 new `/api/nextgen/*` ops |
+| API compatibility | 214/214 baseline operations still present, 19 new `/api/nextgen/*` ops (233 total) |
 
 ---
 
@@ -234,7 +234,7 @@ deterministic and offline.
 | `backend/app/nextgen/boot.py` | 89 | ordered, idempotent boot sequence |
 | `backend/app/nextgen/traces.py` | 70 | turn traces |
 | `backend/app/nextgen/views.py` | 16 | single enable flag (kill switch `M_AGENT_NEXTGEN=0`) |
-| `backend/app/api/nextgen.py` | 202 | 18 introspection endpoints |
+| `backend/app/api/nextgen.py` | 217 | 19 introspection endpoints |
 | `backend/scripts/eval_nextgen.py` | 786 | 50-scenario eval harness |
 | `backend/scripts/bench_nextgen.py` | 110 | measured hot-path benchmarks |
 | `backend/scripts/nextgen_verify.py` | 97 | frontend-identical + API-compatible proof |
@@ -279,6 +279,24 @@ the frozen frontend and are mirrored, not replaced.
 NextGen tables: `events`, `summaries`, `mem_items`, `mem_fts`, `artifacts`, `plans`,
 `plan_revisions`, `worker_jobs`, `turn_traces`, `side_effects`, `nextgen_meta`,
 `policy_audit`, `_nextgen_schema`.
+
+**Real boot evidence** (uvicorn, fresh data dir, port 8793):
+
+```
+INFO magent.nextgen.boot: nextgen_boot {"migrate": true, "provider_keys": {"encrypted": 0,
+     "already": 0}, "recovery": {"tasks": [], "steps": []}, "workers": {"started": true,
+     "interval": 20.0}}
+$ curl -s localhost:8793/api/health            → {"status":"ok",...}
+$ curl -s localhost:8793/api/nextgen/boot      → {"booted":true,"at":"...","migrate":true,...}
+$ sqlite3 data/database/magent.db "select * from schema_migrations"
+  (7, 'nextgen_core', '2026-12-28T23:40:08+00:00')
+  → 43 tables total (26 legacy + 17 NextGen)
+```
+
+The boot record is also persisted into `nextgen_meta` and exposed at
+`GET /api/nextgen/boot`, because app loggers were previously drowned by uvicorn's
+logging config — the lifespan now installs a root handler when none exists, and the
+record survives even if logging is reconfigured.
 
 Safety properties that were explicitly tested:
 - Legacy `messages` → `events` replay is **idempotent** (second run inserts 0) and

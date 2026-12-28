@@ -19,6 +19,12 @@ from app.api import nextgen as nextgen_api
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Application loggers are useless without a root handler: under uvicorn every
+    # INFO/ERROR from app.* was dropped, including the NextGen boot record.
+    import logging as _logging
+    if not _logging.getLogger().handlers:
+        _logging.basicConfig(level=_logging.INFO,
+                             format="%(levelname)s %(name)s: %(message)s")
     init_db()
     # Warm prompt layers and tool schemas at boot so a slow cold start never
     # consumes the 5s per-turn decision budget on the first user message.

@@ -167,6 +167,20 @@ def security_status() -> dict[str, Any]:
     return security.status()
 
 
+@router.get("/boot")
+def boot_status() -> dict[str, Any]:
+    """Last boot sequence record (persisted by nextgen.boot)."""
+    store.init(DB)
+    con = store.connect(DB)
+    try:
+        row = con.execute("SELECT value, updated_at FROM nextgen_meta WHERE key='boot:last'").fetchone()
+    finally:
+        con.close()
+    if not row:
+        return {"booted": False}
+    return {"booted": True, "at": row["updated_at"], **(store.loads(row["value"], {}) or {})}
+
+
 @router.get("/routing")
 def routing_status() -> dict[str, Any]:
     """Capability matrix + learned health per (provider, model)."""

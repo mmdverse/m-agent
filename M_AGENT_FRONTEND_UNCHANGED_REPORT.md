@@ -77,7 +77,7 @@ The integration was done through **compatibility, not contract changes**:
 | Frontend expectation | How it is preserved |
 |---|---|
 | All 214 baseline API operations | still present — `nextgen_verify.py` reports `removed: []` |
-| Response shapes of existing endpoints | unchanged; new data is exposed on **new** `/api/nextgen/*` routes (18 ops, additive only) |
+| Response shapes of existing endpoints | unchanged; new data is exposed on **new** `/api/nextgen/*` routes (19 ops, additive only) |
 | Legacy memory list | `nextgen.memory` mirrors every new memory into the legacy `memories` table |
 | Legacy message history | legacy `messages` rows are never rewritten; the event log is an additive copy |
 | Task/step progress UI | `tasks` / `task_steps` rows still updated by the orchestrator |
@@ -113,7 +113,7 @@ git ls-files frontend | wc -l           # must print 47
 | Files added / removed under `frontend/` | ✅ none |
 | `git diff` under `frontend/` | ✅ empty |
 | Frontend dependencies changed | ✅ none |
-| Backend API operations removed | ✅ none (214 → 232, additive only) |
+| Backend API operations removed | ✅ none (214 → 233, additive only) |
 | Frontend rebuilt or re-emitted | ✅ no |
 
 **Conclusion: the frontend was not touched. The rebuild is backend-only.**
