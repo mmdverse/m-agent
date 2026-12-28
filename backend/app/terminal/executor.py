@@ -122,7 +122,50 @@ class TerminalEngine:
             return record
         exec_command = prepared["command"]
 
+        self._history[exec_id] = record
+        try:
+            workdir = self.safe_cwd(cwd)
+        except (PermissionDenied, FileNotFoundError) as e:
+            record["status"] = "denied" if isinstance(e, PermissionDenied) else "error"
+            record["error"] = str(e)
+            record["end_time"] = utcnow()
+            record["duration_ms"] = round((time.perf_counter() - started) * 1000, 1)
+            return record
+
+        # Clone is idempotent only when the live destination is the same Git
+        # repository.  This avoids both Git's generic non-empty-directory error
+        # and stale chat/database claims after a manual workspace deletion.
+        clone_command = None
+        clone_state = None
+        clone_destination_existed = False
+        clone_destination_empty = False
+        try:
+            from app.infra.clone import prepare_clone_command
+            clone_command = prepare_clone_command(command, workdir, config.WORKSPACE_DIR)
+            if clone_command:
+                clone_state = clone_command.get("state")
+                clone_destination_existed = clone_command["destination_existed"]
+                clone_destination_empty = clone_command["destination_empty"]
+        except Exception:
+            clone_state = None
+        clone_decision = None
+        if clone_command and clone_state:
+            from app.infra.clone import clone_decision_result
+            clone_decision = clone_decision_result(
+                clone_state, clone_command["destination"], config.WORKSPACE_DIR)
+        if clone_decision:
+            record.update(clone_decision)
+            record["end_time"] = utcnow()
+            record["duration_ms"] = round((time.perf_counter() - started) * 1000, 1)
+            self._history[exec_id] = record
+            await events.emit("terminal_output", record["output"], run_id=task_id,
+                              agent=agent_id, tool="git_clone", status=record["status"],
+                              component="terminal", data={"execution_id": exec_id}, persist=False)
+            return record
+
         # Long-running commands become background jobs with reattach + live stream.
+        # Clone preflight happens first so an existing destination is never sent
+        # to Git as a blind, likely-failing second clone.
         long_scan = bool(re.search(r"(?i)\bnmap\b.*(?:\d+\.\d+\.\d+\.\d+/|\[|-)", command))
         auto_bg = (allow_background and on_output is None
                    and ((timeout is not None and wall > int(getattr(config, "RUNTIME_AUTO_BACKGROUND_S", 60)))
@@ -134,16 +177,6 @@ class TerminalEngine:
             record.update({"status": snap["status"], "job_id": snap["job_id"],
                            "command": snapshot_cmd(command), "background": True})
             self._history[exec_id] = record
-            return record
-
-        self._history[exec_id] = record
-        try:
-            workdir = self.safe_cwd(cwd)
-        except (PermissionDenied, FileNotFoundError) as e:
-            record["status"] = "denied" if isinstance(e, PermissionDenied) else "error"
-            record["error"] = str(e)
-            record["end_time"] = utcnow()
-            record["duration_ms"] = round((time.perf_counter() - started) * 1000, 1)
             return record
 
         clean_env = self._clean_env(env)
@@ -222,6 +255,28 @@ class TerminalEngine:
             record["error"] = str(e)[:400]
         finally:
             self._processes.pop(exec_id, None)
+            if clone_command:
+                destination = clone_command["destination"]
+                # A failed clone must not leave a newly created partial directory
+                # that the next attempt mistakes for an existing repository.
+                if record.get("status") != "completed" and destination.is_dir():
+                    if not clone_destination_existed:
+                        shutil.rmtree(destination, ignore_errors=True)
+                    elif clone_destination_empty:
+                        for child in list(destination.iterdir()):
+                            if child.is_dir() and not child.is_symlink():
+                                shutil.rmtree(child, ignore_errors=True)
+                            else:
+                                try:
+                                    child.unlink()
+                                except OSError:
+                                    pass
+                if not destination.exists():
+                    try:
+                        from app.infra.clone import reconcile_missing_clone_records
+                        reconcile_missing_clone_records(destination)
+                    except Exception:
+                        pass
             record["end_time"] = utcnow()
             record["duration_ms"] = round((time.perf_counter() - started) * 1000, 1)
             await events.emit("terminal_done", f"Terminal {record['status']}",
@@ -235,6 +290,7 @@ class TerminalEngine:
         clean = {k: v for k, v in (os.environ | (env or {})).items()
                  if not any(s in k.upper() for s in config.SECRET_ENV_KEYS)}
         clean["M_AGENT_HOME"] = str(config.ROOT)
+        clean["GIT_TERMINAL_PROMPT"] = "0"
         # Local extracted/compiled CLI tools (rootless installs) are discoverable.
         local_bin = str(Path.home() / ".local" / "bin")
         if local_bin not in clean.get("PATH", ""):

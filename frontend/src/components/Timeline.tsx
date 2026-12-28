@@ -9,7 +9,7 @@ import { Pill } from './UI'
 export const ActivityPanel: React.FC<{ events: Event[] }> = ({ events }) => {
   const { tr } = useApp()
   const recent = events.slice(-10).reverse()
-  return <div className="space-y-2">
+  return <div className="space-y-2 min-w-0">
     <div className="flex items-center justify-between px-0.5"><span className="tracking-lux muted">{tr('activity')}</span>
       <span className="text-[11px] muted">{recent.length}</span></div>
     <AnimatePresence initial={false}>
@@ -21,17 +21,17 @@ export const ActivityPanel: React.FC<{ events: Event[] }> = ({ events }) => {
         const out = String(ev.data?.output || '')
         const err = String(ev.data?.error || '')
         return <motion.div key={ev.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
-          className="flex items-start gap-2.5 surface rounded-xl px-3 py-2.5 text-xs">
+          className="flex items-start gap-2.5 surface rounded-xl px-3 py-2.5 text-xs min-w-0">
           <div className="mt-0.5 shrink-0" style={{ color: ok ? 'var(--ok)' : bad ? 'var(--err)' : 'var(--accent)' }}>
             {ok ? <Check size={14}/> : bad ? <X size={14}/> : ev.status === 'running' ? <Loader2 size={14} className="animate-spin"/> : <Circle size={12}/>}
           </div>
           <div className="min-w-0 flex-1">
             <div className="leading-snug break-words flex items-start gap-1.5"><Icon size={12} className="muted shrink-0 mt-0.5"/>{ev.message}</div>
             {(ev.agent || ev.tool) && <div className="text-[10px] muted mt-1 truncate">{ev.agent || ''} {ev.tool ? `· ${ev.tool}` : ''}</div>}
-            {(cmd || out || err) && <details className="mt-1.5">
+            {(cmd || out || err) && <details className="mt-1.5 min-w-0 max-w-full">
               <summary className="text-[10px] accent-text cursor-pointer select-none">{tr('runDetails')}</summary>
-              {cmd && <pre className="mt-1 text-[10px] muted whitespace-pre-wrap break-all">{cmd}</pre>}
-              {(out || err) && <pre className="mt-1 text-[10px] muted whitespace-pre-wrap break-words max-h-40 overflow-y-auto">{err || out}</pre>}
+              {cmd && <pre className="mt-1 text-[10px] muted whitespace-pre-wrap break-all max-w-full">{cmd}</pre>}
+              {(out || err) && <pre className="mt-1 text-[10px] muted whitespace-pre-wrap break-all max-w-full max-h-40 overflow-y-auto">{err || out}</pre>}
             </details>}
           </div>
         </motion.div>
@@ -48,7 +48,7 @@ export const TaskTimeline: React.FC<{ task: any; onClose: () => void }> = ({ tas
   React.useEffect(() => {
     if (task?.id) get(`/tasks/${task.id}/timeline`).then(r => setEvents(r.events || [])).catch(() => {}).finally(() => setLoading(false))
   }, [task?.id])
-  return <div className="space-y-3">
+  return <div className="space-y-3 min-w-0">
     <div className="flex items-center justify-between gap-2 flex-wrap"><span className="tracking-lux muted break-all">RUN · {task?.id}</span>
       <Pill tone={task?.status === 'completed' ? 'ok' : task?.status === 'failed' ? 'err' : 'accent'}>{task?.status || 'inspect'}</Pill></div>
     <div className="surface rounded-xl p-3 text-xs space-y-1.5">
@@ -58,13 +58,13 @@ export const TaskTimeline: React.FC<{ task: any; onClose: () => void }> = ({ tas
     </div>
     {loading && <div className="shimmer h-10 rounded-xl surface"/>}
     <div className="space-y-1.5 max-h-[55dvh] overflow-y-auto">
-      {events.map((e, i) => <details key={`${e.id}-${i}`} className="surface rounded-xl px-3 py-2.5 text-xs">
+      {events.map((e, i) => <details key={`${e.id}-${i}`} className="surface rounded-xl px-3 py-2.5 text-xs min-w-0">
         <summary className="cursor-pointer flex items-center gap-2 list-none">
           <span className="tracking-lux muted shrink-0">{e.kind}</span>
           <span className="truncate flex-1 min-w-0">{e.title}</span>
           <span className="muted shrink-0">{e.status}</span>
         </summary>
-        {(e.result || e.error) && <pre className="mt-2 whitespace-pre-wrap break-words muted text-[11px] overflow-x-auto">{e.result || e.error}</pre>}
+        {(e.result || e.error) && <pre className="mt-2 whitespace-pre-wrap break-all muted text-[11px] max-w-full overflow-x-auto">{e.result || e.error}</pre>}
       </details>)}
       {!loading && !events.length && <div className="text-xs muted text-center py-4">{tr('noActivity')}</div>}
     </div>

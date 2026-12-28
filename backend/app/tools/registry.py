@@ -418,7 +418,7 @@ class ToolRegistry:
                                 else terminal.stop_pid(int(a["pid"]))))
 
         # --- File tools
-        S("file_read", "Read File", "Read a text or document file from the workspace", p_path, ["path"],
+        S("file_read", "Read File", "Read a text/document file or list a directory from the workspace", p_path, ["path"],
           permission="read", category="files", handler=lambda a, c: files.read(a["path"]))
         S("file_write", "Write File", "Create or overwrite a file in the workspace",
           {**p_path, "content": {"type": "string"}}, ["path", "content"],

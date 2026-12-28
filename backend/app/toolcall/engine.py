@@ -154,6 +154,11 @@ class UniversalToolCallingEngine:
                         "or {\"answer\":\"...\"}."})
                     continue
                 if not content.strip():
+                    if result.tool_calls:
+                        # The provider produced an empty turn after real tool
+                        # results.  Do not return early with the old budget error;
+                        # leave the loop for the explicit final-answer/fallback path.
+                        break
                     result.errors.append("Empty model response")
                     await events.emit("universal_tool_call", "Universal tool cycle ended: empty model response",
                                       run_id=req.run_id, agent=req.agent_id,
@@ -244,6 +249,11 @@ class UniversalToolCallingEngine:
                 break
 
         # Budget reached or rounds exhausted: ask for the final answer without tools.
+        # Make the requested transition explicit; some providers otherwise return
+        # an empty completion when the previous turn contained only tool results.
+        messages.append({"role": "user", "content":
+            "Tool execution is complete. Now write the final user-facing answer in plain language. "
+            "Use only the verified tool results above; do not request more tools and do not return an empty response."})
         try:
             final = await adapter.send(
                 model_id=req.model_id, messages=messages, tools=[], mode=mode,
@@ -258,6 +268,33 @@ class UniversalToolCallingEngine:
                         text = str(obj["answer"])
                 except ValueError:
                     pass
+            if not text.strip() and result.tool_calls:
+                # Never turn a successful tool run into a failed chat merely because
+                # the provider emitted an empty final completion.  Render only real
+                # tool evidence and say clearly that this is a fallback, not a model
+                # claim.  Failed tools remain failures in the evidence text.
+                from app.runtime.answer import describe_payload, looks_like_raw_output
+                facts: list[str] = []
+                for execution in result.tool_calls:
+                    if execution.status == "completed":
+                        fact = describe_payload(execution.tool_name, execution.output, max_chars=300)
+                        if not fact:
+                            raw = str(execution.output or "").strip()
+                            if raw and not looks_like_raw_output(raw):
+                                fact = raw[:300]
+                            else:
+                                fact = "completed; no readable text output"
+                        facts.append(f"- {execution.tool_name}: {fact}")
+                    else:
+                        facts.append(f"- {execution.tool_name} failed: {execution.error or execution.status or 'unknown status'}")
+                if facts:
+                    persian = any(
+                        any(ord(ch) > 0x600 for ch in str(message.get("content") or ""))
+                        for message in req.messages if message.get("role") == "user"
+                    )
+                    heading = ("پاسخ نهایی مدل خالی بود؛ نتایج تأییدشده ابزارها:\n" if persian else
+                               "The final model response was empty; verified tool results are shown instead:\n")
+                    text = (heading + "\n".join(facts))[:1600]
             result.content = text
             if not text.strip() and not result.errors:
                 result.errors.append("Empty model response after tool budget")

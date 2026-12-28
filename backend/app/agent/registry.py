@@ -154,7 +154,8 @@ INITIAL_AGENTS = [
      "and record durable project context in memory.",
      ["project_analyze", "project_fleet_health", "project_init", "project_generate_files",
       "project_install_dependencies", "project_run_tests", "project_build", "project_debug",
-      "project_inspect", "git_status", "git_scan_secrets", "memory_add", "memory_search"], 180),
+      "project_inspect", "file_read", "file_list", "file_search", "git_status", "git_scan_secrets",
+      "memory_add", "memory_search"], 180),
     ("diagnostics_agent", "Self-Diagnostics Agent", "Subsystem checks, root-cause analysis and permitted recovery",
      ["health checks", "resource diagnostics", "safe recovery", "rollback"],
      "You are the Self-Diagnostics Agent. Run genuine checks across backend, DB, providers, agents, tools, "

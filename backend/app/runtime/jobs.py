@@ -48,6 +48,37 @@ class Job:
         self._size = 0           # bytes currently retained in the ring buffer
         self._chunks_since_cp = 0
         self.on_decision: Callable[[dict, str], Any] | None = None
+        # Set only for an inspectable git clone.  These flags let a failed
+        # background clone remove partial output without deleting a pre-existing
+        # non-empty destination or its user files.
+        self.clone_destination: Path | None = None
+        self.clone_destination_existed = False
+        self.clone_destination_empty = False
+
+    def cleanup_clone(self) -> None:
+        """Clean partial clone output after an unsuccessful background job."""
+        destination = self.clone_destination
+        if destination is None or self.status == "completed":
+            return
+        import shutil
+        if destination.is_dir():
+            if not self.clone_destination_existed:
+                shutil.rmtree(destination, ignore_errors=True)
+            elif self.clone_destination_empty:
+                for child in list(destination.iterdir()):
+                    if child.is_dir() and not child.is_symlink():
+                        shutil.rmtree(child, ignore_errors=True)
+                    else:
+                        try:
+                            child.unlink()
+                        except OSError:
+                            pass
+        if not destination.exists():
+            try:
+                from app.infra.clone import reconcile_missing_clone_records
+                reconcile_missing_clone_records(destination)
+            except Exception:
+                pass
 
     def append(self, piece: str) -> None:
         if not piece:
@@ -137,12 +168,27 @@ class JobManager:
         # No default wall/step/idle limit: 0 = unlimited (user correction).
         # Explicit positive `timeout` is still honored when a caller asks for one.
         workdir = terminal.safe_cwd(cwd)
+        # The public jobs API and terminal background dispatch share the same
+        # live clone preflight.  An already-cloned destination does not create a
+        # second job, and a different remote is refused before Git can overwrite
+        # or fail on user files.
+        from app.infra.clone import clone_decision_result, prepare_clone_command
+        clone_info = prepare_clone_command(command, workdir, config.WORKSPACE_DIR)
+        if clone_info and clone_info.get("state"):
+            decision = clone_decision_result(
+                clone_info["state"], clone_info["destination"], config.WORKSPACE_DIR)
+            if decision:
+                return {"job_id": None, **decision}
         step_budget = float(timeout or 0)
         job_id = "job-" + uuid.uuid4().hex[:12]
         ws = workspace or str(config.WORKSPACE_DIR)
         job = Job(job_id, command, timeout=int(step_budget),
                   run_id=run_id, agent_id=agent_id, workspace=ws)
         job.on_decision = on_decision
+        if clone_info:
+            job.clone_destination = clone_info["destination"]
+            job.clone_destination_existed = clone_info["destination_existed"]
+            job.clone_destination_empty = clone_info["destination_empty"]
         self._jobs[job_id] = job
         await gate.acquire(job_id, ws)
         # Checkpoint BEFORE the long step starts (clause 5).
@@ -154,6 +200,7 @@ class JobManager:
         except Exception as e:
             await gate.release(job_id)
             job.finish("failed", error=str(e)[:400])
+            job.cleanup_clone()
             return job.snapshot()
         job.proc = proc
         job.status = "running"
@@ -187,6 +234,7 @@ class JobManager:
             await self._watch(job, proc, workdir, env)
         finally:
             terminal._processes.pop(job.id, None)
+            job.cleanup_clone()
             await gate.release(job.id)
             try:
                 await events.emit("job_done", f"Job {job.id} {job.status}", run_id=job.run_id,

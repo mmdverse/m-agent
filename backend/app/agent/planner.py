@@ -128,7 +128,8 @@ def heuristic_plan(request: str, task_type: str, budget: dict,
                       "depends_on": [steps[-1]["id"]] if steps and not group else [],
                       "parallel_group": group})
 
-    urls = re.findall(r"https?://[^\s)\]\"'<>]+", q)
+    from app.infra.clone import clean_repo_url, repository_name
+    urls = [clean_repo_url(u) for u in re.findall(r"https?://[^\s)\]\"'<>]+", q)]
     low = q.lower()
     any_attached = attachments[0] if attachments else ""
     file_hint = _pick_file(q, ("png", "jpg", "jpeg", "webp", "pdf", "docx", "xlsx", "pptx", "csv", "txt", "md", "mp3", "wav", "mp4", "webm"))
@@ -168,7 +169,15 @@ def heuristic_plan(request: str, task_type: str, budget: dict,
     elif ssh_intent and not has_ssh_creds and not (gh_intent and has_gh_creds):
         add("SSH capability check", "Report missing essential SSH fields", "credentials_agent", "credentials_status", {})
 
-    if gh_intent and has_gh_creds:
+    clone_url = next((u for u in urls if re.search(r"(?i)(github\.com|gitlab\.com|\.git(?:$|[/]))", u)), "")
+    clone_requested = bool(clone_url and re.search(r"(?i)(?:\bclone\b|\bcloned\b|\bgit\s+clone\b|کلون)", q))
+    if clone_requested:
+        target = f"projects/{repository_name(clone_url)}"
+        add("Clone repository", f"Clone {clone_url} into {target} using the live filesystem state",
+            "github_agent", "git_clone", {"repo_url": clone_url, "target": target})
+        add("Inspect cloned source", f"Inspect the complete local source tree at {target}",
+            "project_intelligence_agent", "project_analyze", {"path": target, "run_tests": False})
+    elif gh_intent and has_gh_creds:
         add("Verify GitHub token", "Authenticate via GitHub API using chat token",
             "github_agent", "github_whoami", {} if personal else {"token_ref": ref("github_token")})
         cwd = _pick_project(q)

@@ -94,7 +94,13 @@ class FileManager:
     def read(self, path: str, *, max_chars: int = 0) -> dict:
         p = self.resolve(path, must_exist=True)
         if p.is_dir():
-            raise IsADirectoryError(path)
+            # Reading a directory is a valid inspection operation.  Return its
+            # real entries instead of turning a recoverable tool mistake into a
+            # failed chat run (notably `IsADirectoryError: ./parsiux/src`).
+            entries = self.list_dir(path)
+            listing = "\n".join(f"{entry['kind']}/ {entry['name']}" for entry in entries)
+            return {"path": self.rel(p), "type": "directory", "entries": entries,
+                    "content": listing, "size": 0, "truncated": False}
         ext = p.suffix.lower()
         if ext in TEXT_EXT or ext in {".doc", ".xls", ".ppt", ".odt", ".ods", ".odp", ".rtf", ".epub"}:
             text = p.read_text(encoding="utf-8", errors="replace") if ext in TEXT_EXT else self.extract_text(p)
@@ -176,7 +182,15 @@ class FileManager:
         else:
             p.unlink()
         with SessionLocal() as db:
-            db.query(FileRecord).filter(FileRecord.abs_path == str(p)).delete()
+            # Index records for every descendant, not just the directory row.
+            # Otherwise deleting a repository manually leaves stale file traces.
+            from sqlalchemy import or_
+            prefix = str(p).rstrip(os.sep) + os.sep
+            like_prefix = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            db.query(FileRecord).filter(or_(
+                FileRecord.abs_path == str(p),
+                FileRecord.abs_path.like(like_prefix, escape="\\"),
+            )).delete(synchronize_session=False)
             db.commit()
         return {"deleted": self.rel(p)}
 

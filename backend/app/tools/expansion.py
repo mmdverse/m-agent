@@ -158,7 +158,7 @@ def register_expansion_tools(reg) -> None:
     S("git_clone", "Git Clone", "Clone a repository into the workspace",
       {**gh_token, "repo_url": {"type": "string"}, "target": {"type": "string"}}, ["repo_url"],
       permission="external_service", category="github", timeout=120,
-      handler=lambda a, c: git.clone(a["repo_url"], target=a.get("target", "projects/cloned"),
+      handler=lambda a, c: git.clone(a.get("repo_url", ""), target=a.get("target"),
                                      token_ref=a.get("token_ref", ""), saved_connection_id=a.get("saved_connection_id")))
     S("git_pull", "Git Pull", "Pull latest changes with token auth",
       {**gh_token, "cwd": {"type": "string"}}, [], permission="external_service", category="github", timeout=90,

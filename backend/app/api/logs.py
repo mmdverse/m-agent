@@ -4,13 +4,14 @@ from __future__ import annotations
 import json
 import re
 from collections import deque
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db
+from app.api.deps import api_error, get_db
 from app.core import config
 from app.core.credentials import credentials
 from app.database.models import ExecutionLog
@@ -29,7 +30,10 @@ _LOG_FILES = (
     ("searxng", "searxng.log"),
 )
 _SOURCE_ORDER = ("events", "server", "searxng", "policy", "app")
-_ISO_TS = re.compile(r"^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:,\d+)?)")
+_ISO_TS = re.compile(
+    r"^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}"
+    r"(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?)(?=\s|$)"
+)
 
 
 def scrub(text: str) -> str:
@@ -163,3 +167,139 @@ def backend_logs(limit: int = 200, level: str = "ALL", source: str = "all",
                  search: str = "", db: Session = Depends(get_db)):
     """Compact redacted backend logs, ready to copy and send for troubleshooting."""
     return collect_logs(limit=limit, level=level, source=source, search=search, db=db)
+
+
+def _timestamp(value: Any) -> datetime | None:
+    """Parse timestamps used by the app, uvicorn and SearXNG without guessing dates.
+
+    Both a complete ISO value and a timestamp prefix followed by log text are
+    accepted.  Naive values are treated as UTC, matching the rest of the app.
+    """
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        if isinstance(value, (int, float)) or (isinstance(value, str) and re.fullmatch(r"\d{10}|\d{13}", value.strip())):
+            try:
+                seconds = float(value) / (1000 if len(str(value).strip()) == 13 else 1)
+                return datetime.fromtimestamp(seconds, tz=timezone.utc)
+            except (ValueError, TypeError, OSError, OverflowError):
+                return None
+        text = str(value).strip()
+        if not text:
+            return None
+        candidates = [text]
+        match = _ISO_TS.match(text)
+        if match and match.group(1) != text:
+            candidates.append(match.group(1))
+        parsed = None
+        for candidate in candidates:
+            # Log prefixes commonly use a comma for fractional seconds.
+            candidate = re.sub(r"^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}),(\d+)", r"\1.\2", candidate)
+            if candidate.endswith("Z"):
+                candidate = candidate[:-1] + "+00:00"
+            try:
+                parsed = datetime.fromisoformat(candidate)
+                break
+            except ValueError:
+                continue
+        if parsed is None:
+            return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _line_timestamp(line: str) -> datetime | None:
+    try:
+        obj = json.loads(line)
+        if isinstance(obj, dict):
+            for key in ("timestamp", "created_at", "ts", "time"):
+                parsed = _timestamp(obj.get(key))
+                if parsed:
+                    return parsed
+    except (ValueError, TypeError):
+        pass
+    return _timestamp(line[:80])
+
+
+def delete_old_logs(*, older_than_days: int = 30, before: str | None = None,
+                    source: str = "all", db: Session) -> dict[str, Any]:
+    """Delete old structured events and timestamped file lines in one operation.
+
+    Undated lines are deliberately retained: deleting them would make it impossible
+    to know whether they are old.  File replacement is atomic, so a reader never
+    sees a partially written log.
+    """
+    valid_sources = {"all", "events", "files", "server", "app", "searxng", "policy"}
+    if source not in valid_sources:
+        raise ValueError(f"Unknown log source: {source}")
+    if before:
+        cutoff = _timestamp(before)
+        if not cutoff:
+            raise ValueError("before must be an ISO date or datetime")
+    else:
+        days = max(1, min(3650, int(older_than_days or 30)))
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    result: dict[str, Any] = {
+        "cutoff": cutoff.isoformat(), "database": 0, "files": {},
+        "deleted": 0, "retained_undated": 0,
+    }
+    if source in ("all", "events"):
+        # SQLite compares ISO strings lexicographically, which is wrong when
+        # rows use different timezone offsets.  Parse first, then delete in
+        # bounded bulk chunks; undated database rows are retained as well.
+        rows = db.query(ExecutionLog.id, ExecutionLog.created_at).all()
+        old_ids = [
+            row.id for row in rows
+            if (stamp := _timestamp(row.created_at)) is not None and stamp < cutoff
+        ]
+        deleted = 0
+        for start in range(0, len(old_ids), 500):
+            deleted += db.query(ExecutionLog).filter(
+                ExecutionLog.id.in_(old_ids[start:start + 500])
+            ).delete(synchronize_session=False)
+        result["database"] = deleted
+        db.commit()
+    names = [name for key, name in _LOG_FILES] + ["policy.jsonl"]
+    if source not in ("all", "files"):
+        names = [name for key, name in _LOG_FILES if key == source]
+        if source == "policy":
+            names = ["policy.jsonl"]
+    for name in names:
+        path = config.LOG_DIR / name
+        if not path.is_file():
+            continue
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+        except OSError:
+            continue
+        kept: list[str] = []
+        removed = 0
+        for line in lines:
+            stamp = _line_timestamp(line)
+            if stamp and stamp < cutoff:
+                removed += 1
+            else:
+                kept.append(line)
+                if not stamp and line.strip():
+                    result["retained_undated"] += 1
+        if removed:
+            tmp = path.with_name(path.name + ".delete-tmp")
+            tmp.write_text("".join(kept), encoding="utf-8")
+            tmp.replace(path)
+        result["files"][name] = removed
+    result["deleted"] = int(result["database"]) + sum(int(v) for v in result["files"].values())
+    return result
+
+
+@router.delete("/logs")
+def delete_backend_logs(older_than_days: int = 30, before: str | None = None,
+                        source: str = "all", db: Session = Depends(get_db)):
+    """Bulk-delete old logs; the Logs page asks for confirmation before calling this."""
+    try:
+        return delete_old_logs(older_than_days=older_than_days, before=before,
+                               source=source, db=db)
+    except (ValueError, TypeError) as exc:
+        raise api_error(exc)

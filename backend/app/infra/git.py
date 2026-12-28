@@ -234,23 +234,120 @@ class GitEngine:
                 "sha": head["output"].strip(), "remote_verified": bool(remote_head["output"].strip()),
                 "output": r["output"]}
 
-    async def clone(self, repo_url: str, *, target: str = "projects/cloned",
-                    token_ref: str = "", saved_connection_id: str | None = None) -> dict:
+    async def clone(self, repo_url: str, *, target: str | None = None,
+                    token_ref: str = "", saved_connection_id: str | None = None,
+                    depth: int | None = None) -> dict:
+        import shutil
         from app.files.manager import files
-        dest = files.resolve(target)
+        from app.infra.clone import (
+            clean_repo_url, inspect_repository, normalize_repo_url,
+            reconcile_missing_clone_records, repository_name,
+        )
+
+        repo_url = clean_repo_url(repo_url)
+        if not repo_url:
+            raise GitError("repo_url is required")
+        # The destination and its origin are authoritative.  In particular, do
+        # not consult Project/Memory rows to decide whether this clone is done.
+        dest = files.resolve(target or f"projects/{repository_name(repo_url)}")
+        existed_before = dest.exists()
+        existing_empty = False
+        if existed_before and dest.is_dir():
+            try:
+                existing_empty = not any(dest.iterdir())
+            except OSError:
+                pass
+        if existed_before:
+            state = inspect_repository(dest, repo_url)
+            if state.get("same_repo"):
+                return {"cloned": False, "already_cloned": True, "path": files.rel(dest),
+                        "remote": normalize_repo_url(state.get("remote", "")),
+                        "output": f"Repository already cloned at {files.rel(dest)}; no changes made."}
+            if state.get("empty"):
+                # The directory still exists, but any former repository contents
+                # are gone; clear stale records without removing the directory.
+                try:
+                    reconcile_missing_clone_records(dest, allow_existing=True)
+                except Exception:
+                    pass
+            elif state.get("inspection_error"):
+                raise GitError(f"Could not verify the existing Git repository at {files.rel(dest)}: "
+                               f"{state['inspection_error']}")
+            elif state.get("different_repo"):
+                raise GitError(f"Destination {files.rel(dest)} already exists and belongs to a different "
+                               "repository; refusing to overwrite it")
+            else:
+                raise GitError(f"Destination {files.rel(dest)} already exists and is not an empty Git "
+                               "repository; refusing to overwrite it")
+        else:
+            # A manually deleted directory must also remove database-only project
+            # and memory claims for that exact destination before cloning again.
+            try:
+                reconcile_missing_clone_records(dest)
+            except Exception:
+                # Database reconciliation is best-effort; a database outage must
+                # not prevent a clone whose live destination is already known.
+                pass
+
+        dest.parent.mkdir(parents=True, exist_ok=True)
         token = self.resolve_token(token_ref, saved_connection_id)
-        url = repo_url
-        if token and url.startswith("https://github.com/"):
-            url = url.replace("https://github.com/", "https://x-access-token:", 1)
         env = {k: v for k, v in os.environ.items() if not any(s in k.upper() for s in config.SECRET_ENV_KEYS)}
-        proc = await asyncio.create_subprocess_exec("git", "clone", url, str(dest),
-                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, env=env)
-        raw, _ = await asyncio.wait_for(proc.communicate(), timeout=180)
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        if token and repo_url.startswith("https://github.com/"):
+            # Use Git's askpass mechanism instead of interpolating a token into
+            # argv or producing a malformed URL.
+            env["GIT_ASKPASS"] = str(ASKPASS_SCRIPT)
+            env["M_AGENT_GIT_TOKEN"] = token
+            env["GIT_TERMINAL_PROMPT"] = "0"
+        cmd = ["git", "clone"]
+        if depth is not None:
+            cmd += ["--depth", str(max(1, int(depth)))]
+        cmd += [repo_url, str(dest)]
+        proc: asyncio.subprocess.Process | None = None
+
+        def remove_partial_clone() -> None:
+            # Never remove a pre-existing directory or any user files.  If Git
+            # was given an existing empty directory, only remove children that
+            # could have been created by the failed clone and leave the dir itself.
+            if not existed_before and dest.is_dir():
+                shutil.rmtree(dest, ignore_errors=True)
+            elif existing_empty and dest.is_dir():
+                for child in list(dest.iterdir()):
+                    if child.is_dir() and not child.is_symlink():
+                        shutil.rmtree(child, ignore_errors=True)
+                    else:
+                        try:
+                            child.unlink()
+                        except OSError:
+                            pass
+
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT, env=env,
+            )
+            raw, _ = await asyncio.wait_for(proc.communicate(), timeout=180)
+        except asyncio.TimeoutError:
+            if proc is not None:
+                try:
+                    proc.kill()
+                    await proc.wait()
+                except Exception:
+                    pass
+            remove_partial_clone()
+            raise GitError("Git clone timed out after 180 seconds")
+        except Exception:
+            remove_partial_clone()
+            raise
         out = redact_secrets(raw.decode("utf-8", errors="replace"))
-        for s in credentials._active_secrets:
-            if s: out = out.replace(s, "***REDACTED***")
-        if proc.returncode != 0: raise GitError(out)
-        return {"cloned": True, "path": files.rel(dest), "output": out[:1000]}
+        for secret in credentials._active_secrets:
+            if secret:
+                out = out.replace(secret, "***REDACTED***")
+        if proc.returncode != 0:
+            remove_partial_clone()
+            raise GitError(out)
+        return {"cloned": True, "already_cloned": False, "path": files.rel(dest),
+                "output": out[:1000]}
 
     async def pull(self, cwd: str = ".", token_ref: str = "", saved_connection_id: str | None = None) -> dict:
         return await self.run(["pull", "--ff-only"], cwd=cwd,

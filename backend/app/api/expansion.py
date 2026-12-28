@@ -220,7 +220,7 @@ class GitHubReq(BaseModel):
     remote: str = "origin"
     branch: str = ""
     repo_url: str = ""
-    target: str = "projects/cloned"
+    target: str | None = None
 
 
 @router.post("/github/whoami")

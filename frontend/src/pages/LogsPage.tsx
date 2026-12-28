@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react'
-import { Copy, Check, RefreshCw, ScrollText, Search, ChevronDown, ChevronUp } from 'lucide-react'
-import { get } from '../services/api'
+import { Copy, Check, RefreshCw, ScrollText, Search, ChevronDown, ChevronUp, Trash2 } from 'lucide-react'
+import { del, get } from '../services/api'
 import { useApp } from '../stores/AppContext'
-import { Btn, Card, Pill, SectionTitle } from '../components/UI'
+import { Btn, Card, Modal, Pill, SectionTitle } from '../components/UI'
 
 type LogRow = {
   id: string; ts: string; source: string; level: string;
@@ -50,6 +50,10 @@ export const LogsPage: React.FC = () => {
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [copiedAll, setCopiedAll] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [deleteDays, setDeleteDays] = useState(30)
+  const [deleteSource, setDeleteSource] = useState('all')
+  const [deleting, setDeleting] = useState(false)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -83,6 +87,17 @@ export const LogsPage: React.FC = () => {
     } else toast(lang === 'fa' ? 'کپی ناموفق بود' : 'Copy failed', 'err')
   }
 
+  const deleteOld = async () => {
+    setDeleting(true)
+    try {
+      const r = await del(`/logs?older_than_days=${deleteDays}&source=${encodeURIComponent(deleteSource)}`)
+      toast(lang === 'fa' ? `${r.deleted || 0} لاگ قدیمی حذف شد` : `Deleted ${r.deleted || 0} old logs`, 'ok')
+      setDeleteOpen(false)
+      await load()
+    } catch (e: any) { toast(e.message, 'err') }
+    finally { setDeleting(false) }
+  }
+
   const levelColor = (l: string) => l === 'ERROR' ? 'var(--err, #e5484d)'
     : l === 'WARN' ? 'var(--warn, #e5a000)' : 'var(--ok, #3aa76d)'
 
@@ -91,7 +106,8 @@ export const LogsPage: React.FC = () => {
       <SectionTitle
         title={lang === 'fa' ? 'لاگ‌های بک‌اند' : 'Backend Logs'}
         subtitle={lang === 'fa' ? 'مشاهده، کپی همگانی یا کپی تک‌تک لاگ‌ها برای ارسال هنگام بروز مشکل' : 'Inspect, copy all or copy individual logs to share when reporting an issue'}
-        action={<div className="flex items-center gap-1.5">
+        action={<div className="flex flex-wrap items-center gap-1.5">
+          <Btn variant="danger" size="sm" onClick={() => setDeleteOpen(true)}><Trash2 size={14}/>{lang === 'fa' ? 'حذف لاگ‌های قدیمی' : 'Delete old logs'}</Btn>
           <Btn variant="subtle" size="sm" onClick={load} title={tr('refresh')}><RefreshCw size={14} className={loading ? 'animate-spin' : ''}/></Btn>
           <Btn variant="primary" size="sm" onClick={copyAll} disabled={!logs.length}>
             {copiedAll ? <Check size={14}/> : <Copy size={14}/>}
@@ -172,6 +188,37 @@ export const LogsPage: React.FC = () => {
           })}
         </div>
       </Card>
+
+      <Modal open={deleteOpen} onClose={() => !deleting && setDeleteOpen(false)}
+        title={lang === 'fa' ? 'حذف دسته‌ای لاگ‌های قدیمی' : 'Delete old logs'}>
+        <div className="space-y-4 text-sm">
+          <p className="muted">{lang === 'fa'
+            ? 'فقط رکوردهای دارای تاریخ قدیمی‌تر از عدد انتخاب‌شده حذف می‌شوند. خطوط بدون تاریخ حفظ می‌شوند.'
+            : 'Only timestamped records older than the selected number of days are deleted. Undated lines are kept.'}</p>
+          <label className="block space-y-1.5">
+            <span className="text-xs muted">{lang === 'fa' ? 'قدمت (روز)' : 'Older than (days)'}</span>
+            <input type="number" min={1} max={3650} value={deleteDays} onChange={e => setDeleteDays(Math.max(1, Number(e.target.value) || 1))}
+              className="w-full surface rounded-xl px-3 py-2.5 outline-none focus:border-copper"/>
+          </label>
+          <label className="block space-y-1.5">
+            <span className="text-xs muted">{lang === 'fa' ? 'منبع' : 'Source'}</span>
+            <select value={deleteSource} onChange={e => setDeleteSource(e.target.value)}
+              className="w-full surface rounded-xl px-3 py-2.5 outline-none focus:border-copper">
+              <option value="all">{lang === 'fa' ? 'همه لاگ‌ها' : 'All logs'}</option>
+              <option value="events">events</option>
+              <option value="files">{lang === 'fa' ? 'همه فایل‌های لاگ' : 'All log files'}</option>
+              <option value="server">server.log</option>
+              <option value="policy">policy.jsonl</option>
+              <option value="searxng">searxng.log</option>
+              <option value="app">m-agent.log</option>
+            </select>
+          </label>
+          <div className="flex justify-end gap-2">
+            <Btn variant="subtle" onClick={() => setDeleteOpen(false)} disabled={deleting}>{tr('cancel')}</Btn>
+            <Btn variant="danger" onClick={deleteOld} disabled={deleting}><Trash2 size={15}/>{deleting ? '…' : (lang === 'fa' ? 'حذف' : 'Delete')}</Btn>
+          </div>
+        </div>
+      </Modal>
     </div>
   </div>
 }

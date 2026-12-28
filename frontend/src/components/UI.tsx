@@ -5,7 +5,7 @@ import { useApp } from '../stores/AppContext'
 
 export const Card: React.FC<{ children: React.ReactNode; className?: string; onClick?: () => void }> =
   ({ children, className = '', onClick }) => (
-    <div onClick={onClick} className={`surface-2 rounded-2xl shadow-luxury card-lift ${onClick ? 'cursor-pointer' : ''} ${className}`}>
+    <div onClick={onClick} className={`surface-2 rounded-2xl shadow-luxury card-lift min-w-0 ${onClick ? 'cursor-pointer' : ''} ${className}`}>
       {children}
     </div>
   )

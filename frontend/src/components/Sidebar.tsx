@@ -39,7 +39,7 @@ export const Sidebar: React.FC<{ active: NavKey; onSelect: (k: NavKey) => void }
   })))
 
   const brand = (
-    <div className="px-4 py-5 flex items-center gap-3">
+    <div className="px-4 py-5 flex items-center gap-3 min-w-0">
       <div className="min-w-0">
         <div className="font-semibold tracking-tight text-base leading-tight">m-agent</div>
         <div className="tracking-lux muted mt-0.5">{lang === 'fa' ? 'فضای کاری مستقل' : 'autonomous workspace'}</div>
@@ -49,7 +49,7 @@ export const Sidebar: React.FC<{ active: NavKey; onSelect: (k: NavKey) => void }
 
   // Chat manager lives here (desktop sidebar + hamburger drawer), replacing the extra header panel.
   const chatManager = (
-    <div className="px-3 pb-3 space-y-2 border-b hairline">
+    <div className="px-3 pb-3 space-y-2 border-b hairline min-w-0">
       <div className="flex gap-1.5">
         <button onClick={() => { newConversation(); choose('chat') }}
           className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl text-xs font-medium text-white bg-gradient-to-br from-[#3B424F] to-[#252A33] shadow-warm active:scale-[.98] transition">
@@ -89,7 +89,7 @@ export const Sidebar: React.FC<{ active: NavKey; onSelect: (k: NavKey) => void }
   )
 
   const nav = (
-    <nav className="flex-1 px-3 pt-3 space-y-4 overflow-y-auto no-scrollbar">
+    <nav className="flex-1 min-w-0 px-3 pt-3 space-y-4 overflow-y-auto no-scrollbar">
       {groups.map(g => <div key={g.label} className="space-y-1">
         <div className="px-3 pb-1 tracking-lux muted">{g.label === 'core' ? (lang === 'fa' ? 'اصلی' : 'Core')
           : g.label === 'workspace' ? (lang === 'fa' ? 'فضای کار' : 'Workspace')
@@ -114,7 +114,7 @@ export const Sidebar: React.FC<{ active: NavKey; onSelect: (k: NavKey) => void }
   )
 
   const footer = (
-    <div className="p-3 space-y-2.5 border-t hairline">
+    <div className="p-3 space-y-2.5 border-t hairline min-w-0">
       <div className="flex items-center gap-1 rounded-xl surface p-1">
         {(['light','dark','system'] as const).map(m => {
           const Icon = m === 'dark' ? Moon : m === 'light' ? Sun : Monitor
@@ -139,11 +139,11 @@ export const Sidebar: React.FC<{ active: NavKey; onSelect: (k: NavKey) => void }
     </div>
   )
 
-  const content = <div className="flex flex-col h-full">{brand}{chatManager}{nav}{footer}</div>
+  const content = <div className="flex flex-col h-full min-w-0">{brand}{chatManager}{nav}{footer}</div>
 
   return <>
     {/* Desktop sidebar */}
-    <aside className="hidden md:flex md:w-60 lg:w-64 shrink-0 border-e hairline h-full">{content}</aside>
+    <aside className="hidden md:flex md:w-60 lg:w-64 min-w-0 shrink-0 border-e hairline h-full">{content}</aside>
 
     {/* Mobile top bar */}
     <div className="md:hidden flex items-center justify-between px-3 safe-top min-h-14 shrink-0 border-b hairline glass z-30">
