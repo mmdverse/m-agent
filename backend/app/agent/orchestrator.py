@@ -479,7 +479,12 @@ class Orchestrator:
             # Clause 7: exactly one scope note in result metadata for the UI, never in model text.
             scope_notes: list[str] = []
             for r in step_results:
-                for meta in (r.get("metadata"), (r.get("tool_result") or {}).get("metadata")):
+                if not isinstance(r, dict):
+                    continue
+                tool_result = r.get("tool_result")
+                if not isinstance(tool_result, dict):
+                    tool_result = {}
+                for meta in (r.get("metadata"), tool_result.get("metadata")):
                     if isinstance(meta, dict):
                         for n in (meta.get("scope_notes") or []):
                             line = str(n).strip()

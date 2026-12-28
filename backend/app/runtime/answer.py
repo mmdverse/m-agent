@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from typing import Any
 
 _DICT_REPR_RE = re.compile(r"\{[\sa-zA-Z0-9_.\-]*'[^']+'\s*:")
@@ -131,14 +132,20 @@ def describe_payload(tool_name: str, payload: Any, *, max_chars: int = 600) -> s
     return str(p)[:max_chars]
 
 
+def _mapping(value: Any) -> dict:
+    """Return a mapping or an empty one; malformed payloads are not answers."""
+    return dict(value) if isinstance(value, Mapping) else {}
+
+
 def human_evidence(prior_results: list[dict], *, max_chars: int = 5000) -> str:
     """Compact, human-readable evidence block for synthesis prompts."""
     blocks: list[str] = []
     for r in prior_results or []:
-        if r.get("status") != "completed":
+        if not isinstance(r, dict) or r.get("status") != "completed":
             continue
         title = str(r.get("title") or "Step")
-        tool = str((r.get("tool_result") or {}).get("tool") or r.get("tool_name") or "")
+        tool_result = _mapping(r.get("tool_result"))
+        tool = str(tool_result.get("tool") or r.get("tool_name") or "")
         payload = r.get("output") if r.get("output") is not None else r.get("content")
         text = describe_payload(tool, payload, max_chars=900)
         if not text:
@@ -155,9 +162,10 @@ def summarize_results(step_results: list[dict], request: str = "") -> str:
     """
     facts: list[str] = []
     for r in step_results or []:
-        if r.get("status") != "completed":
+        if not isinstance(r, dict) or r.get("status") != "completed":
             continue
-        tool_name = str((r.get("tool_result") or {}).get("tool") or r.get("tool_name") or "")
+        tool_result = _mapping(r.get("tool_result"))
+        tool_name = str(tool_result.get("tool") or r.get("tool_name") or "")
         if not tool_name and r.get("content") and looks_like_raw_output(r.get("content")):
             continue  # a synthesis step echoed raw output; never promote it to an answer
         text = describe_payload(tool_name, r.get("output"), max_chars=400)

@@ -1,6 +1,7 @@
 """Central configuration. All paths are isolated inside ~/m-agent."""
 from __future__ import annotations
 import os
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]  # /.../m-agent
@@ -34,6 +35,37 @@ def _env_int(name: str, default: int) -> int:
         return int(os.getenv(name, str(default)))
     except ValueError:
         return default
+
+
+def is_android_runtime() -> bool:
+    """Detect Android/Termux without assuming that sys.platform says ``linux``.
+
+    Termux Python builds have historically reported both ``linux`` and
+    ``android`` depending on the Python release.  Bionic also reserves a large
+    amount of virtual address space at interpreter startup, so an RLIMIT_AS
+    that is harmless on glibc can abort every child before exec on Android.
+    """
+    if sys.platform == "android" or hasattr(sys, "getandroidapilevel"):
+        return True
+    if os.getenv("TERMUX_VERSION") or os.getenv("ANDROID_ROOT") or os.getenv("ANDROID_DATA"):
+        return True
+    prefix = os.getenv("PREFIX", "")
+    if "com.termux" in prefix or prefix.startswith(("/data/data/", "/data/user/")):
+        return True
+    try:
+        return "android" in os.uname().release.lower()
+    except (AttributeError, OSError):
+        return False
+
+
+def should_limit_address_space() -> bool:
+    """Whether child processes may receive the optional RLIMIT_AS cap.
+
+    This is deliberately a policy helper rather than a platform check alone:
+    callers can disable memory limiting explicitly, while Android always opts
+    out of the address-space cap even when the general limit is enabled.
+    """
+    return bool(RUNTIME_LIMIT_MEMORY) and not is_android_runtime()
 
 
 HOST = os.getenv("M_AGENT_HOST", "127.0.0.1")

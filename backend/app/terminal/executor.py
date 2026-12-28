@@ -413,7 +413,12 @@ class TerminalEngine:
                 resource.setrlimit(resource.RLIMIT_FSIZE, (mb, mb))
             except Exception:
                 pass
-            if getattr(config, "RUNTIME_LIMIT_MEMORY", True):
+            # RLIMIT_AS caps virtual address space, not resident memory.  On
+            # Android/Bionic the interpreter and shell can reserve far more
+            # address space than the configured RSS budget, causing SIGABRT
+            # (exit -6) before the requested command starts.  Keep the safe
+            # file-size limit, but never apply that address-space cap there.
+            if config.should_limit_address_space():
                 try:
                     cap = lim["mem_mb"] * 1024 * 1024
                     soft, hard = resource.getrlimit(resource.RLIMIT_AS)
@@ -629,6 +634,8 @@ class TerminalEngine:
             "wall_clock_unlimited": True,
             "workspace_jail": str(config.WORKSPACE_DIR),
             "resource_limits": TerminalEngine._limits(),
+            "android_runtime": config.is_android_runtime(),
+            "address_space_limit": config.should_limit_address_space(),
             "uploads_directory": "uploads",
             "temp_directory": "temp",
         }

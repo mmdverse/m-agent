@@ -11,6 +11,26 @@ from app.database.models import ToolDefinition, ToolExecution, SessionLocal, utc
 Handler = Callable[[dict, dict], Awaitable[Any]]
 
 
+async def _resolve_tool_value(value: Any) -> Any:
+    """Resolve awaitables returned directly or nested in a tool result.
+
+    Some expansion handlers build a response dictionary around an async Git,
+    SSH, or document call.  Awaiting only the outer handler leaves a coroutine
+    inside that dictionary, which is then stringified into the execution log.
+    Tool results are JSON-like values, so recursively resolving dict/list/tuple
+    containers is safe and keeps the public result schema unchanged.
+    """
+    while inspect.isawaitable(value):
+        value = await value
+    if isinstance(value, dict):
+        return {key: await _resolve_tool_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [await _resolve_tool_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple([await _resolve_tool_value(item) for item in value])
+    return value
+
+
 @dataclass
 class ToolSpec:
     id: str
@@ -177,11 +197,9 @@ class ToolRegistry:
             # Explicit opt-in via M_AGENT_ENFORCE_TOOL_TIMEOUT=1 keeps advisory spec.timeout active.
             enforce = os.getenv("M_AGENT_ENFORCE_TOOL_TIMEOUT", "0") == "1"
             tool_timeout = int(spec.timeout or 0) if enforce else 0
-            if inspect.isawaitable(result_or_coro):
-                raw = await (asyncio.wait_for(result_or_coro, timeout=tool_timeout)
-                             if tool_timeout > 0 else result_or_coro)
-            else:
-                raw = result_or_coro
+            resolution = _resolve_tool_value(result_or_coro)
+            raw = await (asyncio.wait_for(resolution, timeout=tool_timeout)
+                         if tool_timeout > 0 else resolution)
             output = raw if isinstance(raw, (dict, list, str, int, float, bool, type(None))) else str(raw)
             status, error_text = "completed", ""
             # Handlers such as TerminalEngine return a structured result instead of

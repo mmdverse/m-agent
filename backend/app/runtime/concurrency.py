@@ -113,13 +113,16 @@ def apply_share(active: int = 1) -> Any:
             pass
         # ionice best-effort only when invoked as a wrapper by the caller, never
         # via exec inside preexec_fn (that would replace the child process).
-        try:
-            import resource
-            cap = share["mem_mb"] * 1024 * 1024
-            soft, hard = resource.getrlimit(resource.RLIMIT_AS)
-            if hard == resource.RLIM_INFINITY or hard > cap:
-                resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
-        except Exception:
-            pass
+        # Android/Bionic can abort before exec when RLIMIT_AS is below its
+        # virtual-address-space reservation; do not apply it there.
+        if config.should_limit_address_space():
+            try:
+                import resource
+                cap = share["mem_mb"] * 1024 * 1024
+                soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+                if hard == resource.RLIM_INFINITY or hard > cap:
+                    resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
+            except Exception:
+                pass
 
     return _apply
