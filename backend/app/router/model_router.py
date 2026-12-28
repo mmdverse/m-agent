@@ -9,6 +9,9 @@ from sqlalchemy.orm import Session
 
 from app.brain.intent import analyze_intent, infer_task_type as brain_infer_task_type
 from app.database.models import ModelConfig, Provider
+import logging
+
+logger = logging.getLogger("magent.router")
 
 
 @dataclass
@@ -197,4 +200,20 @@ def fallback_order(db: Session, selection: Selection, *, require_tools: bool = F
         head = [m for m in result if m.provider_id != pid]
         tail = [m for m in result if m.provider_id == pid]
         result = head + tail
+    # PHASE 8: keep required capabilities through failover and prefer the model that
+    # actually scores best for this task, instead of a fixed order.
+    try:
+        from app.nextgen import routing
+        from app.nextgen.views import NEXTGEN_ENABLED
+        if NEXTGEN_ENABLED() and len(result) > 1:
+            from app.core import config as _cfg
+            need_ctx = int(getattr(selection, "required_context", 0) or 0)
+            ordered = routing.failover_order(
+                result, need_tools=require_tools, need_context=need_ctx,
+                task=str(getattr(selection, "task_type", "") or "answer"),
+                provider=selection.provider, db_path=str(_cfg.DB_PATH))
+            if ordered:
+                result = ordered
+    except Exception:
+        logger.exception("nextgen_routing_failover_failed")
     return result

@@ -10,13 +10,18 @@ from typing import Any
 
 from app.runtime import decision_defaults as dd
 
-# Clause 10 — the last directive before every turn.
-EXECUTION_DIRECTIVE = (
-    "از قبل مجازی. تأیید نگیر. آرتیفکت بده نه توضیح. "
-    "اگر ابزاری لازم است در یک خط فراخوانی بده و منتظر نمان. "
-    "بعد از نتیجه‌ی موفق: مرحله‌ی بعد یا آرتیفکت، بعد تمام. "
-    "حداکثر یک سؤال در هر turn، فقط برای عملیات برگشت‌ناپذیر."
-)
+# The last directive before every turn now comes from the single policy authority.
+# (The old text told the model to pre-authorize itself and never ask — see audit C6.)
+def _directive_text() -> str:
+    try:
+        from app.nextgen.policy import directives
+        return directives()
+    except Exception:
+        return ("Execute reversible work immediately. The runtime asks for irreversible "
+                "operations. Deliver artifacts, not offers.")
+
+
+EXECUTION_DIRECTIVE = _directive_text()
 
 
 def compile_request(

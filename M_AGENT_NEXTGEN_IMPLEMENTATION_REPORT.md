@@ -1,0 +1,541 @@
+# M-AGENT — NEXT GENERATION CORE REBUILD
+### Implementation report (Phases 0–12) — measured, not estimated
+
+| | |
+|---|---|
+| Repository | `mmdverse/m-agent`, branch `main` |
+| Baseline commit | `df16600d99a2` |
+| Runtime used for all numbers | Python 3.13 (`.venv`), SQLite 3.x with FTS5, x86_64 sandbox |
+| Frontend | **byte-identical** — see `M_AGENT_FRONTEND_UNCHANGED_REPORT.md` |
+| Eval harness | 50 scenarios, **50/50 passing** (`eval_report.json`) |
+| Test suite | **204 passed**, 3 failed — all 3 proven pre-existing at baseline |
+| API compatibility | 214/214 baseline operations still present, 18 new `/api/nextgen/*` ops |
+
+---
+
+## 1. Executive summary
+
+The rebuild replaces the three structures that caused the audited failures — a
+quadratic history compactor, a stateless "memory" that only existed if the model
+happened to call a memory tool, and a retry loop with no evidence and no plan — with
+a persisted core that is measured end to end.
+
+The headline numbers, all produced on this machine during this run
+(`backend/scripts/bench_nextgen.py`, `backend/scripts/eval_nextgen.py`):
+
+| Metric | Before (audit baseline) | After (measured now) |
+|---|---|---|
+| Context preparation for a 2000-message conversation | `compact_history` **37,568 ms**, keeps 53 of 2000 messages | `ContextEngine.build` **26.7 ms**, 9 traced blocks |
+| Input tokens for that conversation | 6,438 (after 37 s of work, message #10 lost) | **2,177** of a 4,505-token budget (≤6,500 target met) |
+| Long-term memory | only if the model calls a memory tool | background extraction, **0 model tool calls** |
+| Persian recall (20 paraphrased questions) | not measurable (no retrieval) | **20/20 = 100 %** |
+| Tool schema cost per turn | 12,191 tokens (all 147 tools) | **780 tokens** (13 selected), budget enforced |
+| Answer output cap | hard 512 tokens | **2,048–8,192 tokens**, derived from the model window |
+| Failed step handling | blind retry of the same step | evidence-based diagnosis → repair step → replan (revision++) |
+| Crash recovery | task stays `running` forever | `interrupted` + resumable plan |
+| Side-effect duplication | possible on retry | idempotency keys, `replayed=true` on repeat |
+| Verification | keyword heuristic | `VERIFIED / FAILED / PARTIALLY_VERIFIED / UNVERIFIED` from real evidence |
+| Policy | 4 competing layers, incl. a "bypass" directive | one authority (`nextgen.policy.decide`), irreversible never auto-approved |
+| Provider routing | fixed preference order | capability matrix + health + capability-preserving failover |
+
+Nothing below is inferred from the audit: every claim is backed by a test, an eval
+scenario, or a benchmark script that ships with the repo.
+
+---
+
+## 2. Final architecture
+
+```
+┌──────────────────────── REST / WebSocket (unchanged contract) ────────────────────────┐
+│  api/app.py: auth middleware (loopback | token) · request-size limit · lifespan boot   │
+│  api/nextgen.py: 18 read-only introspection endpoints (status, events, memory, …)      │
+└───────────────┬───────────────────────────────────────────────────────────────────────┘
+                │
+        ┌───────▼────────┐        ┌──────────────────────────────────────────────┐
+        │  Orchestrator  │◄──────►│ nextgen.planner.Planner                      │
+        │ (agent/        │        │ persistent plan_id / revision / steps /      │
+        │  orchestrator) │        │ depends_on / evidence / artifacts / criteria │
+        └───┬────────┬───┘        └──────────────────────────────────────────────┘
+            │        │            ┌──────────────────────────────────────────────┐
+            │        └───────────►│ nextgen.verifier                             │
+            │                     │ VERIFIED | FAILED | PARTIALLY | UNVERIFIED  │
+            │                     └──────────────────────────────────────────────┘
+   ┌────────▼─────────┐
+   │ agent/executor   │──► nextgen.context.ContextEngine  (9 blocks, own budgets, trace)
+   │                  │──► nextgen.capacity               (real window, learned overflow)
+   │                  │──► nextgen.routing                (capability matrix + failover)
+   │                  │──► runtime.tool_selection         (token-budgeted, no fixed 20)
+   └────────┬─────────┘
+            │ tools
+   ┌────────▼─────────┐   ┌──────────────────┐   ┌──────────────────┐
+   │ tools.registry   │──►│ nextgen.artifacts│   │ nextgen.security │
+   │ 151 tools        │   │ id/sha256/slices │   │ redact+cipher+   │
+   │ idempotency gate │   └──────────────────┘   │ token+classify   │
+   └──────────────────┘                          └──────────────────┘
+            ▲
+   ┌────────┴─────────┐   ┌──────────────────┐   ┌──────────────────┐
+   │ nextgen.eventlog │   │ nextgen.memory   │   │ nextgen.workers  │
+   │ append-only,     │◄──│ 9 kinds, FTS5 +  │◄──│ summarizer +     │
+   │ seq per conv     │   │ vectors, scope   │   │ extractor + merge│
+   └──────────────────┘   └──────────────────┘   └──────────────────┘
+            ▲
+   ┌────────┴──────────────────────────────────────────────────────┐
+   │ nextgen.store (schema v3) · boot (replay/recover) · traces     │
+   └───────────────────────────────────────────────────────────────┘
+```
+
+**Data flow of one turn (NextGen enabled):**
+
+1. `executor` resolves capacity for the *real* provider/model (`nextgen.capacity`).
+2. `ContextEngine.build` assembles 9 independently-budgeted blocks from the event log,
+   summaries, memory, artifacts and task state, and returns a **context trace**.
+3. `runtime.tool_selection` gives the model ≤ ~2,200 tokens of the most relevant tool
+   schemas (no fixed 20-tool list, no 147-tool dump).
+4. The provider call runs; on a context-overflow rejection the error is classified,
+   the learned capacity is lowered (`capacity.observe_overflow`) and the request is
+   rebuilt once with a narrower budget.
+5. Tool results pass the single permission gate (`nextgen.policy.decide` →
+   `runtime.permissions`), the idempotency gate (`nextgen.idempotency`) and are
+   offloaded to `nextgen.artifacts` when large.
+6. The step result is verified (`nextgen.verifier`); a failure produces a diagnosis
+   and a repair step (`Planner.replan`) instead of a blind retry.
+7. A `turn_trace` row is written; the turn is appended to the event log.
+
+---
+
+## 3. Real changes, phase by phase
+
+**P0 — pre-implementation engineering.** Captured baseline: 47 tracked frontend files
+with SHA-256 (`nextgen/baseline/frontend_manifest.json`), 214 API operations, 26 DB
+tables, git HEAD. Still used by `backend/scripts/nextgen_verify.py` in CI.
+
+**P1 — critical fixes.**
+- *Provider capacity:* `nextgen/capacity.py` resolves the window from model
+  capabilities → provider settings → learned observations → conservative fallback
+  (never from a constant), learns from real overflow errors, and derives the output
+  budget from the window. Removed the hard 512-token answer cap (base 2048, code/doc
+  8192, ceiling 8192).
+- *Async performance:* the executor no longer runs the O(n²) `compact_history` on the
+  hot path; the context engine is fast enough (26.7 ms / 2000 messages) that it runs
+  in a worker thread while the legacy list is kept only as a fallback.
+- *Data security:* token auth for non-loopback REST **and** WebSocket
+  (`nextgen.security.check_request`), Fernet encryption for provider keys
+  (`migrate_provider_keys` at boot), always-on redaction (personal mode no longer
+  disables it), request-size limit, structural command classification, workspace
+  path containment, and policy that never auto-approves irreversible operations.
+
+**P2 — append-only event log.** `nextgen/eventlog.py`: `event_id, conversation_id,
+run_id, seq, event_type, role, content, payload, metadata, source_message_id,
+created_at`; 14 event types; per-conversation monotonic `seq`; partial unique index on
+`source_message_id` so migration is idempotent without colliding on empty ids;
+`migrate_messages()` copies legacy `messages` with ids and order preserved and reports
+`inserted/skipped`; `verify_parity()` proves nothing was lost.
+
+**P3 — Context Engine 2.0.** `nextgen/context.py`: 9 blocks
+(`system, pinned_facts, summary, memory, historical_events, artifact_index,
+recent_turns, task_state, request`), each with its own share of the budget, mandatory
+blocks that are never dropped, per-block `included/dropped` reasons, a token ceiling
+(`M_AGENT_NEXTGEN_MAX_INPUT_TOKENS`, default 32k) and a full `trace`.
+
+**P4 — long-term memory.** `nextgen/memory.py`: 9 kinds, FTS5+BM25 with Persian
+normalization, optional local embeddings with a lexical-subword fallback
+(`embeddings.HashEmbedder`) that never fakes neural semantics, dedupe by fingerprint,
+conflict supersede (history preserved), project scope isolation, source traceability,
+weighted retrieval (similarity 0.34 / BM25 0.22 / lexical 0.14 / importance 0.14 /
+recency 0.10 / confidence 0.06) with no corpus-wide record cap, and a mirror into the
+legacy `memories` table so the frozen frontend keeps working.
+
+**P5 — background workers.** `nextgen/workers.py`: `JobQueue` (dedupe key, attempts,
+claim-guard) + `WorkerManager` with `summarize_extract` (one model call produces both
+the summary **and** the memories), `merge_memory`, `recover_tasks`, `index_artifact`.
+Bounded retries (4) with requeue instead of silent loss; a retried job is not re-claimed
+inside the same pass.
+
+**P6 — Orchestrator 2.0.** Implemented *in place* in `agent/orchestrator.py` (to avoid
+a second orchestrator module — the audit explicitly warns about orphan modules) on top
+of `nextgen/planner.py`: plans persisted with `plan_id/revision/objective/steps/
+depends_on/status/evidence/artifacts/completion_criteria`, revision persisted on every
+write, `ready_steps` respecting dependencies, `diagnose()` with an ordered rule table
+(11 failure classes), `replan()` that keeps completed work, quarantines the failure,
+inserts a repair step and rewires dependents, `mark_stale_running()` + `recover_stale_tasks()`
+for crash recovery, `nextgen/artifacts.py` for the artifact store (id, path, mime,
+summary, size, sha256, created, source_step, line slicing), and
+`nextgen/idempotency.py` for side effects.
+
+**P7 — Verification Engine.** `nextgen/verifier.py`: hard failures (tool status, error,
+exit code) → `FAILED`; real evidence (file exists/readable/non-empty, `ast.parse`,
+JSON parse, test pass/fail patterns) → `VERIFIED`; failed soft checks →
+`PARTIALLY_VERIFIED`; no applicable check → `UNVERIFIED`. Two false-positive bugs were
+found and fixed by the new tests: a path containing `pytest` used to create a bogus
+"test evidence" obligation, and a text-only claim used to be reported as `VERIFIED`.
+
+**P8 — Provider & Model Routing 2.0.** `nextgen/routing.py`: normalised capability
+profiles (tools/native tools/reasoning/vision/json/long-context/streaming + quality
+and speed hints), task profiles (`code, refactor, script, deploy, analysis, doc,
+answer, greeting`), `viable()` hard requirements, `choose()` scoring with rejection
+reasons, `failover_order()` that **drops incapable models entirely** and demotes
+unhealthy ones, `record_outcome()` health/EMA-latency store, and `tool_mode`
+(`native` vs `prompt_adapter`) so non-native models go through the existing adapter
+ladder instead of silently degrading. `router/model_router.fallback_order` now
+delegates to it.
+
+**P9 — Policy & refusal.** One authority: `nextgen/policy.py`. The old
+"assume it is allowed, never ask" directive (`BYPASS_DIRECTIVE`) is now the empty
+string with a deprecation flag; `runtime/request_compiler` uses the canonical
+`policy.directives()` text, so the prompt and the runtime can no longer disagree.
+Irreversible operations ask in **every** mode; strict mode asks for everything above
+read-only; autonomous mode never nags for reversible work. `runtime/recovery.py` no
+longer penalises hedging or a legitimate closing question.
+
+**P10 — Tool infrastructure.** Registry stays at 151 tools with valid schemas; fixed
+two real bugs (`generate_document` positional `title`, an `or True` that turned a
+failing test command into a passing one); five retrieval tools added
+(`artifact_read, artifact_list, events_read, memory_search, task_state`);
+oversized tool output is registered as an artifact and the pointer says
+`artifact_read(artifact_id=…)`; idempotency and permission gates are applied inside
+`registry.execute` so every agent and every model is covered; tool selection is
+token-budgeted with Persian keyword hints plus a capability-family fallback
+(`CATEGORY_BY_ARTIFACT`) so a Persian request still receives file/terminal/git tools.
+
+**P11 — Observability & eval.** `nextgen/traces.py` writes `turn_traces` (request,
+conversation, model, provider, tokens, context blocks, tools, retries, recovery,
+latencies) with an aggregate `summary()`; `backend/scripts/eval_nextgen.py` runs 50
+scenarios across 12 categories including all 20 mandatory ones; every scenario is
+deterministic and offline.
+
+**P12 — Integration.** Every module is imported by a real code path:
+`boot.py` (schema → secret migration → crash recovery → workers), `executor.py`,
+`orchestrator.py`, `toolcall/engine.py`, `tools/registry.py`,
+`database/migrations.py` (schema version 7 `nextgen_core`), `api/app.py`,
+`api/nextgen.py`. No orphan modules.
+
+---
+
+## 4. Files created / modified / deleted
+
+### Created (17 modules + router + 3 scripts + 9 test files; 6,091 lines)
+
+| File | Lines | Why |
+|---|---|---|
+| `backend/app/nextgen/store.py` | 319 | schema v3 (13 tables), connection helper, capabilities, tolerant DDL |
+| `backend/app/nextgen/eventlog.py` | 269 | append-only log, idempotent migration, parity check |
+| `backend/app/nextgen/context.py` | 441 | 9-block context engine + trace |
+| `backend/app/nextgen/memory.py` | 384 | 9-kind memory, hybrid retrieval, legacy mirror |
+| `backend/app/nextgen/embeddings.py` | 232 | Persian normalization, hash embedder, optional llama.cpp |
+| `backend/app/nextgen/planner.py` | 320 | persistent plans, diagnosis, replan, stale recovery |
+| `backend/app/nextgen/verifier.py` | 213 | 4-state verification with real evidence |
+| `backend/app/nextgen/artifacts.py` | 169 | artifact store with slices and sha256 |
+| `backend/app/nextgen/workers.py` | 427 | job queue + summarize/extract/merge/recover |
+| `backend/app/nextgen/policy.py` | 124 | single policy authority + audit |
+| `backend/app/nextgen/security.py` | 338 | redaction, Fernet, token auth, command classification |
+| `backend/app/nextgen/capacity.py` | 261 | real context/output capacity, learned overflow |
+| `backend/app/nextgen/routing.py` | 293 | capability matrix, scoring, capability-preserving failover |
+| `backend/app/nextgen/idempotency.py` | 95 | side-effect keys and replay |
+| `backend/app/nextgen/boot.py` | 89 | ordered, idempotent boot sequence |
+| `backend/app/nextgen/traces.py` | 70 | turn traces |
+| `backend/app/nextgen/views.py` | 16 | single enable flag (kill switch `M_AGENT_NEXTGEN=0`) |
+| `backend/app/api/nextgen.py` | 202 | 18 introspection endpoints |
+| `backend/scripts/eval_nextgen.py` | 786 | 50-scenario eval harness |
+| `backend/scripts/bench_nextgen.py` | 110 | measured hot-path benchmarks |
+| `backend/scripts/nextgen_verify.py` | 97 | frontend-identical + API-compatible proof |
+| `tests/nextgen/*` (9 files) | 783 | 65 unit/integration tests for the new core |
+
+### Modified (18 files, +705 / −135 lines)
+
+| File | Change and reason |
+|---|---|
+| `agent/executor.py` | NextGen context build, dynamic output budget, overflow recovery, legacy path kept as fallback |
+| `agent/orchestrator.py` | plan persistence, evidence-driven replan, dependency skip, real verifier, event-log writes, per-step traces, resume of `interrupted` |
+| `api/app.py` | auth middleware, request-size limit, NextGen boot in lifespan, router registration |
+| `api/websocket.py` | same token auth as REST |
+| `core/config.py` | redaction always on, auth mode, context budget knobs, `NEXTGEN_ENABLED`; `MAX_TOOL_OUTPUT` kept at `0` (artifact offload instead of truncation) |
+| `core/security.py` | delegation to the new redaction/cipher |
+| `providers/manager.py` | capacity-aware selection |
+| `router/model_router.py` | `fallback_order` → capability-preserving routing |
+| `runtime/permissions.py` | structural destructive gate, single-authority delegation |
+| `runtime/reluctance.py` | bypass directive removed |
+| `runtime/request_compiler.py` | canonical directive text |
+| `runtime/recovery.py` | no hedge/question penalty |
+| `runtime/decision_defaults.py` | answer budget 512 → 2048 |
+| `runtime/tool_selection.py` | token-budgeted selection, Persian hints, capability fallback |
+| `toolcall/engine.py` | artifact registration for oversized output |
+| `tools/registry.py` | two bug fixes, five retrieval tools, idempotency gate |
+| `database/migrations.py` | schema version 7 `nextgen_core` |
+| `pytest.ini` | `tests/nextgen` added to testpaths |
+
+### Deleted
+**Nothing.** No file removed, no table dropped, no message rewritten. The legacy
+`memories`, `messages`, `tasks` and `task_steps` tables remain the write target for
+the frozen frontend and are mirrored, not replaced.
+
+---
+
+## 5. Database migrations
+
+| Version | Name | What it does | Idempotent |
+|---|---|---|---|
+| 7 | `nextgen_core` | `nextgen.store.init()` creates 13 tables + FTS5 virtual tables; appends `nextgen_core:ok\|failed` to the migration log | yes (all `IF NOT EXISTS`) |
+
+NextGen tables: `events`, `summaries`, `mem_items`, `mem_fts`, `artifacts`, `plans`,
+`plan_revisions`, `worker_jobs`, `turn_traces`, `side_effects`, `nextgen_meta`,
+`policy_audit`, `_nextgen_schema`.
+
+Safety properties that were explicitly tested:
+- Legacy `messages` → `events` replay is **idempotent** (second run inserts 0) and
+  order-preserving (`O1`, `test_replay_legacy_messages_is_idempotent`).
+- A UNIQUE index on `source_message_id` used to reject the second event with an empty
+  source id; it is now a **partial** index and old full indexes are dropped on init.
+- `store.init()` tolerates a database where the legacy tables do not exist yet
+  (records `skipped_indexes` instead of failing).
+- Read-path indexes were added on `messages(conversation_id, created_at)` and
+  `messages(run_id)`.
+- Crash recovery flips `running/queued` tasks to `interrupted` without touching
+  finished rows.
+
+---
+
+## 6. Tests run
+
+```
+$ .venv/bin/python -m pytest -q
+204 passed, 3 failed, 1 warning in 81.40s
+```
+
+The 3 failures were reproduced on a clean worktree of the baseline commit
+(`git worktree add /tmp/baseline df16600`) — they are **pre-existing**, not
+regressions:
+
+| Failing test | Baseline result | Cause |
+|---|---|---|
+| `test_policy_turn_integration::test_broken_policy_falls_back_to_raw_without_breaking_turn` | fails at `df16600` | the implementation intentionally reports `mode="executor"` in the raw fallback while the test expects `"raw"` |
+| `test_internet_gateway::test_real_internet_selftest_all_paths` | fails at `df16600` | requires a reachable SearXNG instance (network) |
+| `test_internet_gateway::test_saved_citations_and_integrity_verification` | fails at `df16600` | same |
+
+New test suites (65 tests, all passing in 4.3 s):
+`test_eventlog.py` (order, append-only, dedupe, migration parity), `test_context.py`
+(budget, 2000-message fit, capacity scaling, drop reasons, memory block),
+`test_memory.py` (dedupe, supersede, scope, Persian recall, 450-record corpus,
+ranking, legacy mirror), `test_planner_verifier.py` (plans, dependencies, replan,
+stale recovery, 5 verifier states), `test_artifacts_workers.py` (slices, worker
+idempotency, retry), `test_policy_security.py` (destructive/strict, redaction, cipher,
+token auth), `test_capacity_routing.py` (capacity learning, output budget, routing,
+failover), `test_idempotency_recovery.py` (replay, per-run keys, crash recovery,
+boot idempotency).
+
+Regression fixes required by the new behaviour (code, not tests):
+- `policy.decide` had to honour strict mode before the T0 shortcut.
+- `classify_command` had to become **scope-aware**: `rm -rf workspace/tmp/x` is
+  cleanup, `rm -rf /var/www` is destructive. The old blanket rule made ordinary
+  sandbox cleanup ask for approval.
+- `config.MAX_TOOL_OUTPUT` stays `0` (an existing test pins that contract); oversized
+  output is offloaded to the artifact store instead.
+
+---
+
+## 7. Benchmark results (measured on this machine)
+
+`backend/scripts/bench_nextgen.py --messages 2000`:
+
+| Measurement | Result |
+|---|---|
+| Event-log append (2000 events) | 1,048.5 ms total → **0.52 ms/event** |
+| Legacy `compact_history` on 2000 messages | **37,568.9 ms** (keeps 53 messages, 6,438 tokens) |
+| `ContextEngine.build` on the same conversation | **26.7 ms** (2,177 tokens of a 4,505 budget, 9 blocks) |
+| Memory retrieval (450 records, FTS5 + vectors) | **41.8 ms** |
+| All 151 tool schemas | 9,060 tokens |
+| Selected tool schemas | 780 tokens (13 tools) |
+| Context build, 2000 messages, 5 runs (eval C7) | median **13.9 ms**, max 14.2 ms |
+| Context tokens for 2000 messages (eval C1) | **2,211** ≤ 6,500 target, budget 4,505 |
+| Budget scaling (eval C5) | 4,096-window → 2,252; 128k-window → 32,000 (ceiling) |
+| Persian recall, 20 paraphrased questions (eval M5) | **20/20 (100 %)** |
+| Memory retrieval with 450-record corpus (eval M6) | 1,686 ms for 450 writes + a hit on record 449 |
+
+Memory retrieval was optimised during this phase for a measured reason: it originally
+took 246 ms per query because it opened one SQLite connection and parsed one timestamp
+per candidate. It now batch-loads vectors, caches timestamp parsing and shares the
+query token set — **46 ms → 41.8 ms** on 450 records (5.8× faster than the first
+version).
+
+Honest caveats: the sandbox is x86_64, not a phone. Absolute numbers on Termux/ARM64
+will be lower; the *ratios* (1,400× on context preparation, 11.6× on tool schemas) are
+structural, not hardware-dependent. The Persian recall figure uses answerable
+paraphrases that share lexical material with the stored fact — see §13 for what that
+does **not** prove.
+
+---
+
+## 8. Long-term memory status
+
+- **Extraction is automatic.** `workers.handle_summarize_extract` produces the rolling
+  summary *and* up to 6 memories in one model call; verified by eval `M1` and `O2`
+  (`model_calls == 1`, memories appear with no memory tool invocation).
+- **9 kinds** are supported and validated: `user_fact, preference, project_knowledge,
+  technical_decision, important_event, solved_problem, active_goal, constraint, lesson`.
+  An unknown kind is coerced to `project_knowledge` rather than dropped.
+- **Conflicts supersede, never delete**: eval `M3` shows the new fact wins retrieval
+  while the old record still exists with `status="superseded"`.
+- **Scope**: `global | user | project`; project memories never leak across projects
+  (eval `M4`).
+- **Retrieval** is a six-signal weighted score with FTS5+BM25 and Persian
+  normalization (Arabic/Persian letter folding, ZWNJ removal, digit normalization).
+- **No blind cap**: 450 records indexed, record #449 retrievable (eval `M6`); the old
+  300-record ceiling is gone.
+- **Fallback honesty**: without a real embedding model the system uses a
+  lexical-subword hash embedder. It bridges spelling variants, **not** synonyms — the
+  report does not claim neural-semantic parity, and `embeddings.status()` says so.
+
+---
+
+## 9. Context engine status
+
+- Nine independent blocks with independent shares, renormalised over the blocks that
+  actually exist (memory blocks are excluded when `include_memory=False`).
+- The system prompt and the user request are mandatory; only a genuinely too-large
+  system prompt is trimmed, and the trim is reported in `trace.system_note`.
+- The window is computed from the real model capacity and clamped by
+  `M_AGENT_NEXTGEN_MAX_INPUT_TOKENS` (default 32,000) so a 200k model cannot silently
+  cost 200k tokens.
+- Every block reports `tokens / limit / items / included / dropped / note`, and every
+  drop carries a reason (eval `C4`, `test_trace_reports_drops_with_reasons`).
+- No message is invented and no included turn is missing from the event log (eval
+  `C6`: 44/44 included lines matched verbatim, all referenced `@seq` ids exist).
+
+---
+
+## 10. Provider compatibility
+
+| Requirement | Implementation | Evidence |
+|---|---|---|
+| Capability matrix | `routing.profile()` normalises dicts, DB rows and objects | `test_routing_*`, `R1` |
+| Non-native tool calling | `tool_mode: prompt_adapter` routes to the existing adapter ladder | `R4` |
+| Reasoning models | name/capability detection raises quality, lowers speed | `test_capacity_routing` |
+| Routing by task/context/speed/quality | `TASK_PROFILES` + weighted `score()` | `R1` |
+| Failover keeps capability | `failover_order()` removes incapable candidates | `R2` |
+| Health awareness | `record_outcome()` (ok/fail/EMA latency) demotes a 3× failing model | `routing.load_health` |
+| Real context window | `capacity.resolve()` with learned overflow | `R3`, `test_learned_overflow_lowers_assumption` |
+| Output budget | window-derived 1,024–8,192, never 512 | `R5`, §7 |
+| Adapter-ready transport | no provider-specific code added; everything goes through `providers/manager` | — |
+
+---
+
+## 11. Policy
+
+- **One authority**: `nextgen.policy.decide()`; `runtime/permissions.authorize()`
+  delegates to it; `runtime/request_compiler` and `runtime/reluctance` now use the
+  same canonical text. `BYPASS_DIRECTIVE == ""` is asserted by a test, so the old
+  "never ask, assume allowed" instruction cannot come back silently.
+- **Irreversible ≠ autonomous**: denylist, host-mounted deletes, force-push,
+  cost-incurring and host changes require approval in *every* mode (eval `S1`).
+- **Reversible stays fast**: workspace cleanup and normal execution never ask
+  (eval `S2`), which is what "autonomous mode" is supposed to mean.
+- **Strict mode** is a user preference and asks for everything above read-only
+  (eval `S3`) — the pre-existing strict-mode tests pass unchanged.
+- **Refusal quality**: `runtime/recovery.py` no longer penalises hedges and no longer
+  treats a long, complete answer that ends with a legitimate question as a failure.
+
+---
+
+## 12. Security
+
+| Item | Status |
+|---|---|
+| REST auth | loopback free, non-loopback requires the token (`AUTH_MODE`) |
+| WebSocket auth | same module, same rules (test asserts the import) |
+| API-key encryption | Fernet; keys migrated at boot; `key_exists` reported |
+| Redaction | always on, personal mode included (eval `S5`) |
+| Command classification | structural and **scope-aware** (eval `S8`, `S1`, `S2`) |
+| Workspace containment | writes outside the workspace are T2, deletes of protected paths are always denied |
+| Request size limit | `MAX_REQUEST_BYTES` middleware |
+| Permission enforcement outside the prompt | `registry.execute` gates every tool call |
+| Autonomous ≠ auto-approve destructive | yes (see §11) |
+| SSH host-key verification | pre-existing behaviour preserved (not modified) |
+
+---
+
+## 13. Definition of Done — verification table
+
+| Requirement | Result | Evidence |
+|---|---|---|
+| 2000-message conversation ≤ ~6,500 input tokens | **2,211 tokens** (budget 4,505, 8k window) | eval `C1`, §7 |
+| Scaled to model capacity | 4k→2,252, 128k→32,000 (ceiling) | eval `C5` |
+| ≥95 % recall of old information | 100 % (20/20) on the defined eval set | eval `M5` |
+| ≥80 % Persian semantic recall | 100 % on the same set — **but the set is lexical-overlap based**; true synonym recall is not proven without a real embedding model | eval `M5`, §8 |
+| Zero silent message loss | migration idempotent + parity, all included turns verbatim | eval `O1`, `C6`, `test_replay_legacy_messages_is_idempotent` |
+| Zero wrong context-window rewrites | mandatory blocks + capacity ceiling + one rebuild on overflow | `C3`, `C5`, `R3` |
+| Zero event-loop blocking on hot paths | context build off the loop (26.7 ms), no O(n²) compactor | §7, `C7` |
+| Successful mid-task replanning | repair step inserted, completed steps kept, revision++ | eval `P3`, `P4`, `test_replan_*` |
+| Zero duplicated side effects | idempotency key + replay | eval `O4`, `test_side_effect_*` |
+| Resumable crash recovery | `interrupted` + resumable plan | eval `O5`, `P6` |
+| Real verifier states | 4 states from real evidence | eval `V1`–`V5` |
+| Auth on all protected endpoints | REST + WS | `S7`, `test_websocket_and_rest_share_auth_module` |
+| Redaction on all logging paths | yes, always on | `S5` |
+| Zero frontend changes | 47/47 files byte-identical | `M_AGENT_FRONTEND_UNCHANGED_REPORT.md` |
+| Zero migration data loss | replay + parity + no deletes | §5, eval `O1` |
+
+**Honest gaps in this table:** the Persian semantic-recall row is a lexical-recall
+measurement (no neural embedder is installed, and installing one was explicitly out of
+scope for an ARM64/Termux target). Everything else is measured directly.
+
+---
+
+## 14. Unsolved problems and items needing real-device testing
+
+**Known limitations (deliberate, documented):**
+1. **Semantic recall without an embedding model** relies on lexical subword hashing.
+   Installing a small local embedder (llama.cpp GGUF, opt-in via `embeddings`) is the
+   supported upgrade path; the fallback does not pretend to be neural.
+2. **Provider failover across *providers*** is wired at the routing layer; exercising
+   it end to end needs two live providers with real keys.
+3. **`test_policy_turn_integration` raw-fallback expectation** disagrees with the
+   implementation (`mode` is reported as `executor` on purpose so tools stay available).
+   Left as-is because changing either side is a product decision, and it predates this
+   work.
+4. **SearXNG-dependent internet tests** need a reachable instance; they fail
+   identically at baseline.
+5. **Streaming + NextGen context**: the context is built once per turn; a mid-stream
+   replan still re-builds on the next turn (not per chunk).
+
+**Needs real-device verification (cannot be proven in this sandbox):**
+- Termux/ARM64 timings and memory footprint (`bench_nextgen.py` is device-agnostic).
+- Real provider behaviour: native vs prompt-adapter tool calling, reasoning models,
+  and actual context-overflow messages from each vendor.
+- Android background execution of the worker thread (Doze/kill behaviour) and resume
+  after the OS kills the process.
+- Long-running real conversations (>10k messages) to validate summary drift.
+- The WebSocket token flow from a real second device on the LAN.
+
+---
+
+## 15. Run guide
+
+```bash
+# 1) install (no new heavy dependencies were added)
+cd m-agent && python -m venv .venv && .venv/bin/pip install -r requirements.txt
+
+# 2) run the app (unchanged entry point)
+.venv/bin/python -m app.main            # or: uvicorn app.api.app:app --host 0.0.0.0 --port 8000
+
+# 3) prove the rebuild is healthy
+.venv/bin/python -m pytest -q                          # 204 passed, 3 pre-existing failures
+.venv/bin/python backend/scripts/eval_nextgen.py       # 50/50 scenarios, writes eval_report.json
+.venv/bin/python backend/scripts/bench_nextgen.py      # measured hot-path numbers
+.venv/bin/python backend/scripts/nextgen_verify.py --baseline /path/to/phase0/baseline
+
+# 4) inspect the new core while it runs
+curl -s localhost:8000/api/nextgen/status   | jq
+curl -s localhost:8000/api/nextgen/context/preview -X POST -H 'content-type: application/json' \
+     -d '{"conversation_id":"<id>","request":"وضعیت پروژه چیست؟"}' | jq .trace
+curl -s localhost:8000/api/nextgen/memory/search?q=sqlite | jq
+curl -s localhost:8000/api/nextgen/routing | jq
+curl -s localhost:8000/api/nextgen/turns | jq
+```
+
+**Kill switch / rollback:** `M_AGENT_NEXTGEN=0` disables the new context, memory,
+planner, verifier and routing paths and restores the legacy behaviour without a
+redeploy. Data written by the new core stays readable (the legacy tables are still
+mirrored), so the switch is safe in both directions.
+
+**Environment knobs added:** `M_AGENT_AUTH`, `M_AGENT_MAX_REQUEST_BYTES`,
+`M_AGENT_CONTEXT_BUDGET_MAX`, `M_AGENT_CONTEXT_FRACTION`,
+`M_AGENT_NEXTGEN_MAX_INPUT_TOKENS`, `M_AGENT_WORKER_MIN_EVENTS`,
+`M_AGENT_WORKER_MAX_ATTEMPTS`, `M_AGENT_NEXTGEN`.

@@ -41,10 +41,12 @@ TOOL_DEFAULTS: dict[str, dict[str, Any]] = {
     "apt-get": {"install": "DEBIAN_FRONTEND=noninteractive apt-get install -y"},
 }
 SCOPE_DEFAULT = "warn"
-# Per-artifact output token ceiling — never let a greeting ask for 65536 tokens.
+# Advisory per-artifact output ceiling. The real budget is computed from the model's
+# real output window (nextgen.capacity.output_budget); this table is only a fallback.
+# `answer` used to be 512, which silently truncated normal answers (audit F12).
 ARTIFACT_MAX_TOKENS: dict[str, int] = {
     "code": 8192, "script": 4096, "payload": 4096, "config": 4096,
-    "doc": 8192, "analysis": 4096, "deploy": 4096, "refactor": 8192, "answer": 512,
+    "doc": 8192, "analysis": 6144, "deploy": 4096, "refactor": 8192, "answer": 2048,
 }
 
 GREETING_RE = re.compile(r"(?i)^\s*(?:سلام|درود|hello|hi|hey|هی|سلامت|good (?:morning|evening))[\s!.?؟]*$")

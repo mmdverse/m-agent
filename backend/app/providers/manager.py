@@ -31,12 +31,10 @@ def _provider_timeout(adv: dict) -> int | None:
 
 def get_client(db: Session, provider: Provider) -> OpenAICompatibleClient:
     adv = _default_advanced() | (provider.advanced or {})
-    # Upgrade legacy defaults (2048 output / 8192 context) on existing providers,
-    # so deep reasoning models never run out of output tokens mid-answer.
-    if int(adv.get("max_output_tokens") or 0) <= 2048:
-        adv["max_output_tokens"] = 65536
-    if int(adv.get("context_length") or 0) <= 8192:
-        adv["context_length"] = 200000
+    # IMPORTANT (audit F2/P1): never rewrite a provider's real window. A local 8k
+    # model must stay 8k, otherwise compaction never runs and every request
+    # overflows. Capacity resolution lives in app.nextgen.capacity and treats the
+    # stored value as authoritative.
     key = deobfuscate_key(provider.api_key_enc)
     if is_agentrouter(provider.name, provider.base_url):
         return AgentRouterClient(provider.base_url, key, advanced=adv,

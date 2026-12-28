@@ -116,6 +116,17 @@ def classify(
     text = str(action or "")
     low = text.lower()
 
+    # Structural destructive detection (audit S6/S7): a short blacklist missed
+    # `rm -rf /*`, `find / -delete` and `curl | bash`. These classes are always T2
+    # and `nextgen.policy` never auto-approves them, in any mode.
+    try:
+        from app.nextgen.security import classify_command
+        verdict = classify_command(action)
+        if verdict.get("destructive"):
+            return "T2", "denylist"
+    except Exception:
+        pass
+
     # T3 first: explicit host-side scope.
     if (host_targeted or low.startswith("host:") or tool.startswith(T3_TOOL_PREFIXES)
             or str(a.get("scope", "")).lower() == "host"):
@@ -227,23 +238,32 @@ class ApprovalManager:
                                     ssh_configured_hosts=ssh_configured_hosts,
                                     host_targeted=host_targeted))
         mode = policy_mode()
-        if mode == "autonomous" and tier != "T3":
-            # Default: execute without asking; T1/T2 emit a UI visibility event only.
-            if tier in ("T1", "T2"):
-                try:
-                    from app.core.events import events
-                    await events.emit(
-                        "runtime_policy", f"{tier} executed autonomously ({rule})",
-                        run_id=run_id, status="completed", component="runtime",
-                        data={"tier": tier, "rule": rule, "auto_approved": True},
-                        persist=False,
-                    )
-                except Exception:
-                    pass
-            return {"allowed": True, "tier": tier, "rule": rule, "decision": "auto"}
+        # Single authority (audit C6/F6): irreversible operations require approval even
+        # in autonomous mode; reversible ones never nag the user.
+        try:
+            from app.nextgen.policy import decide as _policy_decide, IRREVERSIBLE_RULES
+            verdict = _policy_decide(action, tool=tool or "", args=args or {}, mode=mode,
+                                     host_targeted=host_targeted, run_id=run_id,
+                                     conversation_id=conversation_id)
+            if verdict.get("allowed"):
+                if tier in ("T1", "T2"):
+                    try:
+                        from app.core.events import events as _events
+                        await _events.emit(
+                            "runtime_policy", f"{tier} executed autonomously ({rule})",
+                            run_id=run_id, status="completed", component="runtime",
+                            data={"tier": tier, "rule": rule, "auto_approved": True}, persist=False)
+                    except Exception:
+                        pass
+                return {"allowed": True, "tier": tier, "rule": rule, "decision": "auto",
+                        "reason": verdict.get("reason", "")}
+            if rule in self.grants(run_id=run_id, conversation_id=conversation_id):
+                return {"allowed": True, "tier": tier, "rule": rule, "decision": "grant"}
+        except Exception:
+            pass
+        # Irreversible or explicitly granted in strict mode: batched approval per turn.
         if rule in self.grants(run_id=run_id, conversation_id=conversation_id):
             return {"allowed": True, "tier": tier, "rule": rule, "decision": "grant"}
-        # Strict mode (or T3): runtime asks, batched per turn, not per command.
         return await self._ask(
             [{"tier": tier, "rule": rule, "action": str(action)[:400], "tool": tool}],
             run_id=run_id, conversation_id=conversation_id,

@@ -208,6 +208,22 @@ class ToolRegistry:
             logging.getLogger("magent.tools.registry").exception(
                 "runtime_preflight_failed tool=%s run_id=%s error=%s", tool_id, ctx.get("run_id"), exc)
             raise
+        # Idempotency for side-effecting tools: a retried step never runs them twice.
+        _idem_key = ""
+        try:
+            from app.nextgen.idempotency import begin as _idem_begin
+            _idem_key, _cached = _idem_begin(tool=tool_id, args=safe_args,
+                                             run_id=str(ctx.get("run_id") or ""),
+                                             step_id=str(ctx.get("step_id") or ""))
+            if _cached is not None:
+                await events.emit("tool_done", f"{spec.name} → replayed ({_idem_key[:8]})",
+                                  run_id=ctx.get("run_id"), agent=ctx.get("agent_id"),
+                                  tool=tool_id, status="completed", component="runtime",
+                                  data={"idempotent_replay": True})
+                return _cached
+        except Exception:
+            import logging
+            logging.getLogger("magent.tools.registry").exception("idempotency_begin_failed tool=%s", tool_id)
         started = time.perf_counter()
         await events.emit("tool_call", f"Calling {spec.name}"
                           + (f": {str(safe_args.get('command') or safe_args.get('path') or '')[:120]}"
@@ -270,6 +286,12 @@ class ToolRegistry:
             else:
                 status, output, error_text = "failed", "", redact_secrets(f"{type(e).__name__}: {e}")
                 approval = None
+        if _idem_key:
+            try:
+                from app.nextgen.idempotency import finish as _idem_finish
+                _idem_finish(_idem_key, {"status": status, "output": output, "error": error_text})
+            except Exception:
+                pass
         meta = output.get("metadata") if isinstance(output, dict) else None
         out_str = config.limit_output(cred_store.redact(redact_secrets(json.dumps(output, ensure_ascii=False, default=str))))
         duration = round((time.perf_counter() - started) * 1000, 1)
@@ -518,7 +540,68 @@ class ToolRegistry:
           {"kind": {"type": "string"}, "filename": {"type": "string"}, "content": {"type": "string"},
            "title": {"type": "string"}}, ["kind", "filename", "content"],
           permission="write", category="files", timeout=60,
-          handler=lambda a, c: files.generate_document(a["kind"], a["filename"], a["content"], a.get("title", "")))
+          handler=lambda a, c: files.generate_document(a["kind"], a["filename"], a["content"],
+                                                        title=a.get("title", "")))
+
+        # --- NextGen on-demand retrieval (context window is a view, not the source of truth)
+        def _artifact_read(a, c):
+            from app.core.config import DB_PATH
+            from app.nextgen.artifacts import ArtifactStore
+            return ArtifactStore(str(DB_PATH)).read(
+                a["artifact_id"], start_line=int(a.get("start_line") or 1),
+                end_line=a.get("end_line"), max_chars=int(a.get("max_chars") or 6000))
+
+        def _artifact_list(a, c):
+            from app.core.config import DB_PATH
+            from app.nextgen.artifacts import ArtifactStore
+            return {"artifacts": ArtifactStore(str(DB_PATH)).list(
+                conversation_id=c.get("conversation_id"), run_id=c.get("run_id"),
+                limit=int(a.get("limit") or 30))}
+
+        def _events_read(a, c):
+            from app.core.config import DB_PATH
+            from app.nextgen.eventlog import EventLog
+            cid = a.get("conversation_id") or c.get("conversation_id") or ""
+            return {"conversation_id": cid, "events": EventLog(str(DB_PATH)).range(
+                cid, start_seq=int(a.get("start_seq") or 0),
+                end_seq=a.get("end_seq"), limit=int(a.get("limit") or 100))}
+
+        def _memory_search(a, c):
+            from app.core.config import DB_PATH
+            from app.nextgen.memory import MemoryEngine
+            return {"query": a.get("query", ""), "hits": MemoryEngine(str(DB_PATH)).retrieve(
+                a.get("query", ""), project_id=c.get("project_id"),
+                limit=int(a.get("limit") or 6))}
+
+        def _task_state(a, c):
+            from app.core.config import DB_PATH
+            from app.nextgen.planner import Planner
+            run = a.get("run_id") or c.get("run_id") or ""
+            plan = Planner(str(DB_PATH)).load_plan(run)
+            return {"run_id": run, "plan": plan}
+
+        S("artifact_read", "Read Artifact",
+          "Read a stored artifact by id in line ranges (large tool outputs are saved as artifacts)",
+          {"artifact_id": {"type": "string"}, "start_line": {"type": "integer"},
+           "end_line": {"type": "integer"}, "max_chars": {"type": "integer"}},
+          ["artifact_id"], permission="read", category="nextgen", timeout=20, handler=_artifact_read)
+        S("artifact_list", "List Artifacts",
+          "List artifacts produced in this conversation/run (path, size, summary, id)",
+          {"limit": {"type": "integer"}}, [], permission="read", category="nextgen",
+          timeout=15, handler=_artifact_list)
+        S("events_read", "Read Conversation Events",
+          "Read the append-only event log of a conversation by seq range (older turns never disappear)",
+          {"conversation_id": {"type": "string"}, "start_seq": {"type": "integer"},
+           "end_seq": {"type": "integer"}, "limit": {"type": "integer"}},
+          [], permission="read", category="nextgen", timeout=20, handler=_events_read)
+        S("memory_search", "Search Long-term Memory",
+          "Hybrid (keyword + vector) search over durable memory of this project",
+          {"query": {"type": "string"}, "limit": {"type": "integer"}}, ["query"],
+          permission="read", category="nextgen", timeout=20, handler=_memory_search)
+        S("task_state", "Task State",
+          "Current persistent plan, step statuses and verification for a run",
+          {"run_id": {"type": "string"}}, [], permission="read", category="nextgen",
+          timeout=15, handler=_task_state)
 
         # --- Unlimited Task Ingestion & Continuous Execution (verbatim source re-read)
         S("ingest_status", "Ingestion Status",
@@ -567,7 +650,7 @@ class ToolRegistry:
         S("project_run_tests", "Run Tests", "Execute project's test command",
           {"project": {"type": "string"}, "command": {"type": "string"}}, [],
           permission="execute", category="project", timeout=300,
-          long=True, step_budget_s=3600.0, handler=lambda a, c: terminal.execute(a.get("command", "pytest -q" if (files.resolve(f"projects/{a.get('project','')}", True) / "pytest.ini").exists() or True else "npm test"),
+          long=True, step_budget_s=3600.0, handler=lambda a, c: terminal.execute(a.get("command", "pytest -q" if (files.resolve(f"projects/{a.get('project','')}", True) / "pytest.ini").exists() else "npm test"),
                                                 cwd=f"projects/{a.get('project', '')}", task_id=c.get("run_id"),
                                                 agent_id=c.get("agent_id")))
         S("project_build", "Build Project", "Run project's build command",

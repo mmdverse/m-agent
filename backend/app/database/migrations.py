@@ -12,6 +12,7 @@ MIGRATIONS = [
     (4, "capability_indexes", "Indexes for deployments and media assets"),
     (5, "core_brain", "Per-model system prompt overlay, decision and evaluation records"),
     (6, "internet_gateway", "Saved web sources, citations and integrity checksums"),
+    (7, "nextgen_core", "Event log, memory engine, artifacts, plans, traces, policy audit"),
 ]
 
 
@@ -30,6 +31,13 @@ def init_db() -> dict:
                 _ensure_columns()
             db.add(SchemaMigration(version=version, name=name))
             db.commit()
+            if name == "nextgen_core":
+                try:
+                    from app.nextgen import store as _ng_store
+                    _ng = _ng_store.init(DB_PATH)
+                    result.append("nextgen_core:" + ("ok" if _ng.get("ok") else "failed"))
+                except Exception as e:  # visible, never silent
+                    result.append(f"nextgen_core_error:{type(e).__name__}")
             result.append(name)
     return {"created_or_applied": result, "db_path": str(DB_PATH), "tables": len(inspect(engine).get_table_names())}
 

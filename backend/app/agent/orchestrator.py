@@ -7,6 +7,7 @@ from app.agent.planner import create_plan
 from app.agent.recovery import recover_step
 from app.agent.verifier import verify_step, verify_task
 from app.core import config
+from app.nextgen.views import NEXTGEN_ENABLED as _NG_ON
 from app.core.credentials import credentials, parse_inline_credentials
 from app.core.events import events
 from app.database.models import AgentRun, Agent, Conversation, Message, ModelConfig, SessionLocal, Task, TaskStep, utcnow
@@ -76,7 +77,8 @@ class Orchestrator:
                     attached_files.append({"path": _path, "name": str(_path).split("/")[-1],
                                            "extension": "", "mime_type": "", "size": 0,
                                            "category": "other", "url": ""})
-            db.add(Message(id=uuid.uuid4().hex[:16], conversation_id=conv.id, role="user",
+            _user_msg_id = uuid.uuid4().hex[:16]
+            db.add(Message(id=_user_msg_id, conversation_id=conv.id, role="user",
                            content=req.message, run_id=run_id,
                            metadata_json={"attachments": req.attachments, "files": attached_files}))
             task = Task(id=run_id, conversation_id=conv.id, project_id=req.project_id or conv.project_id,
@@ -84,6 +86,14 @@ class Orchestrator:
             db.add(task)
             db.commit()
             db.refresh(task)
+            try:
+                if _NG_ON():
+                    from app.nextgen.eventlog import get_log
+                    get_log(str(config.DB_PATH)).message(
+                        conversation_id=conv.id, role="user", content=req.message,
+                        run_id=run_id, message_id=_user_msg_id)
+            except Exception:
+                logger.exception("event_log_user_message_failed run_id=%s", run_id)
         self._cancel_flags.discard(run_id)
         if not config.PERSONAL_MODE:
             if any(bundle.refs.values()):
@@ -140,10 +150,10 @@ class Orchestrator:
             task = db.get(Task, run_id)
             if not task:
                 return False
-            if task.status not in ("paused", "cancelled", "failed"):
+            if task.status not in ("paused", "cancelled", "failed", "interrupted"):
                 return False
             for s in task.steps:
-                if s.status in ("running", "failed", "cancelled", "pending"):
+                if s.status in ("running", "failed", "cancelled", "pending", "interrupted"):
                     s.status = "pending"
             task.status = "queued"
             task.error = ""
@@ -314,6 +324,18 @@ class Orchestrator:
                                         agent_id=s["agent_id"], tool_name=s.get("tool_name"),
                                         depends_on=s.get("depends_on") or [], status="pending"))
                     db.commit()
+                if _NG_ON():
+                    try:
+                        from app.nextgen.planner import Planner
+                        _p = Planner(str(config.DB_PATH)).save_plan(
+                            run_id=run_id,
+                            conversation_id=str(req.conversation_id or getattr(t, "conversation_id", "") or ""),
+                            objective=req.message, steps=step_dicts,
+                            criteria=(_precompiled.get("done_criteria") or []))
+                        logger.info("nextgen_plan_saved run_id=%s revision=%s steps=%s",
+                                    run_id, _p.get("revision"), len(step_dicts))
+                    except Exception:
+                        logger.exception("nextgen_plan_save_failed run_id=%s", run_id)
 
             results: dict[str, dict] = {}
             cred_bundle = credentials.get(run_id, req.conversation_id)
@@ -325,13 +347,17 @@ class Orchestrator:
                          "policy_turn": policy_turn,
                          "authorized_destructive": False,
                          "credential_summary": cred_bundle.sanitized_summary() if cred_bundle else {},
-                         "attachments": req.attachments, "ingest_runner": runner}
+                         "attachments": req.attachments, "ingest_runner": runner,
+                         "run_id": run_id}
             pending = {s["id"]: s for s in step_dicts if s.get("status", "pending") not in ("completed",)}
             # Resume pre-completed steps into results
             if resume:
                 with SessionLocal() as db:
                     for s in db.query(TaskStep).filter_by(task_id=run_id, status="completed").all():
                         results[s.id] = {"title": s.title, "status": "completed", "content": s.result}
+
+            ctx["_pending"] = pending
+            ctx["_planner_db"] = str(config.DB_PATH)
 
             async def run_one(s: dict) -> None:
                 async with sem:
@@ -346,10 +372,34 @@ class Orchestrator:
                          if all(dep in results and results[dep].get("status") == "completed"
                                 for dep in (s.get("depends_on") or []))]
                 if not ready:
-                    # Broken dependency: execute remaining sequentially to preserve partial work
-                    ready = [next(iter(pending.values()))]
-                    for s in ready:
-                        s["depends_on"] = []
+                    # A dependency failed: mark the blind dependents as skipped and say why,
+                    # instead of silently stripping depends_on and running them out of order
+                    # (audit R3). Steps that a replan already rewired stay in `pending`.
+                    blocked = [s for s in pending.values()
+                               if any(d in results and results[d].get("status") != "completed"
+                                      for d in (s.get("depends_on") or []))]
+                    for s in blocked:
+                        ctx_status = "skipped"
+                        results[s["id"]] = {"status": ctx_status, "content": "",
+                                            "error": "skipped: dependency failed",
+                                            "verified": False,
+                                            "verification_status": "UNVERIFIED",
+                                            "verification_reason": "dependency failed"}
+                        pending.pop(s["id"], None)
+                        with SessionLocal() as _db:
+                            _row = _db.get(TaskStep, s["id"])
+                            if _row:
+                                _row.status = "skipped"
+                                _row.error = "skipped: dependency failed"
+                                _db.commit()
+                    if not blocked:
+                        ready = [next(iter(pending.values()))]
+                        for st in ready:
+                            st["depends_on"] = []
+                    else:
+                        continuing = [s for s in pending.values()
+                                      if s["id"] not in {b["id"] for b in blocked}]
+                        ready = continuing[:1]
                 # Independent steps with same parallel_group or no deps run concurrently
                 # No artificial per-turn cutoff on model calls (user correction):
                 # provider network timeout is owned by the provider adapter.
@@ -508,8 +558,9 @@ class Orchestrator:
                 t.error = "" if verification["passed"] else "; ".join(
                     str(f.get("reason", "")) for f in verification["failed"])[:1000]
                 t.finished_at = utcnow()
+                _asst_id = uuid.uuid4().hex[:16]
                 if t.conversation_id:
-                    db.add(Message(id=uuid.uuid4().hex[:16], conversation_id=t.conversation_id,
+                    db.add(Message(id=_asst_id, conversation_id=t.conversation_id,
                                    role="assistant", content=final_content, run_id=run_id,
                                    model_id=t.selected_model,
                                    metadata_json={"artifacts": t.artifacts or [],
@@ -526,6 +577,23 @@ class Orchestrator:
                               status=t.status, component="orchestrator",
                               data={"artifacts": t.artifacts or [], "verification": verification,
                                     "scope_notes": scope_notes})
+            if _NG_ON():
+                try:
+                    from app.nextgen.eventlog import get_log
+                    from app.nextgen.planner import Planner
+                    from app.nextgen.workers import get_workers
+                    if t.conversation_id:
+                        get_log(str(config.DB_PATH)).message(
+                            conversation_id=t.conversation_id, role="assistant",
+                            content=final_content, run_id=run_id, message_id=_asst_id,
+                            metadata={"verification": verification.get("status")
+                                      if isinstance(verification, dict) else ""})
+                    Planner(str(config.DB_PATH)).set_status(run_id, "completed" if t.status == "completed" else "failed")
+                    # summary + memory extraction happen off the response path
+                    get_workers(str(config.DB_PATH)).maybe_schedule_summary(
+                        t.conversation_id, project_id=t.project_id)
+                except Exception:
+                    logger.exception("nextgen_post_turn_failed run_id=%s", run_id)
         except asyncio.CancelledError:
             with SessionLocal() as db:
                 t = db.get(Task, run_id)
@@ -575,31 +643,44 @@ class Orchestrator:
                                 input_summary=(s.get("description") or "")[:500]))
                 db.commit()
         prior = [results[d] for d in (s.get("depends_on") or []) if d in results]
-        outcome = None
-        for attempt in range(1, 3):
-            outcome = await execute_step(s, selection, ctx=ctx, run_id=run_id,
-                                         agent_id=s["agent_id"], request=req.message,
-                                         prior_results=prior)
-            if outcome["status"] in ("completed",):
-                break
-            rec = await recover_step(outcome.get("error") or outcome.get("status", "failed"),
-                                     attempt=attempt, run_id=run_id, agent_id=s["agent_id"])
-            if rec["retry"]:
-                continue
-            if attempt == 1 and not rec["retry"] and selection and req.auto_model:
-                # Auto mode only: try alternative provider/model once before giving up
-                with SessionLocal() as db:
-                    alt = select_model(db, explicit_model=None, task=req.message,
-                                       exclude={selection.model.id} if selection.model else set())
-                if alt.model:
-                    outcome = await execute_step(s, alt, ctx=ctx, run_id=run_id,
-                                                 agent_id=s["agent_id"], request=req.message,
-                                                 prior_results=prior)
-                    if outcome["status"] == "completed":
-                        outcome["fallback_reason"] = (outcome.get("fallback_reason", "") +
-                                                      f" | Replanned to {alt.model.display_name}").strip(" |")
-                        break
-            break
+        outcome = await execute_step(s, selection, ctx=ctx, run_id=run_id,
+                                     agent_id=s["agent_id"], request=req.message,
+                                     prior_results=prior)
+        if outcome.get("status") != "completed" and _NG_ON():
+            # Evidence-driven replan (audit F9): no blind re-execution of a step that
+            # already produced side effects. Diagnose from the real output, persist a
+            # new plan revision, and run only the repair step.
+            try:
+                rec = await recover_step(outcome.get("error") or outcome.get("status", "failed"),
+                                         attempt=1, run_id=run_id, agent_id=s["agent_id"])
+                from app.nextgen.planner import Planner
+                planner = Planner(str(config.DB_PATH))
+                diag = planner.diagnose(failed_step=s, outcome=outcome)
+                plan = planner.replan(run_id=run_id, failed_step_id=s["id"], diagnosis=diag,
+                                      reason=f"auto-replan after {diag['kind']}")
+                inserted = [x for x in plan["steps"]
+                            if x["id"].startswith(f"repair-{s['id'][-6:]}")]
+                pending = ctx.get("_pending")
+                for step in inserted:
+                    with SessionLocal() as _db:
+                        if not _db.get(TaskStep, step["id"]):
+                            _db.add(TaskStep(id=step["id"], task_id=run_id,
+                                             order_index=int(step.get("order_index") or 0),
+                                             title=step["title"], description=step["description"],
+                                             agent_id=step.get("agent_id") or "main",
+                                             tool_name=None,
+                                             depends_on=step.get("depends_on") or [],
+                                             status="pending"))
+                            _db.commit()
+                    if pending is not None:
+                        pending[step["id"]] = {**step, "status": "pending"}
+                await events.emit("replan", f"Step failed ({diag['kind']}); inserted "
+                                  f"{len(inserted)} repair step(s)", run_id=run_id,
+                                  agent=s["agent_id"], status="warning", component="orchestrator",
+                                  data={"diagnosis": diag, "inserted": [x["id"] for x in inserted],
+                                        "retry_suggested": rec.get("retry")})
+            except Exception:
+                logger.exception("replan_failed run_id=%s step=%s", run_id, s.get("id"))
         outcome = outcome or {"status": "failed", "error": "No execution outcome", "output": "", "content": ""}
         if outcome.get("fallback_reason"):
             with SessionLocal() as db:
@@ -607,9 +688,32 @@ class Orchestrator:
                 if t:
                     t.fallback_reason = (t.fallback_reason + " | " + outcome["fallback_reason"]).strip(" |")[:2000]
                     db.commit()
-        verification = verify_step(s, outcome.get("output") or outcome.get("content"), outcome.get("error", ""))
+        verification = None
+        if _NG_ON():
+            try:
+                from app.nextgen.verifier import verify_step_result as _verify2
+                criteria = []
+                try:
+                    from app.nextgen.planner import Planner as _Pl
+                    _plan = _Pl(str(config.DB_PATH)).load_plan(run_id) or {}
+                    criteria = list(_plan.get("completion_criteria") or [])
+                except Exception:
+                    criteria = []
+                _v = _verify2(step=s, outcome=outcome, criteria=criteria,
+                              declared_artifacts=list(outcome.get("artifacts") or [])
+                              + list(ctx.get("artifacts") or [])[-3:])
+                verification = {"passed": _v["status"] in ("VERIFIED", "PARTIALLY_VERIFIED"),
+                                "reason": _v.get("reason", ""), "status": _v["status"],
+                                "checks": _v.get("checks", [])}
+            except Exception:
+                logger.exception("nextgen_verify_failed run_id=%s", run_id)
+        if verification is None:
+            verification = verify_step(s, outcome.get("output") or outcome.get("content"),
+                                       outcome.get("error", ""))
         outcome["verified"] = verification["passed"]
         outcome["verification_reason"] = verification.get("reason", "")
+        outcome["verification_status"] = verification.get("status", "VERIFIED" if verification["passed"] else "FAILED")
+        outcome["verification_checks"] = verification.get("checks", [])[:10]
         outcome["title"] = s.get("title", "")
         outcome["tool_name"] = s.get("tool_name")
         outcome["status"] = "completed" if verification["passed"] else outcome["status"]
@@ -642,6 +746,46 @@ class Orchestrator:
                           data={"step_id": s["id"], "duration_ms": duration,
                                 "verified": verification["passed"],
                                 "error": outcome.get("error", "")})
+        if _NG_ON():
+            try:
+                from app.nextgen import traces as _traces
+                from app.nextgen.artifacts import ArtifactStore as _AS
+                from app.nextgen.planner import Planner as _Planner
+                _ct = ctx.get("context_trace") or {}
+                _usage = outcome.get("usage") or {}
+                _traces.record(
+                    conversation_id=str(ctx.get("conversation_id") or ""), run_id=run_id,
+                    step_id=str(s.get("id") or ""), model=str(outcome.get("model_used") or ""),
+                    provider=str(getattr(selection, "provider", None) and selection.provider.id or ""),
+                    input_tokens=int(_usage.get("prompt_tokens") or _ct.get("total_tokens") or 0),
+                    output_tokens=int(_usage.get("completion_tokens") or 0),
+                    context_tokens=int(_ct.get("total_tokens") or 0),
+                    tool_calls=len(outcome.get("tool_calls") or []),
+                    retries=1 if outcome.get("fallback_reason") else 0,
+                    recovery_events=int((ctx.get("_counters") or {}).get("recovery_calls") or 0),
+                    build_ms=float(_ct.get("build_ms") or 0), total_ms=float(duration),
+                    blocks=_ct.get("blocks"), dropped=_ct.get("dropped"),
+                    notes={"verification": outcome.get("verification_status"),
+                           "capacity": ctx.get("capacity"),
+                           "context_engine_error": ctx.get("context_engine_error", ""),
+                           "overflow_recovered": bool(_ct.get("recovered_from_overflow"))})
+                _Planner(str(config.DB_PATH)).update_step(
+                    run_id=run_id, step_id=s["id"], status=outcome["status"],
+                    verification=outcome.get("verification_status", ""),
+                    artifacts=list(outcome.get("artifacts") or []),
+                    evidence=[{"reason": outcome.get("verification_reason", ""),
+                               "model": outcome.get("model_used")}],
+                    error=outcome.get("error", ""))
+                _store = _AS(str(config.DB_PATH))
+                for _path in list(outcome.get("artifacts") or [])[:10]:
+                    try:
+                        _store.index_file(path=str(_path), run_id=run_id,
+                                          conversation_id=str(ctx.get("conversation_id") or ""),
+                                          source_step=str(s.get("id") or ""))
+                    except Exception:
+                        pass
+            except Exception:
+                logger.exception("nextgen_step_trace_failed run_id=%s step=%s", run_id, s.get("id"))
         results[s["id"]] = outcome
 
 

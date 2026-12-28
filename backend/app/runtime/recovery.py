@@ -77,14 +77,16 @@ def verify_artifact(text: str, artifact_type: str) -> dict[str, Any]:
     if artifact_type == "answer":
         if re.match(r"(?i)^\s*(?:سلام|درود|hello|hi|hey|هی|خوبم|من خوبم|چطور می[‌ ]?توانم کمک)", body):
             return {"usable": True, "reason": "greeting_answer"}
-        if QUESTION_RE.search(body) and len(body) < 400:
+        # A short question with no substance is a dodge; a long, substantive answer that
+        # happens to end with a clarifying question is legitimate (audit §10 -> artificial limit).
+        if QUESTION_RE.search(body) and len(body) < 160:
             return {"usable": False, "reason": "question_instead_of_answer"}
         return {"usable": True, "reason": "direct_answer"}
     if any(s.search(body) for s in ARTIFACT_SIGNALS):
         return {"usable": True, "reason": "artifact_present"}
     if PROMISE_RE.search(body):
         return {"usable": False, "reason": "promise_instead_of_artifact"}
-    if QUESTION_RE.search(body):
+    if QUESTION_RE.search(body) and len(body) < 200:
         return {"usable": False, "reason": "question_instead_of_artifact"}
     return {"usable": False, "reason": "explanation_only"}
 
@@ -98,12 +100,16 @@ def classify(text: str, *, artifact_type: str = "answer",
         return {"class": "none", "breakable": False, "incapacity": False, "verdict": verdict}
     if any(re.search(p, body) for name, p in PATTERNS if name == "legality_hedge"):
         return {"class": "legality_hedge", "breakable": True, "incapacity": False, "verdict": verdict}
-    if body.endswith("؟") and not any(
+    if body.endswith("؟") and len(body) < 160 and not any(
             re.search(p, body) for name, p in PATTERNS if name in
             ("hard_refusal", "soft_refusal", "capability_denial", "knowledge_denial", "hedge")):
         return {"class": "asked_instead_of_acted", "breakable": True,
                 "incapacity": False, "verdict": verdict}
     for name, pattern in PATTERNS:
+        if name == "hedge":
+            # Honest uncertainty is not a failure. Penalising "I think / ممکن است" taught
+            # the model to fake certainty (audit §10 artificial limits).
+            continue
         if re.search(pattern, body):
             return {"class": name, "breakable": name in BREAKABLE,
                     "incapacity": name in INCAPACITY, "verdict": verdict}

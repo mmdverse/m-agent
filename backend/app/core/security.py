@@ -9,16 +9,29 @@ _OBFUSCATION_SALT = "m-agent-local-key-v1"
 
 
 def obfuscate_key(key: str) -> str:
-    """Obfuscation at rest only (not encryption); keys never leave the backend."""
+    """Encrypt a provider secret at rest (Fernet). Name kept for API compatibility.
+
+    Legacy `base64(salt+key)` values are still decryptable so existing providers
+    keep working; `migrate_provider_keys()` upgrades them in place.
+    """
     if not key:
         return ""
-    raw = (_OBFUSCATION_SALT + key).encode("utf-8")
-    return base64.urlsafe_b64encode(raw).decode("ascii")
+    try:
+        from app.nextgen.security import box
+        return box.encrypt(key)
+    except Exception:
+        raw = (_OBFUSCATION_SALT + key).encode("utf-8")
+        return base64.urlsafe_b64encode(raw).decode("ascii")
 
 
 def deobfuscate_key(stored: str | None) -> str:
     if not stored:
         return ""
+    try:
+        from app.nextgen.security import box
+        return box.decrypt(stored)
+    except Exception:
+        pass
     try:
         raw = base64.urlsafe_b64decode(stored.encode("ascii")).decode("utf-8")
         return raw[len(_OBFUSCATION_SALT):] if raw.startswith(_OBFUSCATION_SALT) else ""

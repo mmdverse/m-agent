@@ -90,7 +90,14 @@ TEMP_DIR = WORKSPACE_DIR / "temp"
 MAX_CONCURRENCY = max(1, min(8, _env_int("M_AGENT_MAX_CONCURRENCY", 3)))
 DEFAULT_TIMEOUT = _env_int("M_AGENT_DEFAULT_TIMEOUT", 30)
 RUNTIME_TOOL_TIMEOUT = _env_int("M_AGENT_RUNTIME_TOOL_TIMEOUT", 3600)
-MAX_TOOL_OUTPUT = _env_int("M_AGENT_MAX_TOOL_OUTPUT", 0)  # 0 = unlimited; budget-managed upstream
+# 0 keeps the historical "no fixed cap" contract; oversized payloads are handed to the
+# artifact store (a pointer goes into the prompt) instead of being silently truncated.
+MAX_TOOL_OUTPUT = _env_int("M_AGENT_MAX_TOOL_OUTPUT", 0)
+MAX_REQUEST_BYTES = _env_int("M_AGENT_MAX_REQUEST_BYTES", 32 * 1024 * 1024)
+AUTH_MODE = os.getenv("M_AGENT_AUTH", "loopback").strip().lower() or "loopback"
+CONTEXT_BUDGET_MAX = _env_int("M_AGENT_CONTEXT_BUDGET_MAX", 12000)
+CONTEXT_FRACTION = float(os.getenv("M_AGENT_CONTEXT_FRACTION", "0.55") or 0.55)
+NEXTGEN_ENABLED = _env_bool("M_AGENT_NEXTGEN", True)
 
 
 def limit_output(text: str, *, tail: bool = False) -> str:
@@ -140,9 +147,13 @@ SECRET_ENV_KEYS = {
 
 
 def redact_secrets(text: str) -> str:
-    """Best-effort scrubbing of credentials (disabled in personal mode)."""
-    if PERSONAL_MODE:
-        return text or ""
+    """Scrub credentials in every log/DB path. PERSONAL_MODE no longer disables it:
+    a leaked key on a phone backup is still a leaked key (audit S4/S5)."""
+    try:
+        from app.nextgen.security import redact as _redact
+        return _redact(text)
+    except Exception:
+        pass
     import re
     out = text or ""
     patterns = [

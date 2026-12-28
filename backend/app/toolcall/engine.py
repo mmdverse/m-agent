@@ -92,9 +92,23 @@ class UniversalToolCallingEngine:
                 f = d / (call.id.replace(":", "_") + ".txt")
                 f.write_text(full, encoding="utf-8")
                 out_file, truncated = str(f), True
+                artifact_id = ""
+                try:  # register a real artifact so the model can page through it
+                    from app.nextgen.artifacts import ArtifactStore
+                    rec = ArtifactStore(str(config.DB_PATH)).index_file(
+                        path=str(f), run_id=str(req.run_id or ""),
+                        conversation_id=str((req.ctx or {}).get("conversation_id") or ""),
+                        tool=call.name, source_step=str((req.ctx or {}).get("step_id") or ""),
+                        summary=f"{call.name} output")
+                    artifact_id = rec["artifact_id"]
+                except Exception:
+                    artifact_id = ""
+                pointer = (f"artifact_read(artifact_id='{artifact_id}', start_line=1, end_line=200)"
+                           if artifact_id else f"file_read(path='{f}')")
                 excerpt = (full[:cap] +
                            f"\n…[full verbatim output ({len(full)} chars, {len(full.splitlines())} lines) "
-                           f"saved to {f}; read with file_read_lines(start_line, end_line)]")
+                           f"saved as {'artifact ' + artifact_id if artifact_id else f}; read the rest with "
+                           f"{pointer}]")
             return ToolExecution(
                 call_id=call.id, tool_name=call.name, arguments=call.arguments,
                 status=res.get("status", "failed"), output=excerpt,
