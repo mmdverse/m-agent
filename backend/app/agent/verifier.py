@@ -12,7 +12,8 @@ def verify_step(step: dict, output: dict | str | None, error: str = "") -> dict:
         if not isinstance(output, dict):
             return {"passed": False, "reason": "Tool step returned no structured evidence"}
         status = output.get("status")
-        if status in ("failed", "denied", "timeout", "error"):
+        if status in ("failed", "denied", "timeout", "error", "cancelled",
+                      "approval_required", "stalled_reported", "starting", "running"):
             return {"passed": False, "reason": output.get("error") or f"Tool status={status}"}
         if output.get("execution_id") and status == "completed":
             return {"passed": True, "reason": f"Verified tool execution {output['execution_id']}"}

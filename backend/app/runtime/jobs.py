@@ -348,6 +348,18 @@ class JobManager:
         job = self._jobs.get(job_id)
         return job.snapshot(after_offset=after_offset) if job else None
 
+    async def wait(self, job_id: str) -> dict | None:
+        """Wait for a job and return its final snapshot without killing it.
+
+        ``asyncio.wait`` does not cancel the job task when the waiting tool
+        call is cancelled, so a disconnected UI cannot strand a running job.
+        """
+        task = self._tasks.get(job_id)
+        if task is not None:
+            await asyncio.wait({task})
+        job = self.get(job_id)
+        return job.snapshot() if job else None
+
     def list(self) -> list[dict]:
         return [j.snapshot(include_output=False) for j in self._jobs.values()]
 

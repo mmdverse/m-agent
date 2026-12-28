@@ -69,6 +69,9 @@ class UniversalToolCallingEngine:
             ctx = dict(req.ctx)
             ctx.setdefault("run_id", req.run_id)
             ctx.setdefault("agent_id", req.agent_id)
+            # Tool-call turns are synchronous from the model's perspective:
+            # wait for terminal jobs instead of returning an unfinished handle.
+            ctx["wait_for_background"] = True
             try:
                 res = await self.registry.execute(call.name, call.arguments, ctx=ctx)
             except Exception as e:

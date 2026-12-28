@@ -257,3 +257,27 @@ async def test_background_job_reattach_and_stream(workspace):
     assert "JOB_MARKER" in text and "JOB_DONE" in text
     job = jobs.status(jid)
     assert job["status"] == "completed" and job["exit_code"] == 0
+
+
+@pytest.mark.asyncio
+async def test_registry_waits_for_auto_background_terminal_result(workspace, monkeypatch):
+    """A model tool call must not return success before the command finishes."""
+    from app.runtime import jobs as jobs_module
+    from app.tools.registry import registry
+
+    monkeypatch.setattr(jobs_module, "JOB_LOG_DIR", workspace / "job-logs")
+    monkeypatch.setattr(config, "RUNTIME_AUTO_BACKGROUND_S", 60)
+    result = await registry.execute("terminal_execute", {
+        "command": "printf 'REGISTRY_JOB_OK\\n'; sleep 1; printf 'REGISTRY_JOB_DONE\\n'",
+        "timeout": 120,
+    }, ctx={
+        "run_id": "registry-background-wait",
+        "agent_id": "terminal",
+        "wait_for_background": True,
+    })
+
+    assert result["status"] == "completed"
+    assert result["output"]["status"] == "completed"
+    assert result["output"]["exit_code"] == 0
+    assert "REGISTRY_JOB_OK" in result["output"]["output"]
+    assert "REGISTRY_JOB_DONE" in result["output"]["output"]

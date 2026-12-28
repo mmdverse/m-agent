@@ -31,6 +31,32 @@ async def _resolve_tool_value(value: Any) -> Any:
     return value
 
 
+async def _resolve_background_job(value: Any, *, wait: bool) -> Any:
+    """Attach the real job snapshot to a terminal background result.
+
+    Agent tool calls opt into ``wait`` so the model receives the command's final
+    output instead of a running handle.  Other callers get the current snapshot
+    and can poll the returned ``job_id`` themselves.
+    """
+    if not isinstance(value, dict) or not value.get("job_id"):
+        return value
+    from app.runtime.jobs import jobs
+
+    job_id = str(value["job_id"])
+    final = await jobs.wait(job_id) if wait else jobs.status(job_id)
+    if final is None:
+        raise RuntimeError(f"Background job {job_id} is unavailable")
+    if wait and final.get("status") in {"starting", "running"}:
+        raise RuntimeError(f"Background job {job_id} did not finish")
+    merged = {**value, **final}
+    merged["execution_id"] = value.get("execution_id")
+    merged["background"] = True
+    merged["error"] = final.get("error") or value.get("error") or ""
+    if final.get("finished_at") and not merged.get("end_time"):
+        merged["end_time"] = utcnow()
+    return merged
+
+
 @dataclass
 class ToolSpec:
     id: str
@@ -197,7 +223,18 @@ class ToolRegistry:
             # Explicit opt-in via M_AGENT_ENFORCE_TOOL_TIMEOUT=1 keeps advisory spec.timeout active.
             enforce = os.getenv("M_AGENT_ENFORCE_TOOL_TIMEOUT", "0") == "1"
             tool_timeout = int(spec.timeout or 0) if enforce else 0
-            resolution = _resolve_tool_value(result_or_coro)
+
+            async def _resolve_result() -> Any:
+                value = await _resolve_tool_value(result_or_coro)
+                if spec.id == "terminal_execute":
+                    value = await _resolve_background_job(
+                        value, wait=bool(ctx.get("wait_for_background")))
+                return value
+
+            # The optional timeout covers both handler execution and waiting for
+            # a background job's final snapshot.  JobManager.wait does not cancel
+            # the underlying job when this waiter is cancelled.
+            resolution = _resolve_result()
             raw = await (asyncio.wait_for(resolution, timeout=tool_timeout)
                          if tool_timeout > 0 else resolution)
             output = raw if isinstance(raw, (dict, list, str, int, float, bool, type(None))) else str(raw)
@@ -207,7 +244,8 @@ class ToolRegistry:
             # reported to the model as a successful tool call with an empty error.
             if isinstance(raw, dict):
                 raw_status = str(raw.get("status") or "").lower()
-                if raw_status in {"failed", "error", "timeout", "denied", "cancelled", "approval_required"}:
+                if raw_status in {"failed", "error", "timeout", "denied", "cancelled",
+                                  "approval_required", "stalled_reported"}:
                     status = raw_status
                     detail = raw.get("error") or raw.get("message") or raw.get("output") or ""
                     if not isinstance(detail, str):
@@ -217,8 +255,12 @@ class ToolRegistry:
                         error_text = f"Tool returned status '{raw_status}'"
                     if raw.get("exit_code") not in (None, 0) and "exit" not in error_text.lower():
                         error_text = f"{error_text} (exit code {raw.get('exit_code')})"
-                # A running background job was successfully started.  Keep the
-                # outer call completed; the job itself remains inspectable via its id.
+                elif raw_status in {"starting", "running"}:
+                    # Never turn an unfinished job into a successful tool result.
+                    # Agent callers wait for the final snapshot; API callers can
+                    # poll the returned job_id.
+                    status = raw_status
+                    error_text = f"Background job {raw.get('job_id') or ''} is still running"
         except asyncio.TimeoutError:
             status, output, error_text = "timeout", "", f"Tool exceeded {spec.timeout}s timeout"
         except Exception as e:

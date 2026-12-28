@@ -297,7 +297,10 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
         args = _infer_args(tool_name, plan_args, step.get("description", ""), request)
         args = _infer_expansion_args(tool_name, args, step.get("description", ""), ctx, request)
         args = _inject_prior_args(tool_name, args, prior_results)
-        res = await tool_registry.execute(tool_name, args, ctx=ctx)
+        # A model-initiated terminal call must receive the final job output,
+        # not a running handle that requires the user to resend the request.
+        res = await tool_registry.execute(
+            tool_name, args, ctx={**ctx, "wait_for_background": True})
         _collect_artifacts(tool_name, res.get("output"), ctx.setdefault("artifacts", []))
         return {"status": res["status"], "output": res, "content": "",
                 "error": res.get("error", ""), "tool_result": res,
