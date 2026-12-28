@@ -153,6 +153,14 @@ class UniversalToolCallingEngine:
                         "Output ONLY {\"tool_calls\":[{\"name\":...,\"arguments\":{...}}]} "
                         "or {\"answer\":\"...\"}."})
                     continue
+                if not content.strip():
+                    result.errors.append("Empty model response")
+                    await events.emit("universal_tool_call", "Universal tool cycle ended: empty model response",
+                                      run_id=req.run_id, agent=req.agent_id,
+                                      status="failed", component="toolcall",
+                                      data={"method": mode.value, "rounds": result.rounds,
+                                            "calls": len(result.tool_calls), "errors": result.errors})
+                    return result
                 result.content = content
                 await events.emit("universal_tool_call", "Universal tool cycle finished",
                                   run_id=req.run_id, agent=req.agent_id,
@@ -251,17 +259,23 @@ class UniversalToolCallingEngine:
                 except ValueError:
                     pass
             result.content = text
+            if not text.strip() and not result.errors:
+                result.errors.append("Empty model response after tool budget")
             result.usage.update(final.usage or {})
         except Exception as e:
             result.errors.append(str(e)[:300])
             if not result.content:
                 result.content = ""
-        await events.emit("universal_tool_call", "Universal tool cycle ended",
-                          run_id=req.run_id, agent=req.agent_id, status="completed",
+        cycle_ok = bool(result.content.strip()) and not result.errors
+        await events.emit("universal_tool_call",
+                          "Universal tool cycle ended" if cycle_ok else "Universal tool cycle ended: failed",
+                          run_id=req.run_id, agent=req.agent_id,
+                          status="completed" if cycle_ok else "failed",
                           component="toolcall",
                           data={"method": result.method.value, "rounds": result.rounds,
                                 "calls": len(result.tool_calls), "repairs": result.repairs,
-                                "budget_reached": result.budget_reached, "downgrades": result.downgrades})
+                                "budget_reached": result.budget_reached, "downgrades": result.downgrades,
+                                "errors": result.errors})
         return result
 
 

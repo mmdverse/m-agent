@@ -184,6 +184,23 @@ class ToolRegistry:
                 raw = result_or_coro
             output = raw if isinstance(raw, (dict, list, str, int, float, bool, type(None))) else str(raw)
             status, error_text = "completed", ""
+            # Handlers such as TerminalEngine return a structured result instead of
+            # raising.  Preserve its failure status: otherwise a failed command is
+            # reported to the model as a successful tool call with an empty error.
+            if isinstance(raw, dict):
+                raw_status = str(raw.get("status") or "").lower()
+                if raw_status in {"failed", "error", "timeout", "denied", "cancelled", "approval_required"}:
+                    status = raw_status
+                    detail = raw.get("error") or raw.get("message") or raw.get("output") or ""
+                    if not isinstance(detail, str):
+                        detail = json.dumps(detail, ensure_ascii=False, default=str)
+                    error_text = redact_secrets(detail.strip())[:2000]
+                    if not error_text:
+                        error_text = f"Tool returned status '{raw_status}'"
+                    if raw.get("exit_code") not in (None, 0) and "exit" not in error_text.lower():
+                        error_text = f"{error_text} (exit code {raw.get('exit_code')})"
+                # A running background job was successfully started.  Keep the
+                # outer call completed; the job itself remains inspectable via its id.
         except asyncio.TimeoutError:
             status, output, error_text = "timeout", "", f"Tool exceeded {spec.timeout}s timeout"
         except Exception as e:
@@ -205,8 +222,9 @@ class ToolRegistry:
                 db.commit()
         except Exception:
             pass
+        failure_detail = error_text or (str(output)[:160] if status != "completed" else "")
         await events.emit("tool_done", f"{spec.name} → {status} ({duration}ms)"
-                          + (f": {str(output)[:160]}" if status == "failed" else ""),
+                          + (f": {failure_detail[:300]}" if failure_detail else ""),
                           run_id=ctx.get("run_id"), agent=ctx.get("agent_id"), tool=tool_id,
                           status=status, component="runtime",
                           data={"execution_id": exec_id, "duration_ms": duration, "error": error_text,
@@ -469,7 +487,8 @@ class ToolRegistry:
 
         # --- Project tools
         def _proj_path(name: str) -> str:
-            return f"projects/{name}"
+            # Accept both a project name and an already-qualified workspace path.
+            return name if str(name).startswith("projects/") else f"projects/{name}"
 
         S("project_init", "Initialize Project", "Create a new isolated project directory",
           {"name": {"type": "string"}, "description": {"type": "string"}}, ["name"],
@@ -502,7 +521,7 @@ class ToolRegistry:
                                 "logs": monitor.recent_logs(30, component=None)})
         S("project_inspect", "Inspect Project", "Inspect project structure",
           {"project": {"type": "string"}}, ["project"], permission="read", category="project",
-          handler=lambda a, c: files.list_dir(f"projects/{a['project']}"))
+          handler=lambda a, c: files.list_dir(_proj_path(a["project"])))
 
         # --- System tools
         S("system_health", "Health Check", "Check system health and component status",

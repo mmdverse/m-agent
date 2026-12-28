@@ -50,7 +50,7 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({ children })
   const [model, setModel] = useState('auto')
   const [showActivity, setShowActivity] = useState(false)
   const [orbState, setOrbState] = useState<OrbState>('idle')
-  const [activeRunId, setActiveRunId] = useState<string | null>(null)
+  const [activeRunId, setActiveRunIdState] = useState<string | null>(null)
   const [toasts, setToasts] = useState<Toast[]>([])
 
   // Live state (isolated context)
@@ -58,7 +58,13 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({ children })
   const [streamText, setStreamText] = useState('')
   const [reasoningText, setReasoningText] = useState('')
 
-  const activeRunIdRef = useRef(activeRunId); activeRunIdRef.current = activeRunId
+  const activeRunIdRef = useRef<string | null>(null)
+  const setActiveRunId = useCallback((id: string | null) => {
+    // Update the ref synchronously so a fast WebSocket event cannot be mistaken
+    // for a background run before React has rendered the new state.
+    activeRunIdRef.current = id
+    setActiveRunIdState(id)
+  }, [])
   const orbStateRef = useRef(orbState)
   const doneWaiters = useRef(new Map<string, (status: string) => void>())
   const buffer = useRef({ stream: '', reason: '', events: [] as Event[] })
@@ -139,12 +145,12 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({ children })
       }, wait)
     }
     const onDone = (status: string | undefined) => {
-      // Apply any queued deltas before clearing the live stream.
+      // Apply any queued deltas; ChatPage owns clearing them after reload.
       if (batchTimer !== undefined) { clearTimeout(batchTimer); batchTimer = undefined }
       if (batchRaf) { cancelAnimationFrame(batchRaf); batchRaf = 0 }
       flush()
-      setStreamText('')
-      setReasoningText('')
+      // ChatPage clears its live card only after it has fetched the persisted
+      // assistant message.  Clearing here made the card vanish before that fetch.
       setOrb(status === 'completed' ? 'completed' : 'error')
       pushOrb('idle')
     }
@@ -159,8 +165,12 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({ children })
           try {
             const ev: Event = JSON.parse(m.data)
             if (ev.type === 'connected') return
-            if (activeRunIdRef.current && ev.run_id && ev.run_id !== activeRunIdRef.current) return
             const et = ev.type || ''
+            const currentRun = activeRunIdRef.current
+            if (currentRun && ev.run_id && ev.run_id !== currentRun) return
+            // Late deltas from a finished/background run must not recreate a
+            // live chat card after ChatPage has cleared its stream.
+            if (ev.run_id && !currentRun && (et === 'stream_delta' || et === 'reasoning_delta')) return
             if (et === 'reasoning_delta') {
               buffer.current.reason += ev.message || ''
               setOrb('thinking')
@@ -174,7 +184,12 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({ children })
               return
             }
             if (et.includes('task_done')) {
+              // Ignore completion events from old/background runs.  They must not
+              // clear or change the card belonging to the active chat run.
               const waiter = ev.run_id ? doneWaiters.current.get(ev.run_id) : undefined
+              // A waiter can outlive the React state update that sets activeRunId;
+              // still resolve it, but ignore unrelated background completions.
+              if (ev.run_id && ev.run_id !== currentRun && !waiter) return
               if (ev.run_id) doneWaiters.current.delete(ev.run_id)
               waiter?.(ev.status || (et.includes('failed') ? 'failed' : 'completed'))
               onDone(ev.status)
@@ -232,6 +247,8 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({ children })
   const newConversation = useCallback(() => {
     setActiveConvId(null); setMessages([]); setActiveRunId(null)
     clearStream(); setShowActivity(false)
+    // Do not resurrect the previous run after an explicit New Chat + reload.
+    try { sessionStorage.removeItem('magent.activeRun') } catch { /* storage may be disabled */ }
   }, [clearStream, setActiveRunId])
 
   useEffect(() => { refreshConversations().catch(() => {}) }, [refreshConversations])

@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'framer-motion'
 import { Copy, Clock, Sparkles, Check, Paperclip,
   ChevronDown, ArrowDown, Brain, Zap, Search, FileText, ShieldCheck } from 'lucide-react'
 import { get, post } from '../services/api'
+import { errorText, watchTaskUntilDone, withFallbackMessage } from '../services/taskLifecycle'
 import { useApp, useLive } from '../stores/AppContext'
 import { Card, Modal } from '../components/UI'
 import { Markdown } from '../components/Markdown'
@@ -21,13 +22,14 @@ const suggestions = [
 ]
 
 export const ChatPage: React.FC = () => {
-  const { tr, lang, theme, clearStream, orbState, setActiveRunId, waitTaskDone, toast,
+  const { tr, lang, theme, clearStream, orbState, setActiveRunId, toast,
     activeConvId, setActiveConvId, messages, setMessages, providers, model, setModel,
     showActivity, setShowActivity, refreshConversations } = useApp()
   const dark = theme === 'dark' || (theme === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches)
   const { events, streamText, reasoningText } = useLive()
   const [busy, setBusy] = useState(false)
   const [runId, setRunId] = useState<string | null>(null)
+  const [runError, setRunError] = useState<string | null>(null)
   const [startedAt, setStartedAt] = useState<number>(0)
   const [elapsed, setElapsed] = useState(0)
   const [timeline, setTimeline] = useState<any>(null)
@@ -40,6 +42,11 @@ export const ChatPage: React.FC = () => {
   const uploadResolve = useRef<((files: string[]) => void) | null>(null)
   const fileMeta = useRef<Record<string, AttachmentInfo>>({})
   const busyRef = useRef(false)
+  const runRef = useRef<string | null>(null)
+  const runConversationRef = useRef<string | null>(null)
+  const activeConvRef = useRef(activeConvId)
+  activeConvRef.current = activeConvId
+  const watchesRef = useRef(new Map<string, Promise<any>>())
   // Instant scroll in rAF: smooth scroll restarted per delta is a major source of chat stutter.
   const scrollToBottom = useCallback(() => {
     requestAnimationFrame(() => endRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' }))
@@ -57,6 +64,107 @@ export const ChatPage: React.FC = () => {
   }, [busy, startedAt])
 
 
+  const finishRun = useCallback((id: string) => {
+    if (runRef.current !== id) return
+    runRef.current = null
+    runConversationRef.current = null
+    setRunId(null)
+    setRunError(null)
+    setBusy(false)
+    busyRef.current = false
+    setActiveRunId(null)
+    clearStream()
+    try { sessionStorage.removeItem('magent.activeRun') } catch { /* storage may be disabled */ }
+  }, [clearStream, setActiveRunId])
+
+  const watchRun = useCallback((id: string, conversationId: string) => {
+    const existing = watchesRef.current.get(id)
+    if (existing) return existing
+    const promise = (async () => {
+      const task = await watchTaskUntilDone({
+        runId: id,
+        getTask: runId => get(`/tasks/${runId}`),
+        onRunning: () => setRunError(null),
+        onError: (error, failures) => {
+          // Keep watching through transient API/WebSocket failures.  The card
+          // remains visible and says what is happening instead of disappearing.
+          if (failures === 1 || failures % 10 === 0) {
+            const message = `Unable to refresh task status; retrying… ${errorText(error)}`
+            setRunError(message)
+            if (failures === 1) toast(message, 'err')
+          }
+        },
+      })
+      const targetConversationId = conversationId || task.conversation_id || activeConvRef.current || ''
+      if (targetConversationId) runConversationRef.current = targetConversationId
+      if (task.error) {
+        setRunError(task.error)
+        toast(task.error.slice(0, 240), 'err')
+      }
+
+      // The task is terminal only when its persisted conversation has also been
+      // loaded (or an explicit fallback error/result is shown).  Never clear the
+      // live card just because the WebSocket sent task_done.
+      let finalMessages: Message[] | null = null
+      let reloadError: unknown = null
+      if (targetConversationId) {
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            const conversation = await get(`/conversations/${targetConversationId}`)
+            finalMessages = conversation.messages || []
+            reloadError = null
+            break
+          } catch (error) {
+            reloadError = error
+            if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 300 * (attempt + 1)))
+          }
+        }
+      }
+      // Do not overwrite a different conversation the user opened meanwhile.
+      if (!targetConversationId || activeConvRef.current === targetConversationId) {
+        if (finalMessages) setMessages(withFallbackMessage(finalMessages, task, id, reloadError))
+        else setMessages(previous => withFallbackMessage(previous, task, id, reloadError))
+      }
+      if (reloadError) {
+        const message = `Task finished, but the saved response could not be reloaded: ${errorText(reloadError)}`
+        setRunError(message)
+        toast(message, 'err')
+      }
+      refreshConversations().catch(() => {})
+      return task
+    })().finally(() => { watchesRef.current.delete(id) })
+    watchesRef.current.set(id, promise)
+    return promise
+  }, [refreshConversations, setMessages, toast])
+
+  // Reattach after a browser reload as well as after a normal SPA navigation.
+  useEffect(() => {
+    let saved: any = null
+    try { saved = JSON.parse(sessionStorage.getItem('magent.activeRun') || 'null') } catch { /* ignore malformed state */ }
+    if (!saved?.runId || runRef.current) return
+    const id = String(saved.runId)
+    const conversationId = String(saved.conversationId || '')
+    runRef.current = id
+    runConversationRef.current = conversationId || null
+    setRunId(id)
+    setRunError(null)
+    setStartedAt(Number(saved.startedAt) || Date.now())
+    setBusy(true)
+    busyRef.current = true
+    setActiveRunId(id)
+    if (conversationId) {
+      activeConvRef.current = conversationId
+      setActiveConvId(conversationId)
+    }
+    watchRun(id, conversationId)
+      .then(() => finishRun(id))
+      .catch((e: any) => {
+        const message = e.message || 'Unable to restore task'
+        setRunError(message)
+        toast(message, 'err')
+      })
+  }, [finishRun, setActiveConvId, setActiveRunId, toast, watchRun])
+
   const models = providers.flatMap(p => (p.models || []).filter((m: any) => m.enabled).map((m: any) => ({
     id: m.id, label: `${p.name} · ${m.display_name}`, default: m.is_default })))
 
@@ -64,52 +172,63 @@ export const ChatPage: React.FC = () => {
     const content = (override ?? '').trim()
     const attachments = files ?? []
     if ((!content && !attachments.length) || busyRef.current) return
+    const started = Date.now()
     busyRef.current = true
-    setBusy(true); setStartedAt(Date.now()); setElapsed(0); setAtBottom(true)
+    setBusy(true); setStartedAt(started); setElapsed(0); setAtBottom(true); setRunError(null)
     clearStream()
     const local: Message = { id: 'tmp-' + Date.now(), role: 'user', content,
       metadata: { files: attachments.map(p => fileMeta.current[p] || { path: p }) },
       created_at: new Date().toISOString() }
     setMessages(prev => [...prev, local])
+    let id: string | null = null
+    let finishedCleanly = false
     try {
       const res = await post('/conversations/chat', {
         message: content, conversation_id: activeConvId, model_id: model === 'auto' ? null : model,
         auto_model: model === 'auto', attachments, stream: true,
       })
-      setRunId(res.run_id); setActiveRunId(res.run_id)
-      // Resolve immediately on the WS task_done event; poll is only a safety net.
-      let finished = false
-      const wsDone = waitTaskDone(res.run_id).then(s => { finished = true; return s })
-      const poll = (async () => {
-        for (let i = 0; i < 180 && !finished; i++) {
-          await new Promise(r => setTimeout(r, 1500))
-          if (finished) break
-          const t = await get(`/tasks/${res.run_id}`).catch(() => null)
-          if (t && ['completed', 'failed', 'cancelled'].includes(t.status)) {
-            finished = true
-            if (t.error) toast(t.error.slice(0, 180), 'err')
-            break
-          }
-        }
-        return null
-      })()
-      await Promise.race([wsDone, poll])
-      const c = await get(`/conversations/${res.conversation_id}`)
-      setActiveConvId(res.conversation_id)
-      setMessages(c.messages || [])
-      refreshConversations().catch(() => {})
+      const runId = String(res.run_id)
+      id = runId
+      runRef.current = runId
+      runConversationRef.current = res.conversation_id
+      activeConvRef.current = res.conversation_id
+      setRunId(runId); setActiveRunId(runId); setActiveConvId(res.conversation_id)
+      try {
+        sessionStorage.setItem('magent.activeRun', JSON.stringify({
+          runId, conversationId: res.conversation_id, startedAt: started,
+        }))
+      } catch { /* storage may be disabled */ }
+      await watchRun(runId, res.conversation_id)
+      finishedCleanly = true
     } catch (e: any) {
       toast(e.message, 'err')
-      setMessages(prev => prev.filter(m => m.id !== local.id))
+      // Only a failed POST should remove the optimistic user message.  Once a
+      // run exists, keep it visible and show the persisted task/result instead.
+      if (!id) setMessages(prev => prev.filter(m => m.id !== local.id))
+      else setRunError(e.message || 'The task needs attention; reload to retry.')
     } finally {
-      busyRef.current = false
-      setBusy(false); setActiveRunId(null); clearStream()
+      if (id && finishedCleanly) finishRun(id)
+      else if (!id) {
+        busyRef.current = false
+        setBusy(false); setActiveRunId(null); clearStream()
+      }
+      // If an existing run could not be watched or reloaded, leave its card and
+      // session attachment intact.  The visible Reload action can reattach it.
     }
   }
 
   const stop = async () => {
-    if (runId) await post(`/tasks/${runId}/stop`).catch(() => {})
-    setBusy(false); clearStream()
+    const id = runRef.current || runId
+    if (!id) { busyRef.current = false; setBusy(false); setRunError(null); clearStream(); return }
+    await post(`/tasks/${id}/stop`).catch(() => {})
+    // Stop is acknowledged by the task state, not by hiding the card early.
+    try {
+      await watchRun(id, runConversationRef.current || '')
+      finishRun(id)
+    } catch (error) {
+      setRunError(errorText(error))
+      toast(errorText(error), 'err')
+    }
   }
   const upload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const picked = Array.from(e.target.files || [])
@@ -158,6 +277,7 @@ export const ChatPage: React.FC = () => {
   }
   const currentRunEvents = useMemo(
     () => events.filter(e => !runId || e.run_id === runId || !e.run_id), [events, runId])
+  const liveConversationMatches = !runId || !runConversationRef.current || activeConvId === runConversationRef.current
   const latestEvent = [...currentRunEvents].reverse().find(e => e.message && e.type !== 'stream_delta' && e.type !== 'reasoning_delta')
   const statusLabel = orbState === 'searching' ? tr('searching')
     : orbState === 'executing' ? tr('executing') : tr('thinking')
@@ -248,7 +368,7 @@ export const ChatPage: React.FC = () => {
           </motion.div>)}
 
           {/* Live streaming response: real reasoning + real answer deltas */}
-          <AnimatePresence>{(busy || streamText || reasoningText) && <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
+          <AnimatePresence>{(busy || streamText || reasoningText) && liveConversationMatches && <motion.div data-testid="live-answer-card" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
             className="flex items-start gap-2.5">
             <Orb size={40} showLabel={false} chat streaming={Boolean(streamText)}/>
             <SwarmCursor
@@ -266,6 +386,13 @@ export const ChatPage: React.FC = () => {
               className="!w-full rounded-2xl"
             >
               <div className="w-full px-4 py-3">
+                {runError && <div role="alert" className="mb-2 rounded-lg border border-[var(--err)] px-3 py-2 text-xs text-[var(--err)] break-words">
+                  <div>{runError}</div>
+                  <button type="button" className="mt-1 underline opacity-90 hover:opacity-100"
+                    onClick={() => window.location.reload()}>
+                    {lang === 'fa' ? 'بارگیری مجدد' : 'Reload'}
+                  </button>
+                </div>}
                 <div className="flex items-center gap-2 mb-2">
                   <span className="text-[11px] font-medium accent-text flex items-center gap-1.5">
                     <Zap size={12}/>{statusLabel}</span>

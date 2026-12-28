@@ -42,6 +42,33 @@ def _infer_args(tool_name: str, args: dict, description: str, request: str) -> d
         if not m and (not a.get("command")) and re.search(r"[\u0600-\u06FF]", raw):
             raw = "true"
         a.setdefault("command", raw)
+    elif tool_name == "git_clone":
+        # Planner steps can be direct tool calls (they do not pass through the
+        # model's argument validator).  Recover the repository URL from the
+        # original request instead of calling git_clone with a missing key.
+        m = re.search(r"https?://[^\s)\]\"'<>]+", f"{description} {request}")
+        if m:
+            url = m.group(0).rstrip(".,؛;")
+            if not a.get("repo_url"):
+                a["repo_url"] = url
+            if not a.get("target"):
+                name = url.rstrip("/").rsplit("/", 1)[-1]
+                name = name[:-4] if name.endswith(".git") else name
+                if name:
+                    a["target"] = f"projects/{name}"
+    elif tool_name == "project_inspect":
+        text = f"{description} {request}"
+        url = re.search(r"https?://[^\s)\]\"'<>]+", text)
+        if url:
+            repo_url = url.group(0).rstrip(".,؛;").rstrip("/")
+            name = repo_url.rsplit("/", 1)[-1]
+            name = name[:-4] if name.endswith(".git") else name
+            if name and not a.get("project"):
+                a["project"] = name
+        else:
+            m = re.search(r"(?i)(?:projects?|پروژه)\s*[/:\\]\s*([A-Za-z0-9_.-]+)", text)
+            if m and not a.get("project"):
+                a["project"] = m.group(1)
     elif tool_name in ("open_url", "extract_page_content", "extract_links", "browser_navigate", "browser_download"):
         m = re.search(r"https?://[^\s)\]\"'<>]+", text)
         if m:
@@ -565,8 +592,14 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
                                   data={"source": refusal["source"], "marker": refusal.get("marker", "")})
                 cand_idx += 1
                 continue
+            tool_failures = [
+                f"{e.tool_name}: {e.error or e.status or 'failed'}"
+                for e in eng.tool_calls if e.status != "completed"
+            ]
+            failure_reasons = list(dict.fromkeys([*eng.errors, *tool_failures]))
             return {"status": "completed" if content else "failed", "output": content, "content": content,
-                    "error": "" if content else (eng.errors[0] if eng.errors else "Empty model response after tool budget"),
+                    "error": "" if content else ("; ".join(failure_reasons)[:1500] if failure_reasons
+                                                   else "Empty model response after tool budget"),
                     "model_used": model_candidate.id,
                     "selection_reason": selection_reason, "fallback_reason": fallback_reason,
                     "usage": eng.usage, "refusal": refusal, "prompt_version": compiled["version"],

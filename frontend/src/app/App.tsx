@@ -21,16 +21,22 @@ import { LogsPage } from '../pages/LogsPage'
 
 const Inner: React.FC = () => {
   const [nav, setNav] = useState<NavKey>('chat')
-  const pages: Record<NavKey, React.ReactNode> = {
-    chat: <ChatPage/>, operations: <OperationsPage/>, infrastructure: <InfrastructurePage/>,
+  const pages: Partial<Record<NavKey, React.ReactNode>> = {
+    operations: <OperationsPage/>, infrastructure: <InfrastructurePage/>,
     studio: <StudioPage/>, diagnostics: <DiagnosticsPage/>, projects: <ProjectsPage/>, agents: <AgentsPage/>,
     providers: <ProvidersPage/>, browser: <BrowserPage/>, mcp: <MCPPage/>,
     skills: <SkillsPage/>, files: <FilesPage/>, memory: <MemoryPage/>, settings: <SettingsPage/>, logs: <LogsPage/>,
   }
   return <AppShell active={nav} onSelect={setNav}>
-    <motion.div key={nav} initial={{opacity:.7}} animate={{opacity:1}} transition={{duration:.12}} className="h-full">
+    {/* Keep ChatPage mounted while another page is open.  A long run owns local
+        busy/run state; unmounting it made the live answer card disappear even
+        though the backend task continued in Operations. */}
+    <div className="h-full min-h-0" style={{ display: nav === 'chat' ? 'block' : 'none' }}>
+      <ChatPage/>
+    </div>
+    {nav !== 'chat' && <motion.div key={nav} initial={{opacity:.7}} animate={{opacity:1}} transition={{duration:.12}} className="h-full min-h-0">
       {pages[nav]}
-    </motion.div>
+    </motion.div>}
   </AppShell>
 }
 export const App: React.FC = () => <AppProvider><Inner/></AppProvider>
