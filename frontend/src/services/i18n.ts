@@ -1,11 +1,11 @@
 import type { Lang, NavKey } from '../types'
 
-export const navKeys: NavKey[] = ['chat','operations','infrastructure','studio','diagnostics','projects','agents','providers','browser','mcp','skills','files','memory','settings']
+export const navKeys: NavKey[] = ['chat','operations','infrastructure','studio','diagnostics','projects','agents','providers','browser','mcp','skills','files','memory','settings','logs']
 
 const dict: Record<Lang, Record<string, string>> = {
   fa: {
     chat: 'گفتگو', operations: 'پایش عملیات', infrastructure: 'زیرساخت', studio: 'چندرسانه‌ای', diagnostics: 'تشخیص و قابلیت‌ها', projects: 'پروژه‌ها', agents: 'عامل‌ها', providers: 'ارائه‌دهندگان',
-    browser: 'مرورگر', mcp: 'MCP', skills: 'مهارت‌ها', files: 'فایل‌ها', memory: 'حافظه', settings: 'تنظیمات',
+    browser: 'مرورگر', mcp: 'MCP', skills: 'مهارت‌ها', files: 'فایل‌ها', memory: 'حافظه', settings: 'تنظیمات', backendLogs: 'لاگ‌های بک‌اند',
     newChat: 'گفتگوی جدید', send: 'ارسال', stop: 'توقف', resume: 'ادامه', autoModel: 'خودکار',
     addProvider: 'افزودن ارائه‌دهنده', name: 'نام', baseUrl: 'آدرس Base URL', apiKey: 'کلید API',
     modelId: 'شناسه مدل', displayName: 'نام نمایشی', advanced: 'تنظیمات پیشرفته',
@@ -25,7 +25,7 @@ const dict: Record<Lang, Record<string, string>> = {
   },
   en: {
     chat: 'Chat', operations: 'Operations', infrastructure: 'Infrastructure', studio: 'Studio', diagnostics: 'Diagnostics', projects: 'Projects', agents: 'Agents', providers: 'Providers',
-    browser: 'Browser', mcp: 'MCP', skills: 'Skills', files: 'Files', memory: 'Memory', settings: 'Settings',
+    browser: 'Browser', mcp: 'MCP', skills: 'Skills', files: 'Files', memory: 'Memory', settings: 'Settings', backendLogs: 'Backend Logs',
     newChat: 'New chat', send: 'Send', stop: 'Stop', resume: 'Resume', autoModel: 'Auto',
     addProvider: 'Add Provider', name: 'Name', baseUrl: 'API Base URL', apiKey: 'API Key',
     modelId: 'Model ID', displayName: 'Display Name', advanced: 'Advanced settings',

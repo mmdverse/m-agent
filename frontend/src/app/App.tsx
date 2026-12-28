@@ -17,6 +17,7 @@ import { OperationsPage } from '../pages/OperationsPage'
 import { InfrastructurePage } from '../pages/InfrastructurePage'
 import { StudioPage } from '../pages/StudioPage'
 import { DiagnosticsPage } from '../pages/DiagnosticsPage'
+import { LogsPage } from '../pages/LogsPage'
 
 const Inner: React.FC = () => {
   const [nav, setNav] = useState<NavKey>('chat')
@@ -24,7 +25,7 @@ const Inner: React.FC = () => {
     chat: <ChatPage/>, operations: <OperationsPage/>, infrastructure: <InfrastructurePage/>,
     studio: <StudioPage/>, diagnostics: <DiagnosticsPage/>, projects: <ProjectsPage/>, agents: <AgentsPage/>,
     providers: <ProvidersPage/>, browser: <BrowserPage/>, mcp: <MCPPage/>,
-    skills: <SkillsPage/>, files: <FilesPage/>, memory: <MemoryPage/>, settings: <SettingsPage/>,
+    skills: <SkillsPage/>, files: <FilesPage/>, memory: <MemoryPage/>, settings: <SettingsPage/>, logs: <LogsPage/>,
   }
   return <AppShell active={nav} onSelect={setNav}>
     <motion.div key={nav} initial={{opacity:.7}} animate={{opacity:1}} transition={{duration:.12}} className="h-full">

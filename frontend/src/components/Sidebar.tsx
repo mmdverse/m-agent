@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import type { LucideIcon } from 'lucide-react'
 import { MessageSquare, FolderKanban, Bot, PlugZap, Globe, Network, Sparkles, Files,
   Brain, Settings, Menu, X, Sun, Moon, Monitor, Languages, Radio, Server,
-  Layers, Stethoscope, MoreHorizontal, Plus, Trash2, Activity, Cpu } from 'lucide-react'
+  Layers, Stethoscope, MoreHorizontal, Plus, Trash2, Activity, Cpu, ScrollText } from 'lucide-react'
 import type { NavKey } from '../types'
 import { t } from '../services/i18n'
 import { useApp } from '../stores/AppContext'
@@ -13,13 +13,13 @@ import BranchedMenu, { type BranchedMenuItem } from '../reactbits/BranchedMenu'
 const icons: Record<NavKey, LucideIcon> = {
   chat: MessageSquare, projects: FolderKanban, agents: Bot, providers: PlugZap,
   browser: Globe, mcp: Network, skills: Sparkles, files: Files, memory: Brain, settings: Settings,
-  operations: Radio, infrastructure: Server, studio: Layers, diagnostics: Stethoscope,
+  operations: Radio, infrastructure: Server, studio: Layers, diagnostics: Stethoscope, logs: ScrollText,
 }
 
 const groups: { label: string; keys: NavKey[] }[] = [
   { label: 'core', keys: ['chat', 'operations', 'providers'] },
   { label: 'workspace', keys: ['projects', 'agents', 'browser', 'mcp', 'skills', 'files', 'memory', 'studio'] },
-  { label: 'system', keys: ['infrastructure', 'diagnostics', 'settings'] },
+  { label: 'system', keys: ['infrastructure', 'diagnostics', 'settings', 'logs'] },
 ]
 const mobilePrimary: NavKey[] = ['chat', 'operations', 'providers', 'files']
 
@@ -104,7 +104,7 @@ export const Sidebar: React.FC<{ active: NavKey; onSelect: (k: NavKey) => void }
             {isAct && <motion.span layoutId="nav-active" transition={{ type: 'spring', stiffness: 380, damping: 32 }}
               className="absolute inset-0 rounded-xl bg-gradient-to-br from-[#3B424F] to-[#252A33]" />}
             <Icon size={17} className="relative z-10 shrink-0"/>
-            <span className="relative z-10 truncate">{t(lang, k)}</span>
+            <span className="relative z-10 truncate">{k === 'logs' ? t(lang, 'backendLogs') : t(lang, k)}</span>
             {k === 'providers' && (health?.providers ?? 0) > 0 &&
               <span className="relative z-10 ms-auto text-[10px] px-1.5 py-0.5 rounded-full bg-black/15 dark:bg-black/15">{health.providers}</span>}
           </button>
@@ -229,7 +229,7 @@ export const Sidebar: React.FC<{ active: NavKey; onSelect: (k: NavKey) => void }
               label: g.label === 'core' ? (lang === 'fa' ? 'اصلی' : 'Core')
                 : g.label === 'workspace' ? (lang === 'fa' ? 'فضای کار' : 'Workspace')
                 : (lang === 'fa' ? 'سامانه' : 'System'),
-              children: g.keys.map(k => ({
+              children: g.keys.filter(k => k !== 'logs').map(k => ({
                 value: k,
                 label: t(lang, k),
                 icon: React.createElement(icons[k], { size: 15 }),
@@ -277,6 +277,10 @@ export const Sidebar: React.FC<{ active: NavKey; onSelect: (k: NavKey) => void }
           </span>
           <span>127.0.0.1</span>
         </div>
+        <button onClick={() => choose('logs')}
+          className="mt-3 w-full flex items-center justify-center gap-2 py-2.5 rounded-xl surface text-xs font-medium muted hover:border-copper/40 transition">
+          <ScrollText size={14}/>{t(lang, 'backendLogs')}
+        </button>
       </motion.aside>
     </>}</AnimatePresence>
   </>

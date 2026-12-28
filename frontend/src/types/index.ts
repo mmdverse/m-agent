@@ -1,4 +1,4 @@
-export type NavKey = 'chat' | 'operations' | 'infrastructure' | 'studio' | 'diagnostics' | 'projects' | 'agents' | 'providers' | 'browser' | 'mcp' | 'skills' | 'files' | 'memory' | 'settings'
+export type NavKey = 'chat' | 'operations' | 'infrastructure' | 'studio' | 'diagnostics' | 'projects' | 'agents' | 'providers' | 'browser' | 'mcp' | 'skills' | 'files' | 'memory' | 'settings' | 'logs'
 export type ThemeMode = 'dark' | 'light' | 'system'
 export type Lang = 'fa' | 'en'
 

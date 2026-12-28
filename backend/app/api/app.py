@@ -12,7 +12,7 @@ from app.database.migrations import init_db
 from app.brain import api as brain_api
 from app.api import internet as internet_api
 from app.api import (agents, browser, conversations, expansion, files, mcp, memory, projects,
-                     providers, search, settings, skills, system, tasks, terminal, tools, websocket)
+                     providers, search, settings, skills, system, tasks, terminal, tools, websocket, logs as logs_api)
 from app.api import runtime as runtime_api
 
 
@@ -53,7 +53,7 @@ app.add_middleware(CORSMiddleware,
                    allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
 for mod in (conversations, providers, agents, tasks, tools, browser, search,
-            terminal, mcp, skills, memory, files, projects, settings, system, websocket, expansion, brain_api, internet_api, runtime_api):
+            terminal, mcp, skills, memory, files, projects, settings, system, websocket, expansion, brain_api, internet_api, runtime_api, logs_api):
     app.include_router(mod.router)
 app.include_router(runtime_api.jobs_router)
 
