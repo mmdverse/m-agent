@@ -39,3 +39,8 @@ data/supervisor.json
 data/control.port
 data/last-good-commit
 data/.secret.key
+
+# local github credentials — never commit these
+.gh_*.json
+gh_push.py
+gh_config.py
