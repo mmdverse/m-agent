@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 from app.core import config
 from app.core.events import events
+from app.core.redaction import redacted_json
 from app.core.security import redact_secrets
 from app.database.models import ToolDefinition, ToolExecution, SessionLocal, utcnow
 
@@ -293,7 +294,10 @@ class ToolRegistry:
             except Exception:
                 pass
         meta = output.get("metadata") if isinstance(output, dict) else None
-        out_str = config.limit_output(cred_store.redact(redact_secrets(json.dumps(output, ensure_ascii=False, default=str))))
+        # redacted_json: redaction applied to values, never to JSON text (see
+        # app/core/redaction.py — a redacted escape used to corrupt this document).
+        out_str = config.limit_output(redacted_json(
+            output, redact=lambda t: cred_store.redact(redact_secrets(t))))
         duration = round((time.perf_counter() - started) * 1000, 1)
         try:
             with SessionLocal() as db:

@@ -1,11 +1,14 @@
 """Structured, traceable event bus backed by execution_logs and WebSocket fans."""
 from __future__ import annotations
-import asyncio, json, uuid
+import asyncio, json, logging, uuid
 from datetime import datetime, timezone
 from typing import Any
 from collections import defaultdict
 from app.core.config import redact_secrets
+from app.core.redaction import redacted_event_data
 from app.database.models import SessionLocal, ExecutionLog
+
+logger = logging.getLogger("magent.events")
 
 
 def now() -> str:
@@ -34,13 +37,16 @@ class EventBus:
                 "id": uuid.uuid4().hex[:12], "type": event_type, "timestamp": now(),
                 "run_id": run_id, "agent": agent, "tool": tool, "status": status,
                 "message": redact(message or ""),
-                "data": json.loads(redact(json.dumps(data or {}, ensure_ascii=False,
-                                                    default=str))) if data else {},
+                "data": redacted_event_data(data),
             }
         except Exception:
+            # The fallback must not emit raw values: that path leaked secrets to the UI
+            # whenever serialisation failed (audit 2026-12-29).
+            logger.exception("emit_threadsafe_failed type=%s run_id=%s", event_type, run_id)
             event = {"id": uuid.uuid4().hex[:12], "type": event_type, "timestamp": now(),
                      "run_id": run_id, "agent": agent, "tool": tool, "status": status,
-                     "message": message or "", "data": data or {}}
+                     "message": redacted_event_data({"message": message or ""}).get("message", ""),
+                     "data": redacted_event_data({"unavailable": str(data)[:200]})}
         targets = set(self._subs.get("global", set()))
         if run_id:
             targets |= self._subs.get(run_id, set())
@@ -74,8 +80,7 @@ class EventBus:
             "tool": tool,
             "status": status,
             "message": __import__("app.core.credentials", fromlist=["credentials"]).credentials.redact(message or ""),
-            "data": json.loads(__import__("app.core.credentials", fromlist=["credentials"]).credentials.redact(
-                json.dumps(data or {}, ensure_ascii=False, default=str))) if data else {},
+            "data": redacted_event_data(data),
         }
         # Persist real events off the event loop (best-effort; never break execution due to logging)
         if persist:

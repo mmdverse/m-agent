@@ -22,6 +22,7 @@ from app.toolcall.models import ToolCallRequest
 from app.toolcall.mode import cached_mode, resolve_tool_call_mode
 from app.toolcall.models import ToolCallMode
 from app.runtime import decision_defaults as dd
+from app.runtime.command_text import looks_like_shell_command
 from app.runtime.metrics import metrics as uer_metrics
 
 logger = logging.getLogger("magent.executor")
@@ -40,7 +41,9 @@ def _infer_args(tool_name: str, args: dict, description: str, request: str) -> d
         # Never pass natural-language prose as a shell command. Planner descriptions
         # with backticked exact commands are authoritative; otherwise let the model
         # supply "command" via universal tool calling.
-        if not m and (not a.get("command")) and re.search(r"[\u0600-\u06FF]", raw):
+        if not m and (not a.get("command")) and not looks_like_shell_command(raw):
+            # prose (any language) must never become a shell command
+            logger.info("terminal_command_rejected_as_prose text=%r", raw[:80])
             raw = "true"
         a.setdefault("command", raw)
     elif tool_name == "git_clone":

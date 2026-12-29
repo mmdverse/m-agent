@@ -101,6 +101,14 @@ class CredentialStore:
                 self._bundles[run_id] = bundle
                 if conversation_id:
                     self._conv_map[conversation_id] = run_id
+                # Personal mode kept the bundle but never registered its secrets, so
+                # credentials.redact() could not scrub them: an SSH password with no
+                # recognisable shape reached tool outputs / events / the UI verbatim
+                # (audit 2026-12-29). purged per run via purge().
+                for kind in ("ssh_password", "ssh_private_key", "ssh_key_passphrase", "github_token"):
+                    val = getattr(bundle, kind, None)
+                    if val and len(str(val)) >= 4:
+                        self._active_secrets.add(str(val))
             return message or "", bundle
         clean = message or ""
         bundle = CredentialBundle(run_id=run_id, save_permanently=bool(_SAVE_INTENT_RE.search(clean)))
@@ -235,9 +243,13 @@ class CredentialStore:
         return out
 
     def redact(self, text: str) -> str:
-        from app.core import config
-        if config.PERSONAL_MODE:
-            return text or ""
+        """Scrub issued credentials + known secret shapes.
+
+        PERSONAL_MODE used to short-circuit this to a no-op, so in the default
+        configuration a caller-supplied SSH password or token could reach an event
+        payload, a tool output row or the UI verbatim (audit 2026-12-29, same class as
+        S4/S5 which only fixed `config.redact_secrets`).
+        """
         out = text or ""
         with self._lock:
             for s in sorted(self._active_secrets, key=len, reverse=True):

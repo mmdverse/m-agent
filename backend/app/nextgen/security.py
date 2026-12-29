@@ -31,8 +31,11 @@ REDACT_PATTERNS = [
     (re.compile(r"(?i)\b(xox[baprs]-[A-Za-z0-9-]{10,})"), "***REDACTED***"),
     (re.compile(r"(?i)\b(AKIA[0-9A-Z]{16})\b"), "***REDACTED***"),
     (re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{12,}"), r"\1***REDACTED***"),
+    # `[^\s'\"\\]` — a backslash must never be swallowed: redaction also runs over
+    # JSON text, where eating the `\` of an escaped quote corrupts the document
+    # (audit 2026-12-29: "Extra data: line 1 column 231" killed a whole chat turn).
     (re.compile(r"(?i)((?:api[_-]?key|token|secret|password|passwd|pwd|authorization)\s*[:=]\s*)"
-                r"(['\"]?)([^\s'\"]{6,})"), r"\1\2***REDACTED***"),
+                r"(['\"]?)([^\s'\"\\]{6,})"), r"\1\2***REDACTED***"),
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]{20,}?-----END [A-Z ]*PRIVATE KEY-----"),
      "***PRIVATE KEY REDACTED***"),
 ]

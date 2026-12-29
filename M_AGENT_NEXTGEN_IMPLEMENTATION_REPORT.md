@@ -847,6 +847,9 @@ Fixed for good:
 | 4 | `api/deps.py` (`api_error`) | A missing **prerequisite** was reported as a server error: no SSH session → 500, missing GitHub token → 500, ffmpeg/vision missing → 500. Monitoring and the UI could not tell "server broke" from "you must configure X". `KeyError` detail was rendered with quotes | `SSHError`→409, `GitError`→401, `MediaError`→409, `KeyError` detail unquoted (was `"…"`) |
 | 5 | `api/nextgen.py` | Unknown artifact / unknown repair job / unknown repair detail returned **200 with an error field**; unknown `run_id` returned 500 | all four → **404** via `api_error` |
 | 6 | `tests/integration/test_api.py` | Test read `providers[0]` from the global provider list — passed alone, failed in the full suite once another test had created a provider first | look the provider up by the id the test itself created |
+| 7 | `agent/planner.py` (`_ssh_command`) | When no backticked command was present the **user's message itself** became the remote command: `"SSH attach"` ran `/bin/bash: SSH: command not found` (exit 127) on the remote host, and a Persian sentence was shipped to a remote shell verbatim. Found by replaying the expansion e2e and reading `tool_executions`. | `runtime/command_text.py` decides prose vs command; prose falls back to the harmless `uname -a` probe. `agent/executor.py` uses the same rule for `terminal_execute` (it only guarded Persian before) |
+| 8 | `core/events.py` emit fallback | The `emit_threadsafe` failure path published **unredacted** message and data to the UI/log | redacted placeholder + `logger.exception` |
+| 9 | `core/credentials.py` | In `PERSONAL_MODE` (the default) `redact()` returned the text untouched and `extract()` never registered caller credentials, so an SSH **password** (no recognisable shape, unlike `ghp_…`) reached tool outputs, events and the UI verbatim | secrets are registered on extract, scrubbed by `redact()`, discarded on `purge()` |
 
 Also verified in the same pass: `compileall` clean, **138/138 modules import**, no bare
 `except:` in the nextgen/supervisor modules, path traversal (`../../etc/passwd`, `/etc/passwd`)
@@ -866,18 +869,60 @@ Also verified in the same pass: `compileall` clean, **138/138 modules import**, 
 Nothing was silently deleted. Every remaining difference is either fixed in the product or
 recorded above with the reason it changed.
 
+### 21.3b The `Extra data` bug — found, root-caused, fixed (was §21.4 item 1)
+
+Symptom: a chat turn failed with `Task failed: Extra data: line 1 column 231 (char 230)`.
+Hunting it needed one thing first: the turn-level `except Exception` in
+`agent/orchestrator.py` stored `str(e)` and **never logged a traceback**, so the failure was
+invisible in the log. Adding `logger.exception("turn_failed ...")` there (a fix in its own
+right) produced the traceback immediately:
+
+    app/core/events.py:77  json.loads(credentials.redact(json.dumps(data, ...)))
+    json.decoder.JSONDecodeError: Extra data: line 1 column 231 (char 230)
+
+Root cause — **redaction was applied to serialised JSON, not to values**:
+
+    raw : {"output": "{\"safe\": false, ... \"match\": \"API_SECRET=***REDACTED***\"}"}
+    pattern: (secret)\s*[:=]\s*(['\"]?)([^\s'\"]{6,})
+    match  : SECRET=***REDACTED***\      <- the backslash of the escaped quote
+    result : the inner string terminated early -> two documents -> json.loads raised
+
+so *any* tool whose output contained a redacted secret next to an escaped quote killed the
+whole turn, and the user saw a Python exception instead of an answer. Real triggers found:
+`git_scan_secrets` (a `.env` with `API_SECRET=...`) used by the GitHub chat workflow in
+checks a03/a12 of the expansion e2e.
+
+Fixes:
+
+1. **`app/core/redaction.py` (new)** — `redact_tree` / `redacted_payload` / `redacted_json`
+   redact *string values and keys* of a JSON tree. No dump → redact → parse round trip is
+   left anywhere.
+2. `core/events.py` — both emit paths (`emit`, `emit_threadsafe`) use `redacted_event_data`;
+   the `emit_threadsafe` failure fallback used to publish **unredacted** data and message,
+   it now publishes a redacted placeholder and logs the exception.
+3. `tools/registry.py` — `ToolExecution.output` (consumed as JSON by the API/UI) is built with
+   `redacted_json`, so redaction can no longer corrupt a persisted tool row.
+4. `nextgen/security.py` — the `token|secret|password…` pattern no longer matches `\`, so even
+   text-mode redaction cannot eat a JSON escape.
+5. **Second, unrelated security bug found on the way**: `credentials.redact()` returned the
+   text untouched whenever `PERSONAL_MODE` was on (the default), and `extract()` never
+   registered caller credentials as active secrets in that mode — so an SSH **password**
+   (no recognisable shape, unlike `ghp_…`) reached tool outputs, events and the UI verbatim.
+   Both fixed; secrets are registered on extract and discarded on `purge()`.
+6. `agent/orchestrator.py` — turn failure now logs a full traceback (`turn_failed`).
+
+Regression tests: `tests/unit/test_redaction_structural.py` (9 tests) replay the exact
+corrupting payload, assert redaction still hides real secrets at every depth, that
+`ToolExecution.output` stays parseable, that unserialisable payloads never raise, and that
+personal mode scrubs caller credentials and forgets them after purge.
+
 ### 21.4 Open items — found, not yet fixed
 
-1. **`Extra data: line 1 column 231 (char 230)`** — `tests/e2e/acceptance_expansion.py` a03/a12
-   surface a raw `json.JSONDecodeError` as the task error instead of a clean diagnosis. Something
-   in the synthesis stage parses a stream that holds two concatenated JSON documents. Needs a
-   dedicated investigation; the message itself is also a UX bug (a Python exception shown as the
-   task failure reason).
-2. The expansion e2e script needs a GitHub token, an `sshd`, and a built `frontend/dist`
+1. The expansion e2e script needs a GitHub token, an `sshd`, and a built `frontend/dist`
    (it fails in a bare container with `exit 127` on `ssh_exec` and a missing
    `frontend/dist/index.html`). Marked `xfail(strict=False)` with that reason — it is a
    deployment smoke test, not a unit test.
-3. The `network` tier (2 tests) fails wherever searxng / playwright browsers / a PDF backend are
+2. The `network` tier (2 tests) fails wherever searxng / playwright browsers / a PDF backend are
    not installed. It is honest about it, and it is now excluded from the fast tier instead of
    being a permanent red herring. **Not verified in this container.**
 

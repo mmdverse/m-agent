@@ -1,9 +1,12 @@
 """Dynamic planner: LLM-generated task graph with deterministic evidence-based fallback."""
 from __future__ import annotations
-import asyncio, json, os, re, uuid
+import asyncio, json, logging, os, re, uuid
 from typing import Any
 from app.agent.registry import registry as agent_registry
+from app.runtime.command_text import looks_like_shell_command
 from app.core import config
+
+logger = logging.getLogger("magent.planner")
 from app.core.events import events
 from app.router.model_router import infer_task_type
 from app.tools.registry import registry as tool_registry
@@ -60,7 +63,13 @@ def _ssh_command(text: str) -> str:
     cmd = re.sub(r"(?i)\s*(?:را\s*)?(?:اجرا\s*کن| execute| run| و وضعیت.*| و دیپلوی.*| و پروژه.*)$", "", cmd)
     cmd = cmd.strip(" ،,.:؛;")
     if not cmd or cmd.startswith("[") or "CRED:" in cmd: return "uname -a"
-    return cmd.splitlines()[0][:400]
+    cmd = cmd.splitlines()[0][:400]
+    # Audit 2026-12-29: "SSH attach" / «وضعیت سلامت را بررسی کن» used to be shipped to
+    # the remote bash verbatim (exit 127, and prose at a remote shell is a safety bug).
+    if not looks_like_shell_command(cmd):
+        logger.info("ssh_command_rejected_as_prose text=%r", cmd[:80])
+        return "uname -a"
+    return cmd
 
 
 def _pick_project(text: str) -> str:

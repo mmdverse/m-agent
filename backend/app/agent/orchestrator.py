@@ -633,6 +633,9 @@ class Orchestrator:
                               status="cancelled", component="orchestrator")
         except Exception as e:
             err = str(e)
+            # A turn-level failure used to be stored as bare text with no traceback:
+            # users saw "Task failed: Extra data: ..." and the log said nothing.
+            logger.exception("turn_failed run_id=%s error=%s", run_id, err[:300])
             with SessionLocal() as db:
                 t = db.get(Task, run_id)
                 if t:
