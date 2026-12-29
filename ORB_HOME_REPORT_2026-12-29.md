@@ -95,10 +95,12 @@ ok: true
 
 ## ۶. وضعیت پوش
 
-کامیت `0eeb1be` روی `main` **لوکال** ساخته شد. توکن گیت‌هاب در این نشست در دسترس نیست (فایل‌های اعتبارنامه در snapshot نگه‌داری نمی‌شوند)، پس پوش انجام نشد. با دادن توکن یا با `git push` از سمت خودتان، بالا می‌رود.
+پوش انجام شد: `db274e4..55594c0  HEAD -> main` روی مخزن `mmdverse/m-agent`.
 
 ```
+55594c0  Ignore local GitHub credential files
+8b3b332  Add Persian report for the home-page orb and the click wave
 0eeb1be  Put the orbital globe back on the home page, and make the click a real surface wave
-db274e4  Add Persian report: spurious task-failure fix + factory reset
-25f1458  Stop inventing failures for turns that succeeded, and add a real factory reset
 ```
+
+از این به بعد پوش با `python3 ~/gh_push.py` انجام می‌شود (توکن هاردکدشده، بیرون از مخزن).
