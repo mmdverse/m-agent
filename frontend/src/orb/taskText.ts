@@ -16,7 +16,7 @@ import { useEffect, useRef, useState } from 'react'
 /** Titles we never want to see orbiting: empty, or a bare status. */
 const NOISE = /^(ok|done|running|info|skipped|error|\.+)$/i
 
-export function tidyTitle(raw: string | undefined | null, max = 24): string {
+export function tidyTitle(raw: string | undefined | null, max = 18): string {
   if (!raw) return ''
   let t = String(raw)
     .replace(/[\r\n\t]+/g, ' ')
@@ -31,7 +31,7 @@ export function tidyTitle(raw: string | undefined | null, max = 24): string {
 }
 
 /** Last meaningful line of a reasoning stream — the model's current headline. */
-export function thinkingHeadline(reasoning: string | undefined, max = 24): string {
+export function thinkingHeadline(reasoning: string | undefined, max = 18): string {
   if (!reasoning) return ''
   const lines = reasoning.split(/[\n.!?]+/).map(l => l.trim()).filter(l => l.length > 12)
   return lines.length ? tidyTitle(lines[lines.length - 1], max) : ''

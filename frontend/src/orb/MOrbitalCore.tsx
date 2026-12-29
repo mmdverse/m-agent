@@ -166,6 +166,20 @@ export const MOrbitalCore = forwardRef<MOrbitalCoreHandle, MOrbitalCoreProps>(fu
     engineRef.current?.setState(state)
   }, [state])
 
+  // Webfonts are not always ready when the first frame is baked: wait for the real family,
+  // then re-bake so the globe is never stuck showing fallback glyphs.
+  useEffect(() => {
+    const family = props.fontFamily
+    if (!family || typeof document === 'undefined' || !document.fonts) return
+    let cancelled = false
+    const apply = () => {
+      if (!cancelled) engineRef.current?.refreshFonts()
+    }
+    document.fonts.load(`${props.fontWeight ?? 600} 32px ${family}`).then(apply).catch(() => {})
+    document.fonts.ready.then(apply).catch(() => {})
+    return () => { cancelled = true }
+  }, [props.fontFamily, props.fontWeight])
+
   useEffect(() => {
     if (ink) engineRef.current?.update({ colors: ink })
   }, [ink])

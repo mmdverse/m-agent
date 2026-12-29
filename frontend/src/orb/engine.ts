@@ -346,6 +346,17 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     }
   }
 
+  /**
+   * A webfont that finishes loading after the first frame would otherwise stay baked as
+   * fallback glyphs forever — this drops the sprite cache and repaints.
+   */
+  refreshFonts(): void {
+    this.sprites.clear()
+    this.family = this.fontStack()
+    if (!this.running) this.renderOnce()
+    else this.renderOnce()
+  }
+
   private applyQuality(q: number): void {
     const next = clamp(q, 0.65, 2)
     if (Math.abs(next - this.quality) < 0.01) return

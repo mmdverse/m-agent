@@ -44,3 +44,9 @@ data/.secret.key
 .gh_*.json
 gh_push.py
 gh_config.py
+
+# Spuntino is personal-use-only — never publish it
+frontend/public/fonts/Spuntino.ttf
+frontend/dist/fonts/Spuntino.ttf
+frontend/public/fonts/spuntino-preview.png
+frontend/dist/fonts/spuntino-preview.png
