@@ -353,24 +353,26 @@ export const ChatPage: React.FC = () => {
           {!messages.length && <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }}
             transition={{ type: 'spring', stiffness: 220, damping: 22 }}
             className="py-6 md:py-12 flex flex-col items-center gap-5 text-center">
-            {/* the orbital globe is the front door: four times the old 92 px, with the
-                reference's 14 tight rows — click it and the wave travels out */}
+            {/* the orbital globe is the front door: four times the old 92 px. The row
+                density, type size and rim taper are tuned against the reference globe —
+                letters that fill their row, a near-uniform type size, and no fringe. */}
             <MOrbitalCore
               className="w-[min(368px,66vw)] h-[min(368px,66vw)] shrink-0"
               text="mamad , just.a.dev · "
+              colors={dark ? ['#EAECF0', '#8A86D8'] : ['#1B2140', '#8C89C8']}
               state={orb.state}
               pulseSignal={orb.pulseSignal}
               pulseLatitude={orb.pulseLatitude}
-              bands={17}
-              glyphScale={0.8}
-              spacing={0.92}
+              bands={13}
+              glyphScale={1.14}
+              spacing={1}
+              letterSpacing={-0.03}
               lineHeight={1}
-              fontFamily="Spuntino"
-              fontWeight={600}
-              perspective={0.34}
-              rim={0.28}
+              perspective={0.28}
+              rim={0.2}
               highlight={0.4}
-              backOpacity={0.13}
+              backOpacity={0.34}
+              tilt={26}
               size={1}
               spin={0.055}
               flow={0.34}
@@ -526,19 +528,20 @@ export const ChatPage: React.FC = () => {
                 className="w-[min(184px,46vw)] h-[min(184px,46vw)]"
                 text={liveOrbText}
                 ringText={liveRings ? liveRings.split('|').filter(Boolean) : undefined}
+                colors={dark ? ['#EAECF0', '#8A86D8'] : ['#1B2140', '#8C89C8']}
                 state={orb.state}
                 pulseSignal={orb.pulseSignal}
                 pulseLatitude={orb.pulseLatitude}
-                bands={9}
-                glyphScale={0.83}
-                spacing={1}
+                bands={8}
+                glyphScale={1.02}
+                spacing={1.04}
+                letterSpacing={-0.02}
                 lineHeight={1}
-                fontFamily="Spuntino"
-                fontWeight={600}
-                perspective={0.36}
-                rim={0.26}
+                perspective={0.3}
+                rim={0.22}
                 highlight={0.4}
-                backOpacity={0.18}
+                backOpacity={0.34}
+                tilt={30}
                 spin={0.045}
                 flow={0.3}
                 size={0.98}

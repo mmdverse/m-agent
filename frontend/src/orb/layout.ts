@@ -100,7 +100,11 @@ export function buildBands(cfg: OrbitalConfig): GlyphField {
     // Bands are spaced evenly in *screen* height (equal steps of sin φ), not in latitude.
     // Spacing by latitude would squeeze the polar rows into a few pixels and blow the middle
     // apart; this way every row gets the same slice of the sphere, like the reference.
-    const latitude = Math.asin(clamp(-1 + (2 * (i + 0.5)) / bands, -1, 1))
+    // Rows stop short of the poles: the top/bottom ring of a real sphere sits where the
+    // circle is still wide enough to read (the reference globe does the same), so the
+    // polar caps stay open instead of collapsing into a knot of letters.
+    const span = 0.92
+    const latitude = Math.asin(clamp(span * (-1 + (2 * (i + 0.5)) / bands), -1, 1))
     const radius = Math.cos(latitude)
     const y = Math.sin(latitude)
     const circumference = 2 * Math.PI * radius

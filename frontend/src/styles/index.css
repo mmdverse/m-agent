@@ -2,20 +2,6 @@
 @tailwind components;
 @tailwind utilities;
 
-/* ---------------------------------------------------------------------------
-   Spuntino — a retro condensed display face used by the orbital globe.
-   The family is declared here and applied per-orbit via the `fontFamily` prop,
-   so nothing else in the interface changes.
-   NOTE: this file is personal-use-only (see public/fonts/README-spuntino.txt);
-   it is intentionally kept out of the public git history.
-   --------------------------------------------------------------------------- */
-@font-face {
-  font-family: 'Spuntino';
-  src: url('/fonts/Spuntino.ttf') format('truetype');
-  font-weight: 100 900;
-  font-style: normal;
-  font-display: block;
-}
 
 :root {
   --bg: #E7E9ED; --surface: #DDE0E6; --surface-2: #F5F6F8;

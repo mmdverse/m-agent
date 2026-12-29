@@ -113,6 +113,14 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
   private quality: number
   private targetQuality: number
   private frameMs = 16
+  private drawMs = 0
+  private stepMs = 0
+  private slowMs = 0
+  private fastMs = 0
+  private resizeCount = 0
+  /** 0.4 … 1 — fraction of glyphs kept when the device is struggling (never blurs). */
+  private density = 1
+  private densityDirty = false
   private slowFrames = 0
   private fastFrames = 0
 
@@ -138,7 +146,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
    * blitted with `drawImage`, which is GPU-composited and keeps the glyphs pixel-crisp
    * (the sprite is rasterised at the device pixel size, once).
    */
-  private sprites = new Map<string, { canvas: HTMLCanvasElement; w: number; h: number }>()
+  private sprites = new Map<string, { canvas: HTMLCanvasElement; w: number; h: number; px: number }>()
   private family = 'system-ui, sans-serif'
   private resizeObserver: ResizeObserver | null = null
   private intersectionObserver: IntersectionObserver | null = null
@@ -153,13 +161,15 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     this.cfg = { ...DEFAULT_CONFIG, ...stripOptions(options), colors: { ...DEFAULT_CONFIG.colors, ...(options.colors || {}) } }
     this.options = {
       autoQuality: options.autoQuality ?? true,
-      mobileQuality: options.mobileQuality ?? 0.75,
+      mobileQuality: options.mobileQuality ?? 1,
     }
     this.targetQuality = this.cfg.quality
     this.quality = Math.min(this.cfg.quality, this.options.autoQuality ? this.options.mobileQuality : this.cfg.quality)
     this.field = buildField(this.cfg, this.radius())
     this.fieldSignature = signatureOf(this.cfg) + '@' + Math.round(this.radius())
-    this.ringPhase = new Array(this.field.rings.length).fill(0)
+    // Stagger the rows: every ring starts at a different longitude, so the globe reads as
+    // text wrapped around a sphere instead of a stack of aligned rows on a cylinder.
+    this.ringPhase = this.field.rings.map((_, i) => (i * 0.78) % (Math.PI * 2))
     this.ringVel = new Array(this.field.rings.length).fill(0)
     this.bind()
     this.resize()
@@ -296,13 +306,22 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
   /** Diagnostics for tests / the debug overlay. */
   stats(): {
     glyphs: number; rings: number; quality: number; fps: number; pulses: number
-    state: string; running: boolean; reduced: boolean; frames: number
+    state: string; running: boolean; reduced: boolean; frames: number; sprites: number; drawMs: number
+    stepMs: number; frameMs: number; resizes: number; density: number; slow: number; slowMs: number
   } {
     return {
       glyphs: this.field.glyphs.length,
       rings: this.field.rings.length,
       quality: this.quality,
+      sprites: this.sprites.size,
       fps: this.frameMs > 0 ? Math.round(1000 / this.frameMs) : 0,
+      drawMs: Math.round(this.drawMs * 100) / 100,
+      stepMs: Math.round(this.stepMs * 100) / 100,
+      density: Math.round(this.density * 100) / 100,
+      slow: this.slowFrames,
+      slowMs: Math.round(this.slowMs),
+      frameMs: Math.round(this.frameMs * 100) / 100,
+      resizes: this.resizeCount,
       pulses: this.pulses.count,
       state: this.state,
       running: this.running,
@@ -335,13 +354,32 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     return typeof performance !== 'undefined' ? performance.now() : Date.now()
   }
 
+  /** Config actually laid out: a low density means fewer rows and proportionally bigger type. */
+  private effCfg(): OrbitalConfig {
+    if (this.density >= 0.995) return this.cfg
+    const bands = Math.max(4, Math.round(this.cfg.bands * this.density))
+    return { ...this.cfg, bands, glyphScale: this.cfg.glyphScale * (this.cfg.bands / bands) }
+  }
+
+  /** Slow-device fallback: fewer rows, same look — never a lower raster resolution. */
+  private setDensity(d: number, rebuild = true): void {
+    if (Math.abs(d - this.density) < 0.01) return
+    this.density = d
+    if (rebuild) this.refreshField(true)
+    else {
+      this.fieldSignature = ''
+      this.refreshField(true)
+    }
+  }
+
   private refreshField(rebuild: boolean): void {
-    const sig = signatureOf(this.cfg) + '@' + Math.round(this.radius())
+    const cfg = this.effCfg()
+    const sig = signatureOf(this.cfg) + '@' + Math.round(this.radius()) + '#' + this.density.toFixed(2)
     if (!rebuild && sig === this.fieldSignature) return
-    this.field = buildField(this.cfg, this.radius())
+    this.field = buildField(cfg, this.radius())
     this.fieldSignature = sig
     if (this.ringPhase.length !== this.field.rings.length) {
-      this.ringPhase = new Array(this.field.rings.length).fill(0)
+      this.ringPhase = this.field.rings.map((_, i) => (i * 0.78) % (Math.PI * 2))
       this.ringVel = new Array(this.field.rings.length).fill(0)
     }
   }
@@ -358,7 +396,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
   }
 
   private applyQuality(q: number): void {
-    const next = clamp(q, 0.65, 2)
+    const next = clamp(q, 1, 2)
     if (Math.abs(next - this.quality) < 0.01) return
     this.quality = next
     this.sprites.clear() // sprites bake the raster scale in
@@ -369,9 +407,12 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     if (!this.canvas.isConnected && this.canvas.parentElement === null) return
     // Layout size, not the painted rect: a parent that animates `transform: scale()`
     // would otherwise hand us a 5 px rect at mount and the canvas would stay blurry forever.
+    this.resizeCount++
     const rect = this.canvas.getBoundingClientRect()
     const w = Math.max(1, Math.round(this.canvas.offsetWidth || rect.width))
     const h = Math.max(1, Math.round(this.canvas.offsetHeight || rect.height))
+    // Render at the *real* device pixel ratio. Down-sampling a 368 px globe to 1.9x and
+    // letting the browser stretch it back to 3x is what made the orb look soft and smeared.
     this.dpr = clamp((typeof window !== 'undefined' ? window.devicePixelRatio : 1) || 1, 1, 2.5)
     this.width = w
     this.height = h
@@ -577,30 +618,42 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     const dt = clamp(dtRaw, 0, 0.05)
     this.frameMs = this.frameMs * 0.9 + dtRaw * 1000 * 0.1
     this.adaptQuality()
+    const tS = typeof performance !== 'undefined' ? performance.now() : 0
     this.step(dt, ts)
+    if (tS) this.stepMs = this.stepMs * 0.9 + (performance.now() - tS) * 0.1
+    const t0 = typeof performance !== 'undefined' ? performance.now() : 0
     this.draw(ts)
+    if (t0) this.drawMs = this.drawMs * 0.9 + (performance.now() - t0) * 0.1
     this.raf = requestAnimationFrame(this.frame)
   }
 
   private adaptQuality(): void {
     if (!this.options.autoQuality) return
+    // Time-based, not frame-based: on a device that is already at 6 fps a "40 slow frames"
+    // rule takes seven seconds to react — by which point the user has given up.
     if (this.frameMs > 26) {
-      this.slowFrames++
-      this.fastFrames = 0
-      if (this.slowFrames > 45 && this.quality > 0.5) {
-        this.slowFrames = 0
-        this.applyQuality(Math.max(0.65, this.quality - 0.1))
+      this.slowMs += this.frameMs
+      this.fastMs = 0
+      // Thin the glyphs, never the resolution: a blurred globe reads as "broken", a slightly
+      // sparser one reads as intentional. Density is what a slow phone can afford to lose.
+      if (this.slowMs > 700) {
+        this.slowMs = 0
+        // 1st: fewer rows (cheap, invisible). Only when that is exhausted: a slightly
+        // coarser raster, which is the last thing a text globe wants to give away.
+        if (this.density > MIN_DENSITY) this.setDensity(Math.max(MIN_DENSITY, this.density - 0.1))
+        else if (this.quality > 0.86) this.applyQuality(Math.max(0.85, this.quality - 0.15))
       }
-    } else if (this.frameMs < 13) {
-      this.fastFrames++
-      this.slowFrames = 0
-      if (this.fastFrames > 150 && this.quality < this.targetQuality) {
-        this.fastFrames = 0
-        this.applyQuality(Math.min(this.targetQuality, this.quality + 0.1))
+    } else if (this.frameMs < 20) {
+      this.fastMs += 16
+      this.slowMs = 0
+      if (this.fastMs > 2500) {
+        this.fastMs = 0
+        if (this.quality < this.targetQuality) this.applyQuality(Math.min(this.targetQuality, this.quality + 0.15))
+        else if (this.density < 1) this.setDensity(Math.min(1, this.density + 0.08))
       }
     } else {
-      this.slowFrames = 0
-      this.fastFrames = 0
+      this.slowMs = 0
+      this.fastMs = 0
     }
   }
 
@@ -729,16 +782,18 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
       const nx = rotated.x / radius, ny = rotated.y / radius, nz = rotated.z / radius
       const lit = clamp(nx * LIGHT.x + ny * LIGHT.y + nz * LIGHT.z, 0, 1)
 
-      // depth based ink
+      // depth based ink — a small set of buckets, so sprites stay cached
       const depthT = (p.depth + 1) / 2 // 0 far … 1 near
-      let ink = mix(back, front, p.front ? 1 : Math.max(0, depthT * 1.6))
+      let ink = p.front ? front : back
       // the far hemisphere stays readable at backOpacity (it used to vanish)
       // Small globes favour readability over realism: the lighting contrast eases off as the
       // render shrinks, so a 92 px hero stays bright instead of sinking into shadow.
-      const lightStrength = clamp((radius - 38) / 70, 0.25, 1)
+      // The reference globe is lit almost flat: the near hemisphere reads as one bright
+      // sheet of type, so the key light only *tints* the shading instead of carving a
+      // bright top and a grey bottom out of it.
+      const lightStrength = clamp((radius - 38) / 70, 0.25, 1) * 0.3
       const frontLit = 1 - (1 - lit) * lightStrength
-      let alpha = p.front ? 0.38 + 0.62 * frontLit : this.cfg.backOpacity * (0.72 + 0.28 * depthT)
-      if (p.front && lit > 0.55) ink = mix(ink, highlightInk, (lit - 0.55) * 0.5)
+      let alpha = p.front ? 0.82 + 0.18 * frontLit : this.cfg.backOpacity * (0.72 + 0.28 * depthT)
 
       // Facing: how squarely a letter looks at the viewer. Letters at the silhouette are
       // seen edge-on, so they dim and squeeze horizontally instead of stacking into a
@@ -746,15 +801,18 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
       const facing = clamp(nz, 0, 1)
       let squash = 1
       if (p.front) {
-        squash = 0.45 + 0.55 * Math.pow(facing, 0.6)
-        alpha *= 0.34 + 0.66 * Math.pow(facing, 0.35)
+        squash = 0.30 + 0.70 * Math.pow(facing, 0.5)
+        // edge-on letters fade as well as squeeze, so the silhouette ends in a soft band
+        alpha *= 0.42 + 0.58 * Math.pow(facing, 0.5)
+        // a glyph that is edge-on to the point of being a hair is pure noise: drop it
+        if (facing < 0.1 || squash < 0.34) continue
       }
 
       // silhouette rim: letters near the edge pick up tint
       const edge = edgeFactor(gx * p.scale, yUnit * p.scale, 1)
       const rimT = this.cfg.rim * Math.pow(edge, 6)
-      if (rimT > 0.001) {
-        ink = mix(ink, highlightInk, rimT)
+      if (rimT > 0.18) {
+        ink = highlightInk
         alpha = Math.min(1, alpha + rimT * 0.6)
       }
 
@@ -765,14 +823,14 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
         const d = Math.hypot(dx, dy)
         if (d < pointerRadius) {
           const t = Math.pow(1 - d / pointerRadius, 2.2) * this.cfg.highlight
-          ink = mix(ink, highlightInk, t)
+          if (t > 0.25) ink = highlightInk
           alpha = Math.min(1, alpha + t * 0.5)
         }
       }
 
       // pulse energy lights the rings as the wave passes
       if (pulse.energy > 0.001) {
-        ink = mix(ink, highlightInk, Math.min(0.7, pulse.energy * 0.55))
+        if (pulse.energy > 0.3) ink = highlightInk
         alpha = Math.min(1, alpha + pulse.energy * 0.35)
       }
       alpha *= this.motion.presence
@@ -786,18 +844,33 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
         sy += Math.cos(now * 0.043 + k * 1.7) * 1.2 * jitter
       }
 
-      const size = Math.max(MIN_FONT_PX, g.fontSize * radius * p.scale)
-      const sprite = this.spriteFor(g.char, ink, alpha, size)
+      // Glyphs facing the silhouette are seen edge-on: they lose width (squash) *and* a bit
+      // of height. Without the height term the rim turns into a fence of full-size letters
+      // stacked on top of each other — that was the "ugly" half of the old render.
+      // Mostly squeeze the width, and trim a little height too: a full-height glyph at the
+      // silhouette is rotated almost 90°, so its body pokes out past the circle and turns the
+      // rim into a fringe. A mild height taper keeps every letter inside the sphere.
+      const shrink = 0.84 + 0.16 * Math.pow(facing, 0.6)
+      // Depth grows a letter only weakly (^0.35). A linear `p.scale` blew the equator up to
+      // twice the size of the polar rows, which reads as "text floating in front of a ball"
+      // instead of "text wrapped around it" — the reference keeps one near-uniform type size.
+      const depthSize = Math.pow(clamp(p.scale, 0.4, 2.2), 0.35)
+      const drawSize = Math.max(MIN_FONT_PX, g.fontSize * radius * depthSize * (p.front ? shrink : 0.88))
+      const sprite = this.spriteFor(g.char, ink, drawSize * s)
       if (!sprite) continue
-      const dw = sprite.w * squash
+      const kScale = drawSize / sprite.px
+      const dw = sprite.w * kScale * squash
+      const dh = sprite.h * kScale
       const ang = Math.atan2(pT.sy - p.sy, pT.sx - p.sx)
       const ca = Math.cos(ang) * s
       const sa = Math.sin(ang) * s
       // translate to the glyph, rotate onto the tangent, then draw centred
+      ctx.globalAlpha = alpha
       ctx.setTransform(ca, sa, -sa, ca, s * sx, s * sy)
-      ctx.drawImage(sprite.canvas, -dw / 2, -sprite.h / 2, dw, sprite.h)
+      ctx.drawImage(sprite.canvas, -dw / 2, -dh / 2, dw, dh)
     }
     ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.globalAlpha = 1
 
     // Dissolve: the previous wording fades away over the new one, so a step-title change
     // reads as the globe re-forming rather than a hard cut.
@@ -836,34 +909,42 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
    * Build (and cache) a canvas style: ~14k fillStyle strings per second otherwise,
    * which is exactly the kind of work that makes a chat UI janky.
    */
-  private spriteFor(ch: string, ink: Rgba, alpha: number, size: number): { canvas: HTMLCanvasElement; w: number; h: number } | null {
-    const px = Math.max(MIN_FONT_PX, Math.round(size * 2) / 2)
-    const inkKey = ((ink.r >> 4) << 8) | ((ink.g >> 4) << 4) | (ink.b >> 4)
-    const alphaKey = Math.round(alpha * 20) / 20
-    const key = `${ch}|${px}|${inkKey}|${alphaKey}`
+  /**
+   * Glyph sprite cache.
+   *
+   * The old version keyed sprites by (char, ink, alpha, size) — with per-glyph lighting and a
+   * continuous size that meant a fresh canvas almost every frame, which is what made the
+   * globe crawl on a phone. Now a glyph is baked once per (character, ink, resolution bucket)
+   * and drawn scaled; opacity is applied with `globalAlpha` at draw time, which costs nothing.
+   */
+  private spriteFor(ch: string, ink: Rgba, devicePx: number): { canvas: HTMLCanvasElement; w: number; h: number; px: number } | null {
+    const BUCKETS = [24, 48, 96, 160]
+    const need = Math.max(1, devicePx) * 1.06
+    const px = BUCKETS.find(b => b >= need) ?? BUCKETS[BUCKETS.length - 1]
+    const inkKey = ((ink.r >> 5) << 6) | ((ink.g >> 5) << 3) | (ink.b >> 5)
+    const key = `${ch}|${inkKey}|${px}`
     const hit = this.sprites.get(key)
     if (hit) return hit
     if (typeof document === 'undefined') return null
-    const scale = Math.max(1, this.dpr * this.quality)
-    const fontPx = px * scale
     const off = document.createElement('canvas')
     const octx = off.getContext('2d')
     if (!octx) return null
-    octx.font = `${this.cfg.fontWeight} ${fontPx}px ${this.family}`
+    octx.font = `${this.cfg.fontWeight} ${px}px ${this.family}`
     const width = Math.max(1, Math.ceil(octx.measureText(ch).width))
-    const height = Math.max(1, Math.ceil(fontPx * 1.35))
+    const height = Math.max(1, Math.ceil(px * 1.3))
     off.width = width + 2
     off.height = height + 2
-    octx.font = `${this.cfg.fontWeight} ${fontPx}px ${this.family}`
+    octx.font = `${this.cfg.fontWeight} ${px}px ${this.family}`
     octx.textAlign = 'center'
     octx.textBaseline = 'middle'
-    octx.fillStyle = rgba(ink, alphaKey)
+    octx.fillStyle = rgba(ink, 1)
     octx.fillText(ch, off.width / 2, off.height / 2)
-    const sprite = { canvas: off, w: off.width, h: off.height }
+    const sprite = { canvas: off, w: off.width, h: off.height, px }
     this.sprites.set(key, sprite)
-    if (this.sprites.size > 3000) this.sprites.clear()
+    if (this.sprites.size > 4000) this.sprites.clear()
     return sprite
   }
+
 
   private fontStack(): string {
     const family = this.cfg.fontFamily?.trim()
@@ -898,6 +979,9 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     return fontSizeFor(this.cfg)
   }
 }
+
+/** Lowest glyph density the adaptive controller will go to on a slow device. */
+const MIN_DENSITY = 0.5
 
 function stripOptions(o: EngineOptions): Partial<OrbitalConfig> {
   const { autoQuality: _a, mobileQuality: _m, ...rest } = o
