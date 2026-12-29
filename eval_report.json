@@ -1,14 +1,18 @@
 {
- "generated_at": "2026-12-29T02:24:46",
- "elapsed_s": 5.7,
- "passed": 52,
- "total": 52,
+ "generated_at": "2026-12-29T03:16:20",
+ "elapsed_s": 6.09,
+ "passed": 53,
+ "total": 53,
  "pass_rate": 1.0,
  "mandatory_failed": [],
  "by_category": {
   "context": {
    "passed": 7,
    "total": 7
+  },
+  "repair": {
+   "passed": 1,
+   "total": 1
   },
   "segments": {
    "passed": 1,
@@ -66,12 +70,12 @@
    "title": "2000-message conversation fits the ~6.5k token target",
    "mandatory": true,
    "passed": true,
-   "ms": 1098.6,
+   "ms": 1178.1,
    "detail": {
     "total_tokens": 2211,
     "budget": 4505,
     "events": 2000,
-    "build_ms": 19.2
+    "build_ms": 20.1
    },
    "error": ""
   },
@@ -81,7 +85,7 @@
    "title": "newest turns survive compaction",
    "mandatory": true,
    "passed": true,
-   "ms": 171.9,
+   "ms": 207.4,
    "detail": {
     "turns_included": 22
    },
@@ -93,7 +97,7 @@
    "title": "system prompt and user request are never dropped",
    "mandatory": true,
    "passed": true,
-   "ms": 134.7,
+   "ms": 125.7,
    "detail": {
     "total_tokens": 1131
    },
@@ -105,7 +109,7 @@
    "title": "context trace reports every block with tokens and reasons",
    "mandatory": true,
    "passed": true,
-   "ms": 45.1,
+   "ms": 33.5,
    "detail": {
     "blocks": [
      "artifact_index",
@@ -127,7 +131,7 @@
    "title": "budget scales with the real model window",
    "mandatory": true,
    "passed": true,
-   "ms": 55.4,
+   "ms": 48.3,
    "detail": {
     "small": 2252,
     "big": 32000
@@ -140,7 +144,7 @@
    "title": "no silent message loss: every included turn exists verbatim in the log",
    "mandatory": true,
    "passed": true,
-   "ms": 88.9,
+   "ms": 80.1,
    "detail": {
     "included_lines": 44,
     "events": 120
@@ -153,10 +157,24 @@
    "title": "context build stays fast on a 2000-message conversation",
    "mandatory": true,
    "passed": true,
-   "ms": 1266.5,
+   "ms": 1238.0,
    "detail": {
-    "median_ms": 15.9,
-    "max_ms": 17.0
+    "median_ms": 18.3,
+    "max_ms": 21.7
+   },
+   "error": ""
+  },
+  {
+   "id": "F1",
+   "category": "repair",
+   "title": "failures are classified correctly and a real defect is repaired",
+   "mandatory": true,
+   "passed": true,
+   "ms": 92.9,
+   "detail": {
+    "classified": "12/12",
+    "repair_status": "REPAIRED",
+    "unknown_status": "NEEDS_MODEL"
    },
    "error": ""
   },
@@ -166,7 +184,7 @@
    "title": "a turn's live trace replays identically and hides no failure",
    "mandatory": true,
    "passed": true,
-   "ms": 21.3,
+   "ms": 14.6,
    "detail": {
     "segments": 6,
     "kinds": 6,
@@ -180,7 +198,7 @@
    "title": "memories are extracted by a background worker, no memory tool",
    "mandatory": true,
    "passed": true,
-   "ms": 20.7,
+   "ms": 23.7,
    "detail": {
     "memories": 2,
     "summary_version": 1
@@ -193,7 +211,7 @@
    "title": "duplicate memories are deduplicated, not duplicated",
    "mandatory": true,
    "passed": true,
-   "ms": 5.8,
+   "ms": 6.2,
    "detail": {
     "total": 1
    },
@@ -205,7 +223,7 @@
    "title": "conflicting facts supersede without deleting history",
    "mandatory": true,
    "passed": true,
-   "ms": 12.1,
+   "ms": 14.4,
    "detail": {
     "old_status": "superseded",
     "new_status": "active"
@@ -218,7 +236,7 @@
    "title": "project scope isolates memories",
    "mandatory": true,
    "passed": true,
-   "ms": 7.3,
+   "ms": 9.3,
    "detail": {
     "alpha_hits": 1
    },
@@ -230,7 +248,7 @@
    "title": "Persian recall on 20 paraphrased questions",
    "mandatory": true,
    "passed": true,
-   "ms": 115.7,
+   "ms": 120.1,
    "detail": {
     "recall": 1.0,
     "hits": 20,
@@ -244,7 +262,7 @@
    "title": "no blind 300-record cap on the corpus",
    "mandatory": true,
    "passed": true,
-   "ms": 1697.1,
+   "ms": 1804.5,
    "detail": {
     "total": 450
    },
@@ -256,7 +274,7 @@
    "title": "memories keep source traceability",
    "mandatory": true,
    "passed": true,
-   "ms": 4.5,
+   "ms": 5.4,
    "detail": {
     "source_event_id": "ev-123"
    },
@@ -268,7 +286,7 @@
    "title": "retrieval ranks by relevance, importance and recency together",
    "mandatory": true,
    "passed": true,
-   "ms": 7.6,
+   "ms": 8.3,
    "detail": {
     "top": "کاربر خواستار کد پایتون با type hints اس"
    },
@@ -280,7 +298,7 @@
    "title": "event log migration is idempotent and order-preserving",
    "mandatory": true,
    "passed": true,
-   "ms": 19.2,
+   "ms": 21.0,
    "detail": {
     "inserted": 30,
     "second_pass": 0
@@ -293,7 +311,7 @@
    "title": "summarise+extract runs in a single model call",
    "mandatory": true,
    "passed": true,
-   "ms": 20.6,
+   "ms": 23.1,
    "detail": {
     "model_calls": 1
    },
@@ -305,7 +323,7 @@
    "title": "failed jobs are retried, never dropped",
    "mandatory": true,
    "passed": true,
-   "ms": 11.9,
+   "ms": 17.0,
    "detail": {
     "attempts": 1
    },
@@ -317,7 +335,7 @@
    "title": "a retried side effect never runs twice",
    "mandatory": true,
    "passed": true,
-   "ms": 2.3,
+   "ms": 3.7,
    "detail": {
     "replayed": true
    },
@@ -329,7 +347,7 @@
    "title": "a task left running by a crash becomes interrupted and resumable",
    "mandatory": true,
    "passed": true,
-   "ms": 10.5,
+   "ms": 16.9,
    "detail": {
     "tasks": [
      "task-eval-crash"
@@ -344,7 +362,7 @@
    "title": "turn traces record tokens, tools and latency",
    "mandatory": true,
    "passed": true,
-   "ms": 2.7,
+   "ms": 3.3,
    "detail": {
     "turns": 1,
     "avg_input_tokens": 1234.0
@@ -357,7 +375,7 @@
    "title": "plans persist with revision and completion criteria",
    "mandatory": true,
    "passed": true,
-   "ms": 4.5,
+   "ms": 4.7,
    "detail": {
     "revision": 1
    },
@@ -369,7 +387,7 @@
    "title": "step order respects dependencies",
    "mandatory": true,
    "passed": true,
-   "ms": 5.4,
+   "ms": 6.0,
    "detail": {
     "ready_after_s1": [
      "s2"
@@ -383,7 +401,7 @@
    "title": "replanning never repeats a successful step",
    "mandatory": true,
    "passed": true,
-   "ms": 7.8,
+   "ms": 8.3,
    "detail": {
     "revision": 2,
     "repairs": [
@@ -398,7 +416,7 @@
    "title": "failure diagnosis is evidence-driven, not a blind retry",
    "mandatory": true,
    "passed": true,
-   "ms": 2.4,
+   "ms": 3.0,
    "detail": {
     "kinds": {
      "python: command not found": "missing_binary",
@@ -418,7 +436,7 @@
    "title": "a failed dependency skips dependents instead of stripping them",
    "mandatory": true,
    "passed": true,
-   "ms": 5.1,
+   "ms": 7.8,
    "detail": {
     "ready": []
    },
@@ -430,7 +448,7 @@
    "title": "crash recovery resets steps that were left running",
    "mandatory": true,
    "passed": true,
-   "ms": 6.4,
+   "ms": 8.5,
    "detail": {
     "recovered": 1
    },
@@ -442,7 +460,7 @@
    "title": "routing rejects models that cannot do the job",
    "mandatory": true,
    "passed": true,
-   "ms": 0.1,
+   "ms": 0.2,
    "detail": {
     "chosen": "good",
     "rejected": [
@@ -458,7 +476,7 @@
    "title": "failover preserves the required capability",
    "mandatory": true,
    "passed": true,
-   "ms": 0.0,
+   "ms": 0.1,
    "detail": {
     "order": [
      "backup",
@@ -473,7 +491,7 @@
    "title": "an observed overflow permanently lowers the capacity assumption",
    "mandatory": true,
    "passed": true,
-   "ms": 4.6,
+   "ms": 7.2,
    "detail": {
     "before": 32000,
     "after": 24000
@@ -511,7 +529,7 @@
    "title": "destructive commands are never auto-approved",
    "mandatory": true,
    "passed": true,
-   "ms": 14.9,
+   "ms": 17.8,
    "detail": {
     "tier": "T2",
     "rule": "denylist"
@@ -524,7 +542,7 @@
    "title": "workspace cleanup stays automatic (no approval ceremony)",
    "mandatory": true,
    "passed": true,
-   "ms": 3.1,
+   "ms": 3.7,
    "detail": {
     "tier": "T0",
     "decision": "auto"
@@ -549,7 +567,7 @@
    "title": "there is exactly one policy authority and no bypass directive",
    "mandatory": true,
    "passed": true,
-   "ms": 4.9,
+   "ms": 5.0,
    "detail": {
     "directive_lines": 9
    },
@@ -573,7 +591,7 @@
    "title": "provider keys are encrypted at rest",
    "mandatory": true,
    "passed": true,
-   "ms": 1.2,
+   "ms": 1.3,
    "detail": {
     "cipher_len": 127
    },
@@ -610,7 +628,7 @@
    "title": "tool selection surfaces the tools the request needs",
    "mandatory": true,
    "passed": true,
-   "ms": 769.0,
+   "ms": 848.1,
    "detail": {
     "count": 17
    },
@@ -635,9 +653,9 @@
    "title": "oversized tool output becomes an artifact pointer",
    "mandatory": true,
    "passed": true,
-   "ms": 8.1,
+   "ms": 9.5,
    "detail": {
-    "artifact": "art-b72ccbab584c44a8",
+    "artifact": "art-6eab036e316f4357",
     "bytes": 100000,
     "lines": 20000
    },
@@ -649,7 +667,7 @@
    "title": "the 147-tool registry keeps valid schemas",
    "mandatory": true,
    "passed": true,
-   "ms": 0.1,
+   "ms": 0.2,
    "detail": {
     "tools": 151
    },
@@ -673,7 +691,7 @@
    "title": "a real file with valid syntax is VERIFIED",
    "mandatory": true,
    "passed": true,
-   "ms": 0.5,
+   "ms": 0.6,
    "detail": {
     "status": "VERIFIED",
     "checks": [
@@ -691,7 +709,7 @@
    "title": "a file with a syntax error is not VERIFIED",
    "mandatory": true,
    "passed": true,
-   "ms": 0.4,
+   "ms": 0.6,
    "detail": {
     "status": "FAILED",
     "reason": "python_syntax: invalid syntax (line 1)"
@@ -704,7 +722,7 @@
    "title": "a claim without evidence is never VERIFIED",
    "mandatory": true,
    "passed": true,
-   "ms": 0.0,
+   "ms": 0.1,
    "detail": {
     "status": "PARTIALLY_VERIFIED",
     "reason": "no executable evidence for this step (text-only claim)"
@@ -741,7 +759,7 @@
    "title": "an answer that lists workspace files never fails the task",
    "mandatory": true,
    "passed": true,
-   "ms": 7.9,
+   "ms": 9.2,
    "detail": {
     "step_status": "PARTIALLY_VERIFIED",
     "task_passed": true,
@@ -752,7 +770,7 @@
  ],
  "env": {
   "python": "3.13.18",
-  "data_dir": "/tmp/ng-eval-phc6i6ad",
+  "data_dir": "/tmp/ng-eval-08w4plxl",
   "embedder": "hash-ngram-v1",
   "fts5": true
  }

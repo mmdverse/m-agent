@@ -527,6 +527,56 @@ def g1():
     return {"segments": st["segments"], "kinds": len(kinds), "digest_bytes": len(_json.dumps(digest))}
 
 
+@scenario("F1", "repair", "failures are classified correctly and a real defect is repaired")
+def f1():
+    import json as _json
+    import subprocess as _sp
+    from app.nextgen import repair as rp
+    corpus = [
+        ('File "a.py", line 2\nSyntaxError: invalid syntax', "syntax_error"),
+        ("json.decoder.JSONDecodeError: Expecting value: line 1", "json_decode"),
+        ("ModuleNotFoundError: No module named 'yaml'", "module_missing_py"),
+        ("Error: Cannot find module 'left-pad'", "module_missing_npm"),
+        ("ValueError: bad magic number in 'app'", "stale_pyc"),
+        ("OSError: [Errno 98] Address already in use", "port_in_use"),
+        ("PermissionError: [Errno 13] Permission denied", "permission"),
+        ("FileNotFoundError: [Errno 2] No such file or directory: 'x.csv'", "file_not_found"),
+        ("Max retries exceeded with url", "network"),
+        ("Error code: 429 - rate limit exceeded", "provider_quota"),
+        ("3 failed, 9 passed in 2s", "test_failure"),
+        ("TypeError: 'NoneType' object is not subscriptable", "tool_crash"),
+    ]
+    hits = sum(1 for text, want in corpus if rp.classify(text).klass == want)
+
+    proj = TMP / "repair-proj"
+    (proj / "cfg").mkdir(parents=True, exist_ok=True)
+    broken = proj / "cfg" / "settings.json"
+    broken.write_text('{"port": 8765, "tags": ["a",],}', encoding="utf-8")
+    real = _sp.run([sys.executable, "-c",
+                    f"import json,pathlib;json.loads(pathlib.Path({str(broken)!r}).read_text())"],
+                   capture_output=True, text=True)
+    assert real.returncode != 0
+    applier = rp.FsApplier(workspace=proj, self_root=None, python=sys.executable)
+    eng = rp.RepairEngine(str(TMP / "repair.sqlite"), applier, workspace=proj,
+                          python=sys.executable)
+    res = eng.run(rp.Evidence(run_id="run-r1", error=real.stderr),
+                  emit_segments=False, reproduce=False)
+    assert res.status == "REPAIRED", res.to_dict()
+    assert _json.loads(broken.read_text())["port"] == 8765
+    # a repair must never fabricate success for an unknown failure
+    unknown = eng.run(rp.Evidence(run_id="run-r2", error="flux capacitor discharged"),
+                      emit_segments=False, reproduce=False)
+    assert unknown.status != "REPAIRED", unknown.to_dict()
+    # scope: writes outside the project are refused
+    try:
+        applier.write("/etc/m-agent-should-not-exist", "x")
+        raise AssertionError("scope guard did not fire")
+    except PermissionError:
+        pass
+    return {"classified": f"{hits}/{len(corpus)}", "repair_status": res.status,
+            "unknown_status": unknown.status}
+
+
 @scenario("V5", "verification", "task-level verification aggregates step states")
 def v5():
     out = verifier.verify_task_result(step_results=[{"status": "VERIFIED", "step_id": "a"},

@@ -6,6 +6,8 @@ black box (context traces, memory, artifacts, plans, workers, capacity, policy).
 """
 from __future__ import annotations
 
+import sys
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter
@@ -236,3 +238,51 @@ def conversation_segments(conversation_id: str, limit: int = 200) -> dict[str, A
 def segments_stats() -> dict[str, Any]:
     from app.nextgen import segments
     return segments.stats(DB)
+
+
+# --------------------------------------------------------------- self-repair
+class RepairIn(BaseModel):
+    run_id: str
+    allow_self: bool = True
+    reproduce: bool = True
+    patch_enabled: bool = False
+
+
+def _repair_engine(allow_self: bool):
+    from app.nextgen import repair as repair_mod
+    applier = repair_mod.FsApplier(workspace=config.WORKSPACE_DIR, self_root=config.ROOT,
+                                   allow_self=allow_self,
+                                   python=str(Path(sys.executable)))
+    return repair_mod.RepairEngine(DB, applier, workspace=config.WORKSPACE_DIR,
+                                   python=str(sys.executable))
+
+
+@router.post("/repair")
+def repair_run(body: RepairIn) -> dict[str, Any]:
+    """Diagnose a failed run from its persisted evidence and repair what is provable.
+
+    Deterministic strategies only (path, json, bytecode, dependency, port, directory);
+    anything needing a code patch returns `NEEDS_MODEL` instead of guessing.
+    """
+    engine = _repair_engine(body.allow_self)
+    evidence = engine.capture(body.run_id)
+    result = engine.run(evidence, run_id=body.run_id,
+                        conversation_id=evidence.conversation_id,
+                        reproduce=body.reproduce, emit_segments=True,
+                        patch=(None if not body.patch_enabled else None))
+    return {"ok": True, **result.to_dict()}
+
+
+@router.get("/repairs")
+def repair_history(limit: int = 50) -> dict[str, Any]:
+    engine = _repair_engine(True)
+    rows = engine.history(limit=limit)
+    return {"count": len(rows), "repairs": rows}
+
+
+@router.get("/repairs/{repair_id}")
+def repair_detail(repair_id: str) -> dict[str, Any]:
+    for row in _repair_engine(True).history(limit=500):
+        if row["repair_id"] == repair_id:
+            return row
+    return {"error": "repair not found", "repair_id": repair_id}

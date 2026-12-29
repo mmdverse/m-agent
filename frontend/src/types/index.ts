@@ -6,7 +6,7 @@ export interface Event {
   id: string; type: string; timestamp: string; run_id?: string; agent?: string;
   tool?: string; status: string; message: string; data?: Record<string, unknown>
 }
-export type SegmentKind = 'think'|'plan'|'tool_call'|'tool_result'|'recovery'|'verify'|'artifact'|'answer'|'note'
+export type SegmentKind = 'think'|'plan'|'tool_call'|'tool_result'|'recovery'|'verify'|'artifact'|'answer'|'note'|'repair'
 export type SegmentStatus = 'running'|'ok'|'error'|'skipped'|'info'
 /** One step of a turn's progressive trace (think → tool → recovery → verify → answer). */
 export interface Segment {

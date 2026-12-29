@@ -24,7 +24,7 @@ const COPY = {
     show: 'نمایش مراحل', hide: 'بستن مراحل', loading: 'در حال بارگذاری مراحل…',
     loadFailed: 'مراحل این اجرا قابل بازیابی نبود', none: 'مرحلهای ثبت نشده است',
     think: 'اندیشه', plan: 'نقشه', tool: 'ابزار', recovery: 'بازیابی', verify: 'بررسی',
-    answer: 'پاسخ', artifact: 'خروجی', note: 'یادداشت',
+    answer: 'پاسخ', artifact: 'خروجی', note: 'یادداشت', repair: 'ترمیم',
     running: 'در حال اجرا', ok: 'موفق', error: 'ناموفق', skipped: 'رد شد', info: 'اطلاع',
     verified: 'تأییدشده', partial: 'تأیید نسبی', unverified: 'تأییدنشده', failed: 'ناموفق',
   },
@@ -33,7 +33,7 @@ const COPY = {
     show: 'Show steps', hide: 'Hide steps', loading: 'Loading steps…',
     loadFailed: 'The steps for this run could not be loaded', none: 'No steps recorded',
     think: 'Thinking', plan: 'Plan', tool: 'Tool', recovery: 'Recovery', verify: 'Check',
-    answer: 'Answer', artifact: 'Output', note: 'Note',
+    answer: 'Answer', artifact: 'Output', note: 'Note', repair: 'Repair',
     running: 'Running', ok: 'Done', error: 'Failed', skipped: 'Skipped', info: 'Info',
     verified: 'Verified', partial: 'Partial', unverified: 'Unverified', failed: 'Failed',
   },
@@ -42,13 +42,14 @@ const COPY = {
 const ICONS: Record<SegmentKind, LucideIcon> = {
   think: Brain, plan: ListTree, tool_call: Wrench, tool_result: Wrench,
   recovery: AlertTriangle, verify: ShieldCheck, artifact: FileOutput,
-  answer: MessageSquare, note: MessageSquare,
+  answer: MessageSquare, note: MessageSquare, repair: Wrench,
 }
 
 const toneOf = (kind: SegmentKind, status: string): string => {
   if (status === 'error') return 'var(--err)'
   if (status === 'running') return 'var(--accent)'
   if (kind === 'recovery') return 'var(--warn, #D8A657)'
+  if (kind === 'repair') return status === 'ok' ? 'var(--ok, #4FB477)' : 'var(--warn, #D8A657)'
   if (kind === 'verify') return status === 'ok' ? 'var(--ok, #4FB477)' : 'var(--warn, #D8A657)'
   if (kind === 'tool_call') return 'var(--accent)'
   return 'var(--muted, #8A8F98)'
@@ -71,9 +72,9 @@ const verifyStateOf = (status: string, body: string): string => {
   return status
 }
 
-const LABEL_KEY: Record<SegmentKind, 'think'|'plan'|'tool'|'recovery'|'verify'|'answer'|'artifact'|'note'> = {
+const LABEL_KEY: Record<SegmentKind, 'think'|'plan'|'tool'|'recovery'|'verify'|'answer'|'artifact'|'note'|'repair'> = {
   think: 'think', plan: 'plan', tool_call: 'tool', tool_result: 'tool', recovery: 'recovery',
-  verify: 'verify', answer: 'answer', artifact: 'artifact', note: 'note',
+  verify: 'verify', answer: 'answer', artifact: 'artifact', note: 'note', repair: 'repair',
 }
 const label = (kind: SegmentKind, lang: Lang): string => COPY[lang][LABEL_KEY[kind]]
 
@@ -85,7 +86,7 @@ const Row: React.FC<{ seg: Segment; lang: Lang; live?: boolean }> = ({ seg, lang
   const tone = toneOf(seg.kind, state)
   const Icon = ICONS[seg.kind] || MessageSquare
   const hasBody = Boolean((seg.body || '').trim())
-  const alwaysOpen = seg.kind === 'recovery' || state === 'error'
+  const alwaysOpen = seg.kind === 'recovery' || seg.kind === 'repair' || state === 'error'
   const expanded = open || alwaysOpen
   return (
     <div data-testid="segment-row" data-kind={seg.kind} data-status={state}

@@ -7,9 +7,9 @@
 | Baseline commit | `df16600d99a2` |
 | Runtime used for all numbers | Python 3.13 (`.venv`), SQLite 3.x with FTS5, x86_64 sandbox |
 | Frontend | rebuilt for the segment timeline (§17) — `npm run build` clean, 0 type errors |
-| Eval harness | 52 scenarios, **52/52 passing** (`eval_report.json`) |
-| Test suite | **224 passed**, 3 failed — all 3 proven pre-existing at baseline |
-| API compatibility | 214/214 baseline operations still present, 22 new `/api/nextgen/*` ops (236 total) |
+| Eval harness | 53 scenarios, **53/53 passing** (`eval_report.json`) |
+| Test suite | **256 passed**, 3 failed — all 3 proven pre-existing at baseline |
+| API compatibility | 214/214 baseline operations still present, 25 new `/api/nextgen/*` ops (239 total) |
 
 ---
 
@@ -724,3 +724,31 @@ The 9 frames for 7 segments are the tool calls opened `running` and completed in
 **Non-goals honoured:** no chain-of-thought is surfaced, the assistant body is still
 only the final answer, segment text never enters the prompt, and the context budget is
 unchanged (`C1` — 2 000 messages in ~2 177 tokens — still passes).
+
+---
+
+## 18. Self-repair — phase 1 (see `M_AGENT_SELF_REPAIR_DESIGN.md`)
+
+A failed run can now be handed to `POST /api/nextgen/repair`. The engine rebuilds the
+failure **from the database** (task, failing step, tool, real stderr, last tool call),
+classifies it into one of 18 classes, fingerprints it, and walks a closed table of
+parameterised repairs until the *same check that failed* passes.
+
+Shipped in this phase: `nextgen/repair.py` (engine, taxonomy, 6 deterministic strategies,
+snapshot/rollback, budget + repeat guards, redaction, `repair_runs` persistence),
+`repair` segments in the turn timeline, and three additive endpoints
+(`POST /api/nextgen/repair`, `GET /api/nextgen/repairs`, `GET /api/nextgen/repairs/{id}`).
+
+Scope follows the user's decision — the repair applier may read and write the **m-agent
+project itself**, not only the workspace sandbox — while the normal agent jail is left
+untouched (`FsApplier.guard()`, `allow_self` kill switch).
+
+Measured: `tests/nextgen/test_repair.py` **29 passed** (0.9 s),
+`tests/integration/test_repair_api.py` **3 passed** (3.7 s: a real failed run with a real
+`JSONDecodeError` → `REPAIRED`, the file re-parses, the original is snapshotted, and a
+`repair` segment appears in the run timeline), full suite **256 passed** / 3 pre-existing
+failures (85 s), eval **53/53** (6.1 s, scenario `F1`: 12/12 classification, unknown
+failures never claimed, scope guard fires).
+
+Not yet wired (phase 2): model-backed code patches, repair memory, safe self-restart with
+resumption of the interrupted run, and the conversational "fix it" trigger.

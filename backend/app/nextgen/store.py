@@ -179,6 +179,25 @@ _DDL = [
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_seg_run_seq ON turn_segments(run_id, seq)",
     "CREATE INDEX IF NOT EXISTS idx_seg_conv ON turn_segments(conversation_id, created_at)",
 
+    # ---------------- self-repair ------------------------------------------
+    """CREATE TABLE IF NOT EXISTS repair_runs (
+        repair_id TEXT PRIMARY KEY,
+        run_id TEXT,
+        conversation_id TEXT,
+        fingerprint TEXT NOT NULL,
+        klass TEXT NOT NULL,
+        status TEXT NOT NULL,
+        diagnosis TEXT,
+        attempts TEXT,
+        snapshot_dir TEXT,
+        evidence TEXT,
+        duration_ms REAL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_repair_fp ON repair_runs(fingerprint, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_repair_run ON repair_runs(run_id)",
+
     # ---------------- observability ---------------------------------------
     """CREATE TABLE IF NOT EXISTS turn_traces (
         trace_id TEXT PRIMARY KEY,

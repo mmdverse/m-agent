@@ -24,7 +24,7 @@ from typing import Any
 from app.nextgen import store
 
 KINDS = ("think", "plan", "tool_call", "tool_result", "recovery", "verify",
-         "artifact", "answer", "note")
+         "artifact", "answer", "note", "repair")
 STATUSES = ("running", "ok", "error", "skipped", "info")
 MAX_TITLE = 200
 MAX_BODY = 4000
