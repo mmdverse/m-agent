@@ -213,12 +213,21 @@ def main() -> int:
                         orb_texts.append(t)
                 if "STREAMING" in current and not live_shot_taken:
                     live_shot_taken = True
+                    # let the big-bang expansion settle before the portrait is taken
+                    page.wait_for_timeout(900)
                     page.screenshot(path=str(OUT / "22-run-live-orb.png"))
+                    results["live_orb_box"] = page.evaluate(
+                        "() => { const n = document.querySelector('[data-testid=\"live-orb\"]');"
+                        " if (!n) return null; const r = n.getBoundingClientRect();"
+                        " return { w: Math.round(r.width), h: Math.round(r.height) }; }")
                 if "COMPLETED" in current or "ERROR" in current:
                     break
                 page.wait_for_timeout(60)
-            # let the final answer land
-            page.wait_for_timeout(1500)
+            # the globe must implode when the turn ends, not linger under the card
+            page.wait_for_timeout(220)
+            page.screenshot(path=str(OUT / "22-run-implode.png"))
+            page.wait_for_timeout(2200)
+            results["live_orb_after_completion"] = page.locator('[data-testid="live-orb"]').count()
             page.screenshot(path=str(OUT / "22-app-final.png"), full_page=True)
 
             results["states_seen"] = seen
@@ -259,6 +268,7 @@ def main() -> int:
         "orb_text_follows_the_task": bool(texts) and any(
             ("step" in t.lower() or "final answer" in t.lower()) for t in texts),
         "orb_text_updates_live": results.get("orb_text_changes", 0) >= 1,
+        "globe_implodes_when_the_turn_ends": results.get("live_orb_after_completion") == 0,
     }
     ok = ok and all(results["checks"].values())
     results["ok"] = ok

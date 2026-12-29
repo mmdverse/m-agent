@@ -339,19 +339,6 @@ export const ChatPage: React.FC = () => {
   })
   // stable key so the globe only re-forms when the *set* of lines changes
   const liveRings = useSteadyText(liveRingSource.join('|'))
-  const lastAssistant = [...messages].reverse().find(m => m.role === 'assistant')
-  const historyDigest = (lastAssistant?.metadata?.segments || []) as { title?: string }[]
-  const historyOrbText = useSteadyText(composeTaskText({
-    titles: historyDigest.map(x => x.title),
-    steps: historyDigest.length,
-    tail: 'final answer',
-  }) || orbText)
-  const historyRingSource = composeRingLines({
-    titles: historyDigest.map(x => x.title),
-    steps: historyDigest.length,
-    tail: 'final answer',
-  })
-  const historyRings = useSteadyText(historyRingSource.join('|'))
   return <div className="flex h-full min-h-0">
     <div className="flex-1 flex flex-col min-w-0 min-h-0">
       {/* Messages */}
@@ -369,15 +356,15 @@ export const ChatPage: React.FC = () => {
               pulseSignal={orb.pulseSignal}
               pulseLatitude={orb.pulseLatitude}
               bands={17}
-              glyphScale={0.82}
+              glyphScale={0.8}
               spacing={0.92}
-              lineHeight={0.86}
+              lineHeight={1}
               fontFamily="Spuntino"
               fontWeight={600}
               perspective={0.34}
               rim={0.28}
               highlight={0.4}
-              backOpacity={0.24}
+              backOpacity={0.13}
               size={1}
               spin={0.055}
               flow={0.34}
@@ -461,34 +448,6 @@ export const ChatPage: React.FC = () => {
             </div>
           </motion.div>)}
 
-          {/* Finished answer: the globe travels under the card and keeps the turn's titles */}
-          {!liveActive && lastAssistant && <motion.div data-testid="answer-orb"
-            initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}
-            transition={{ type: 'spring', stiffness: 200, damping: 26 }}
-            className="flex justify-center pt-1 pb-2">
-            <MOrbitalCore
-              className="w-[min(736px,92vw,62vh)] h-[min(736px,92vw,62vh)]"
-              text={historyOrbText}
-              ringText={historyRings ? historyRings.split('|').filter(Boolean) : undefined}
-              state="COMPLETED"
-              bands={16}
-              glyphScale={0.66}
-              spacing={1}
-              lineHeight={0.9}
-              fontFamily="Spuntino"
-              fontWeight={600}
-              perspective={0.36}
-              rim={0.26}
-              highlight={0.4}
-              backOpacity={0.18}
-              spin={0.045}
-              flow={0.3}
-              size={0.98}
-              pulseStrength={0.7}
-              ariaLabel={historyOrbText}
-            />
-          </motion.div>}
-
           {/* Live streaming response: real reasoning + real answer deltas */}
           <AnimatePresence>{liveActive && <motion.div data-testid="live-answer-card" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
             className="flex flex-col gap-1.5">
@@ -537,19 +496,37 @@ export const ChatPage: React.FC = () => {
                     </div>}
               </div>
             </SwarmCursor>
-            {/* the globe lives under the card and rides down with it as the answer grows */}
-            <div className="flex justify-center pt-1" data-testid="live-orb">
+            {/* The globe lives under the card, rides down with it while the turn runs, and
+                is born / dies like a small bang: a point that inflates, then collapses. */}
+            <motion.div
+              data-testid="live-orb"
+              className="flex justify-center pt-1 origin-center"
+              initial={{ scale: 0.03, opacity: 0 }}
+              animate={{
+                scale: 1,
+                opacity: 1,
+                transition: {
+                  scale: { type: 'spring', stiffness: 150, damping: 17, mass: 0.9 },
+                  opacity: { duration: 0.45, ease: 'easeOut' },
+                },
+              }}
+              exit={{
+                scale: 0.03,
+                opacity: 0,
+                transition: { duration: 0.5, ease: 'easeIn' },
+              }}
+            >
               <MOrbitalCore
-                className="w-[min(736px,92vw,62vh)] h-[min(736px,92vw,62vh)]"
+                className="w-[min(184px,46vw)] h-[min(184px,46vw)]"
                 text={liveOrbText}
                 ringText={liveRings ? liveRings.split('|').filter(Boolean) : undefined}
                 state={orb.state}
                 pulseSignal={orb.pulseSignal}
                 pulseLatitude={orb.pulseLatitude}
-                bands={16}
-                glyphScale={0.66}
+                bands={9}
+                glyphScale={0.83}
                 spacing={1}
-                lineHeight={0.9}
+                lineHeight={1}
                 fontFamily="Spuntino"
                 fontWeight={600}
                 perspective={0.36}
@@ -562,7 +539,7 @@ export const ChatPage: React.FC = () => {
                 pulseStrength={0.7}
                 ariaLabel={statusLabel}
               />
-            </div>
+            </motion.div>
           </motion.div>}</AnimatePresence>
           <div ref={endRef}/>
         </div>

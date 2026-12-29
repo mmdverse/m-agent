@@ -97,8 +97,10 @@ export function buildBands(cfg: OrbitalConfig): GlyphField {
   let cursor = 0
 
   for (let i = 0; i < bands; i++) {
-    // evenly spaced latitudes, skipping the degenerate poles
-    const latitude = -Math.PI / 2 + (Math.PI * (i + 0.5)) / bands
+    // Bands are spaced evenly in *screen* height (equal steps of sin φ), not in latitude.
+    // Spacing by latitude would squeeze the polar rows into a few pixels and blow the middle
+    // apart; this way every row gets the same slice of the sphere, like the reference.
+    const latitude = Math.asin(clamp(-1 + (2 * (i + 0.5)) / bands, -1, 1))
     const radius = Math.cos(latitude)
     const y = Math.sin(latitude)
     const circumference = 2 * Math.PI * radius

@@ -367,9 +367,11 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
 
   private resize(): void {
     if (!this.canvas.isConnected && this.canvas.parentElement === null) return
+    // Layout size, not the painted rect: a parent that animates `transform: scale()`
+    // would otherwise hand us a 5 px rect at mount and the canvas would stay blurry forever.
     const rect = this.canvas.getBoundingClientRect()
-    const w = Math.max(1, Math.round(rect.width))
-    const h = Math.max(1, Math.round(rect.height))
+    const w = Math.max(1, Math.round(this.canvas.offsetWidth || rect.width))
+    const h = Math.max(1, Math.round(this.canvas.offsetHeight || rect.height))
     this.dpr = clamp((typeof window !== 'undefined' ? window.devicePixelRatio : 1) || 1, 1, 2.5)
     this.width = w
     this.height = h
@@ -712,6 +714,16 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
         cx,
         cy,
       })
+      // Tangent at this point of the ring → the letter leans with the surface instead of
+      // standing bolt upright. This is what makes the globe read as a ball of text rather
+      // than a flat disc with rows on it.
+      const dTheta = 0.02
+      const gxT = Math.sin(theta + dTheta) * ringRadius
+      const gzT = Math.cos(theta + dTheta) * ringRadius
+      const pT = project(
+        transform({ x: gxT * radius, y: yUnit * radius, z: gzT * radius }, this.yaw, tiltRad),
+        { radius, perspective: this.cfg.perspective, cx, cy },
+      )
       // lighting: one soft key light from the upper left, like the reference globe.
       // Unit direction of the surface normal in view space.
       const nx = rotated.x / radius, ny = rotated.y / radius, nz = rotated.z / radius
@@ -778,7 +790,12 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
       const sprite = this.spriteFor(g.char, ink, alpha, size)
       if (!sprite) continue
       const dw = sprite.w * squash
-      ctx.drawImage(sprite.canvas, Math.round(s * sx - dw / 2), Math.round(s * sy - sprite.h / 2), dw, sprite.h)
+      const ang = Math.atan2(pT.sy - p.sy, pT.sx - p.sx)
+      const ca = Math.cos(ang) * s
+      const sa = Math.sin(ang) * s
+      // translate to the glyph, rotate onto the tangent, then draw centred
+      ctx.setTransform(ca, sa, -sa, ca, s * sx, s * sy)
+      ctx.drawImage(sprite.canvas, -dw / 2, -sprite.h / 2, dw, sprite.h)
     }
     ctx.setTransform(1, 0, 0, 1, 0, 0)
 
