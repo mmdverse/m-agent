@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.acceptance
+
 from app.ingest.chunks import chunk_text, verify_coverage
 from app.ingest.runner import LargeTaskRunner
 from app.ingest.store import IngestionStore

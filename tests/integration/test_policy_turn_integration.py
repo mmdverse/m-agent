@@ -150,7 +150,10 @@ def test_broken_policy_falls_back_to_raw_without_breaking_turn(client, registere
     rec = next(r for r in _logs()[before:] if r.get("run_id") == run.json()["run_id"])
     assert rec.get("fallback_raw") is True
     assert rec.get("error")
-    assert rec["mode"] == "raw"
+    # Deliberate (policy/turn.py `_fallback_raw`): a broken engine must NOT drop to
+    # raw mode — raw disables the tool catalog and would silently disarm guardrails.
+    # The degradation is visible via fallback_raw + error + the policy_fallback_raw counter.
+    assert rec["mode"] == "executor"
     assert any(exact in str(m.get("content", "")) for req in _ProviderHandler.seen
                for m in req.get("messages", []) if m.get("role") == "user")
     assert exact.strip()[:10] in task["result"] or rec["fallback_raw"] is True
@@ -174,6 +177,7 @@ def test_request_raw_switch_is_byte_exact_on_input_and_output(client, registered
         time.sleep(0.1)
     assert task["status"] == "completed", task.get("error")
     rec = next(r for r in _logs() if r.get("run_id") == run.json()["run_id"])
+    # Explicit raw request: mode is raw and input/output are byte-exact (no rewriting).
     assert rec["mode"] == "raw"
     assert any(m.get("content") == exact_in for req in _ProviderHandler.seen
                for m in req.get("messages", []) if m.get("role") == "user")

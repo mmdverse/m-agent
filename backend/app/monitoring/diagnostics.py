@@ -86,8 +86,10 @@ class DiagnosticsEngine:
                     elif name == "frontend":
                         import subprocess
                         from app.core import config
-                        r = subprocess.run(["npm", "run", "build"], cwd=str(config.ROOT / "frontend"),
-                                           capture_output=True, text=True, timeout=180)
+                        r = await asyncio.to_thread(
+                            subprocess.run, ["npm", "run", "build"],
+                            cwd=str(config.ROOT / "frontend"),
+                            capture_output=True, text=True, timeout=180)
                         actions.append({"issue": name, "fix": "npm run build", "exit_code": r.returncode,
                                         "detail": (r.stdout + r.stderr)[-300:]})
                     elif name in ("logs", "cpu", "ram", "disk"):

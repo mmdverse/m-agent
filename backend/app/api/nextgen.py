@@ -15,6 +15,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from app.core import config
+from app.database.models import SessionLocal, Task
 from app.nextgen import artifacts as art_mod
 from app.nextgen import capacity, embeddings, policy, security, store
 from app.nextgen.context import ContextEngine
@@ -127,7 +128,12 @@ def list_artifacts(conversation_id: str = "", run_id: str = "", limit: int = 50)
 
 @router.get("/artifacts/{artifact_id}")
 def read_artifact(artifact_id: str, start_line: int = 1, end_line: int | None = None) -> dict[str, Any]:
-    return art_mod.ArtifactStore(DB).read(artifact_id, start_line=start_line, end_line=end_line)
+    from app.api.deps import api_error
+    try:
+        return art_mod.ArtifactStore(DB).read(artifact_id, start_line=start_line,
+                                              end_line=end_line)
+    except Exception as e:
+        raise api_error(e)
 
 
 @router.get("/plan")
@@ -262,7 +268,11 @@ def _repair_engine(allow_self: bool):
 @router.post("/repair/jobs")
 async def start_repair_job(body: RepairIn) -> dict[str, Any]:
     """Durable repair: returns immediately, survives a closed tab or a dropped socket."""
+    from fastapi import HTTPException
     from app.nextgen import repair_runner
+    with SessionLocal() as db:
+        if not db.get(Task, body.run_id):
+            raise HTTPException(status_code=404, detail=f"run not found: {body.run_id}")
     repair_id = repair_runner.create(DB, run_id=body.run_id,
                                      reason="HTTP /repair/jobs")
     asyncio.create_task(repair_runner.start_background(
@@ -280,9 +290,12 @@ def repair_jobs(limit: int = 50, state: str = "") -> dict[str, Any]:
 
 @router.get("/repair/jobs/{repair_id}")
 def repair_job(repair_id: str) -> dict[str, Any]:
+    from fastapi import HTTPException
     from app.nextgen import repair_runner
     row = repair_runner.get(DB, repair_id)
-    return row or {"error": "repair job not found", "repair_id": repair_id}
+    if not row:
+        raise HTTPException(status_code=404, detail=f"repair job not found: {repair_id}")
+    return row
 
 
 @router.get("/repair/channel")
@@ -311,7 +324,11 @@ def repair_run(body: RepairIn) -> dict[str, Any]:
             reproduce=body.reproduce, auto_restart=False))
         return {"ok": True, "background": True, "repair_id": repair_id,
                 "state": "queued", **(repair_runner.get(DB, repair_id) or {})}
+    from fastapi import HTTPException
     from app.nextgen import repair_runner
+    with SessionLocal() as db:
+        if not db.get(Task, body.run_id):
+            raise HTTPException(status_code=404, detail=f"run not found: {body.run_id}")
     engine = repair_runner.build_engine(DB, allow_self=body.allow_self,
                                         patch=body.patch_enabled)
     evidence = engine.capture(body.run_id)
@@ -330,10 +347,11 @@ def repair_history(limit: int = 50) -> dict[str, Any]:
 
 @router.get("/repairs/{repair_id}")
 def repair_detail(repair_id: str) -> dict[str, Any]:
+    from fastapi import HTTPException
     for row in _repair_engine(True).history(limit=500):
         if row["repair_id"] == repair_id:
             return row
-    return {"error": "repair not found", "repair_id": repair_id}
+    raise HTTPException(status_code=404, detail=f"repair not found: {repair_id}")
 
 
 # ---------------------------------------------------------------- supervisor

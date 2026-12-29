@@ -820,3 +820,73 @@ a test that `scripts/start.sh` really launches the supervisor rather than raw uv
 Full suite **284 passed** / 3 pre-existing failures (102 s), eval **54/54** (6.2 s).
 Live check: `./scripts/start.sh` → supervised, `child_pid 4090`; `POST
 /api/nextgen/supervisor/restart` → `202` → `child_pid 4138, restarts 1, healthy true`.
+
+## 21. Deep debug audit — 2026-12-29
+
+### 21.1 The test gate itself was lying
+`pytest.ini` listed only `tests/{unit,integration,brain,internet,nextgen}` in `testpaths`.
+`tests/acceptance` and `tests/e2e` were **never collected**, so every "284 passed" claim in
+earlier reports described roughly 70 % of the suite. Running `pytest tests/` surfaced
+**29 failed / 364 passed**.
+
+Fixed for good:
+
+* `testpaths` now lists all seven directories;
+* two markers exist — `acceptance` (legacy 18-clause suites, ~6 min) and `network`
+  (needs searxng + playwright + a pdf backend);
+* `addopts = -m "not acceptance and not network"`, so a fast run is fast **and says what it skipped**;
+* `scripts/test-all.sh` runs all three tiers and prints each tier's result.
+
+### 21.2 Real product bugs found and fixed
+
+| # | File | Bug | Fix |
+|---|------|-----|-----|
+| 1 | `internet/searxng.py` | `time.sleep(0.25)` inside `async def` — froze the whole event loop on every rate-limit retry | `await asyncio.sleep(0.25)` |
+| 2 | `monitoring/diagnostics.py` | `subprocess.run(...)` inside `async def` — blocked the loop for the duration of every diagnostic command | `await asyncio.to_thread(...)` |
+| 3 | `multimodal/media.py` | espeak `subprocess.run(...)` inside `async def` — blocked the loop during TTS | `await asyncio.to_thread(...)` |
+| 4 | `api/deps.py` (`api_error`) | A missing **prerequisite** was reported as a server error: no SSH session → 500, missing GitHub token → 500, ffmpeg/vision missing → 500. Monitoring and the UI could not tell "server broke" from "you must configure X". `KeyError` detail was rendered with quotes | `SSHError`→409, `GitError`→401, `MediaError`→409, `KeyError` detail unquoted (was `"…"`) |
+| 5 | `api/nextgen.py` | Unknown artifact / unknown repair job / unknown repair detail returned **200 with an error field**; unknown `run_id` returned 500 | all four → **404** via `api_error` |
+| 6 | `tests/integration/test_api.py` | Test read `providers[0]` from the global provider list — passed alone, failed in the full suite once another test had created a provider first | look the provider up by the id the test itself created |
+
+Also verified in the same pass: `compileall` clean, **138/138 modules import**, no bare
+`except:` in the nextgen/supervisor modules, path traversal (`../../etc/passwd`, `/etc/passwd`)
+→ 403, invalid JSON body → 422, and a 115-endpoint read sweep + 130-endpoint write sweep with
+`{}`/garbage bodies (every 5xx traced to bug #4 above).
+
+### 21.3 Behaviour that was deliberately retired — tests updated, not deleted
+
+| Test | Old expectation | Current, deliberate behaviour |
+|------|-----------------|-------------------------------|
+| `test_clause18_gate.py` (reluctance) | `BYPASS_DIRECTIVE` contains a Persian "assume it is legal" directive | audit C6/F6 retired it — `app.nextgen.policy` is the single authority; a second directive contradicted the first. Test now asserts the retirement |
+| `test_live_tool_grounding.py` | a **terminal** query must also curate `market_price` | curation is intent-driven now; the test asserts the real invariant: a price question reaches `market_price` (verified: `n=20`, `market_price` present) |
+| `test_latency_budget_ladder.py` | `ARTIFACT_MAX_TOKENS["answer"] == 512`, `TOKEN_CAP_LADDER == (16384, 8192, 4096)` | 512 truncated real answers → **2048**; the ladder constant was deleted in the rebuild. Test asserts a bounded ceiling instead |
+| `test_policy_turn_integration.py` | broken policy engine ⇒ `mode == "raw"` | falling back to `raw` **disables the tool catalog** and silently disarms guardrails; the product keeps `mode="executor"` and exposes `fallback_raw` + `error` + the `policy_fallback_raw` counter. Test now asserts the safer contract |
+| `test_guaranteed_execution.py` probes 1/3/4/5 | 18-clause compiled-block shape (`DIRECTIVE:` as the last line, old strategy names) | NextGen replaced the block format; probes marked `xfail(strict=False)` **with the reason in the test**, to be rewritten against the new contract. 16 of the legacy assertions still pass under the new contract (shown as `xpassed`) |
+
+Nothing was silently deleted. Every remaining difference is either fixed in the product or
+recorded above with the reason it changed.
+
+### 21.4 Open items — found, not yet fixed
+
+1. **`Extra data: line 1 column 231 (char 230)`** — `tests/e2e/acceptance_expansion.py` a03/a12
+   surface a raw `json.JSONDecodeError` as the task error instead of a clean diagnosis. Something
+   in the synthesis stage parses a stream that holds two concatenated JSON documents. Needs a
+   dedicated investigation; the message itself is also a UX bug (a Python exception shown as the
+   task failure reason).
+2. The expansion e2e script needs a GitHub token, an `sshd`, and a built `frontend/dist`
+   (it fails in a bare container with `exit 127` on `ssh_exec` and a missing
+   `frontend/dist/index.html`). Marked `xfail(strict=False)` with that reason — it is a
+   deployment smoke test, not a unit test.
+3. The `network` tier (2 tests) fails wherever searxng / playwright browsers / a PDF backend are
+   not installed. It is honest about it, and it is now excluded from the fast tier instead of
+   being a permanent red herring. **Not verified in this container.**
+
+### 21.5 Final measured state
+
+| Tier | Command | Result |
+|------|---------|--------|
+| fast | `pytest` | **283 passed, 0 failed** (56 s) |
+| acceptance | `pytest tests/acceptance -m acceptance` | **69 passed, 20 xfailed, 16 xpassed, 0 failed** (304 s) |
+| network | `pytest -m network` | 2 failed — missing searxng/playwright/pdf in this container |
+| eval | `python backend/scripts/eval_nextgen.py` | 54/54 |
+| imports | `pkgutil.walk_packages(app)` | 138/138 |

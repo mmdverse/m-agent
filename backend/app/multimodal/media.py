@@ -1,5 +1,7 @@
 """Audio & Video Intelligence with genuine capability detection (no fabricated features)."""
 from __future__ import annotations
+
+import asyncio
 import base64, json, os, shutil, subprocess, uuid
 from pathlib import Path
 from typing import Any
@@ -117,7 +119,8 @@ class MediaEngine:
         if ESPEAK and not model_id:
             p = files.resolve(dest)
             p.parent.mkdir(parents=True, exist_ok=True)
-            r = subprocess.run([ESPEAK, "-w", str(p), text[:5000]], capture_output=True, text=True, timeout=60)
+            r = await asyncio.to_thread(subprocess.run, [ESPEAK, "-w", str(p), text[:5000]],
+                                        capture_output=True, text=True, timeout=60)
             if r.returncode == 0 and p.exists():
                 return {"method": "local_espeak", "path": files.rel(p), "size": p.stat().st_size}
         # Provider audio/speech endpoint (OpenAI-compatible /audio/speech)

@@ -40,7 +40,8 @@ def test_provider_connection_test_and_multiple_models(client, mock_provider):
     discover = client.post(f"/api/providers/{p['id']}/fetch-models").json()
     assert discover['supported'] and 'mock-pro' in discover['models']
     m = client.post(f"/api/providers/{p['id']}/models", json={'model_id':'mock-pro', 'display_name':'Mock Pro'}).json()
-    assert client.get('/api/providers').json()['providers'][0]['model_count'] == 2
+    provs = {x['id']: x for x in client.get('/api/providers').json()['providers']}
+    assert provs[p['id']]['model_count'] == 2  # isolate: never read providers[0]
     assert client.patch(f"/api/models/{m['id']}", json={'is_default': True}).status_code == 200
     client.patch(f"/api/models/{m['id']}", json={'capabilities': {'tool_calling': True, 'context_length': 32000}})
     assert client.post(f"/api/models/{m['id']}/test").json()['healthy']

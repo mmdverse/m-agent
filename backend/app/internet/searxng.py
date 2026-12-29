@@ -1,5 +1,7 @@
 """Manage a genuine local SearXNG metasearch instance (no Docker/nginx required)."""
 from __future__ import annotations
+
+import asyncio
 import os, secrets, subprocess, time
 from pathlib import Path
 from typing import Any
@@ -71,7 +73,7 @@ class SearXNGManager:
             self.last_error = redact_secrets(str(e)[:200])
             return False
         for _ in range(30):
-            time.sleep(0.25)
+            await asyncio.sleep(0.25)   # never block the loop while the search engine boots
             if await self.health(timeout=1.5):
                 return True
         return await self.health(timeout=2.0)

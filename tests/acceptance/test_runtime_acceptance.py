@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.acceptance
+
 from app.core import config
 from app.terminal.executor import terminal
 from app.workspace.scope import scope_config

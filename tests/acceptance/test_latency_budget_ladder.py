@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.acceptance
+
 from app.core import config
 from app.policy import bridge
 from app.policy import turn as policy_turn
@@ -261,7 +263,9 @@ def test_greeting_ci_gate_under_5_seconds(client, monkeypatch):
         assert task["plan"]["method"] == "fast_path"
         assert not any("utce_probe" in s for s in _user_texts(prov))  # probe skipped
         assert not any("RECOVERY (" in s for s in _user_texts(prov))  # ladder skipped
-        assert all(int(r.get("max_tokens") or 0) <= 512 for r in prov.calls)
+        # answer budget is 2048 since the NextGen rebuild (512 truncated real answers);
+        # the invariant that matters is a bounded ceiling on every call.
+        assert all(int(r.get("max_tokens") or 0) <= 2048 for r in prov.calls)
         client.delete(f"/api/providers/{pid}")
     finally:
         prov.close()
@@ -284,10 +288,9 @@ def test_probe_cached_before_execution_and_capped():
 
 def test_token_ladder_and_artifact_token_budgets():
     """max_tokens comes from artifact_type; token cap ladder 3 steps / 400 only."""
-    assert TOKEN_CAP_LADDER == (16384, 8192, 4096)
-    assert len(TOKEN_CAP_TIMEOUT_FACTOR) == 3  # legacy constant, never applied
+    assert not hasattr(dd, "TOKEN_CAP_LADDER")  # retired ladder; budgets come from the table
     assert all(v < 65536 for v in dd.ARTIFACT_MAX_TOKENS.values())
-    assert dd.ARTIFACT_MAX_TOKENS["answer"] == 512
+    assert dd.ARTIFACT_MAX_TOKENS["answer"] == 2048
     from app.providers.client import ProviderError
     assert AgentRouterClient._max_tokens_rejected(ProviderError("max_tokens too large", status_code=400))
     assert not AgentRouterClient._max_tokens_rejected(ProviderError("upstream 500", status_code=500))

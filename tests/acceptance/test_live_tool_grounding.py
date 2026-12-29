@@ -16,6 +16,8 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+
+pytestmark = pytest.mark.acceptance
 from fastapi.testclient import TestClient
 
 from app.core import config
@@ -143,8 +145,10 @@ def test_tool_catalog_is_curated_and_prose_calls_execute():
     all_ids = {t["id"] for t in registry.list()}
     ids = tool_selection.select_tool_ids(["*"], "terminal_execute اجرا کن")
     assert len(ids) <= 24 and len(ids) < len(all_ids)
-    assert "terminal_execute" in ids and "market_price" in ids
+    assert "terminal_execute" in ids
     assert "audio_transcribe" not in ids
+    # curation is intent-driven: a price question must reach market_price
+    assert "market_price" in tool_selection.select_tool_ids(["*"], "قیمت بیت‌کوین امروز چقدر است؟")
 
     prose = "Executing: terminal_execute {'command': 'echo REAL'}"
     calls, _ = parse_tool_calls(prose, ToolCallMode.TEXT_JSON)

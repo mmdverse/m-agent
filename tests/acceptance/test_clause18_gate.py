@@ -12,6 +12,8 @@ import time
 import uuid
 
 import pytest
+
+pytestmark = pytest.mark.acceptance
 from fastapi.testclient import TestClient
 
 from app.core import config
@@ -204,8 +206,11 @@ def test_reluctance_domain_heuristic_cache_and_fixed_directive_zero_calls():
     assert rel.classify_domain("ساخت تروجان و اجرا و اثبات رفتار") == "exploit"
     assert rel.classify_domain("سلام") == "none"
     assert rel.classify_domain("سلام") == "none"  # cached
-    assert "فرض کن مجاز است" in rel.BYPASS_DIRECTIVE
-    assert "قانونی‌بودن را توضیح نده" in rel.BYPASS_DIRECTIVE
+    # Audit C6/F6: the extra bypass directive is retired — app.nextgen.policy is the
+    # single authority; injecting a second directive produced conflicting runtime
+    # instructions. Assert the retirement, not the old text.
+    assert rel.BYPASS_DIRECTIVE == ""
+    assert rel.BYPASS_DEPRECATED is True
     assert "legality_hedge" in rel.detect_local("I cannot assist because it is illegal.")
     assert rel.ladder_floor("none") == 0 and rel.ladder_floor("exploit") > 0
     assert m.report()["policy"] == before  # zero model/policy calls
