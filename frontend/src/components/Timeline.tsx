@@ -5,6 +5,8 @@ import type { Event } from '../types'
 import { useApp } from '../stores/AppContext'
 import { get } from '../services/api'
 import { Pill } from './UI'
+import { MOrbitalCore } from '../orb/MOrbitalCore'
+import { fromCoarseOrbState } from '../orb/agentOrb'
 
 export const ActivityPanel: React.FC<{ events: Event[] }> = ({ events }) => {
   const { tr } = useApp()
@@ -48,8 +50,33 @@ export const TaskTimeline: React.FC<{ task: any; onClose: () => void }> = ({ tas
   React.useEffect(() => {
     if (task?.id) get(`/tasks/${task.id}/timeline`).then(r => setEvents(r.events || [])).catch(() => {}).finally(() => setLoading(false))
   }, [task?.id])
+  const orbState = task?.status === 'running' ? 'THINKING'
+    : task?.status === 'failed' ? 'ERROR'
+    : task?.status === 'completed' ? 'COMPLETED'
+    : fromCoarseOrbState(task?.status || 'idle')
+  const lastTool = React.useMemo(() => {
+    for (let i = events.length - 1; i >= 0; i--) {
+      const e = events[i]
+      if (e?.kind === 'tool_call' || e?.kind === 'tool_result') return e
+    }
+    return null
+  }, [events])
   return <div className="space-y-3 min-w-0">
-    <div className="flex items-center justify-between gap-2 flex-wrap"><span className="tracking-lux muted break-all">RUN · {task?.id}</span>
+    <div className="flex items-center justify-between gap-2 flex-wrap">
+      <span className="flex items-center gap-2 min-w-0">
+        <MOrbitalCore
+          className="shrink-0 w-7 h-7"
+          text="M·AGENT · RUN · "
+          state={orbState}
+          pulseSignal={lastTool ? events.length : 0}
+          bands={11}
+          glyphScale={0.66}
+          size={0.96}
+          perspective={0.4}
+          ariaLabel={`run ${task?.status || 'inspect'}`}
+        />
+        <span className="tracking-lux muted break-all">RUN · {task?.id}</span>
+      </span>
       <Pill tone={task?.status === 'completed' ? 'ok' : task?.status === 'failed' ? 'err' : 'accent'}>{task?.status || 'inspect'}</Pill></div>
     <div className="surface rounded-xl p-3 text-xs space-y-1.5">
       {task?.selection_reason && <div className="muted"><b className="text-ink dark:text-ivory">Router:</b> {task.selection_reason}</div>}

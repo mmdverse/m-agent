@@ -7,7 +7,8 @@ import { errorText, watchTaskUntilDone, withFallbackMessage } from '../services/
 import { useApp, useLive } from '../stores/AppContext'
 import { Card, Modal } from '../components/UI'
 import { Markdown } from '../components/Markdown'
-import { Orb } from '../animations/Orb'
+import { MOrbitalCore } from '../orb/MOrbitalCore'
+import { useAgentOrb } from '../orb/agentOrb'
 import PromptBar, { type PromptBarSource } from '../micro/PromptBar'
 import SwarmCursor from '../reactbits/SwarmCursor'
 import { ActivityPanel, TaskTimeline } from '../components/Timeline'
@@ -30,6 +31,7 @@ export const ChatPage: React.FC = () => {
   const { events, streamText, reasoningText, segments } = useLive()
   const [busy, setBusy] = useState(false)
   const [runId, setRunId] = useState<string | null>(null)
+  const [runOutcome, setRunOutcome] = useState<'completed' | 'error' | null>(null)
   const [runError, setRunError] = useState<string | null>(null)
   const [startedAt, setStartedAt] = useState<number>(0)
   const [elapsed, setElapsed] = useState(0)
@@ -201,6 +203,11 @@ export const ChatPage: React.FC = () => {
       } catch { /* storage may be disabled */ }
       await watchRun(runId, res.conversation_id)
       finishedCleanly = true
+      // Let the globe land on COMPLETED before the live card folds away — the settle
+      // animation is part of the lifecycle, not decoration.
+      setRunOutcome('completed')
+      await new Promise(resolve => setTimeout(resolve, 2400))
+      setRunOutcome(null)
     } catch (e: any) {
       toast(e.message, 'err')
       // Only a failed POST should remove the optimistic user message.  Once a
@@ -276,8 +283,31 @@ export const ChatPage: React.FC = () => {
     setCopied(m.id); setTimeout(() => setCopied(null), 1600)
     toast(tr('copied'), 'ok')
   }
-  const currentRunEvents = useMemo(
-    () => events.filter(e => !runId || e.run_id === runId || !e.run_id), [events, runId])
+  // Events for the run the card belongs to. Some pipelines stamp the streamed events with
+  // their own nested run id, which never equals the id the API returned — in that case fall
+  // back to the newest run's events instead of going blind (the card used to sit at
+  // "thinking" for the whole turn because of exactly this).
+  const currentRunEvents = useMemo(() => {
+    if (!runId) return events
+    const mine = events.filter(e => !e.run_id || e.run_id === runId)
+    if (mine.some(e => e.run_id === runId)) return mine
+    const latest = events.length ? events[events.length - 1].run_id : undefined
+    return latest ? events.filter(e => !e.run_id || e.run_id === latest) : events
+  }, [events, runId])
+  // The globe is driven by real run events only (tool_call / tool_done / streams / task_done).
+  const orb = useAgentOrb({ events: currentRunEvents, segments, streamText, reasoningText,
+    busy: busy || Boolean(streamText), error: runError, outcome: runOutcome })
+  const devEnv = (import.meta as unknown as { env?: { DEV?: boolean } }).env
+  if (devEnv?.DEV) {
+    // dev-only probe: lets the QA scripts see *why* the globe is in a given state
+    ;(window as unknown as Record<string, unknown>).__orbDebug = {
+      state: orb.state, reason: orb.reason, runId, busy,
+      events: currentRunEvents.length, lastType: currentRunEvents[currentRunEvents.length - 1]?.type ?? null,
+      myRun: runId, eventRun: currentRunEvents[currentRunEvents.length - 1]?.run_id ?? null,
+      stream: streamText.length, error: runError ?? null,
+    }
+  }
+  const orbText = lang === 'fa' ? 'ام‌ایجنت · خودکار · ' : 'M·AGENT · AUTONOMOUS · '
   const liveConversationMatches = !runId || !runConversationRef.current || activeConvId === runConversationRef.current
   const latestEvent = [...currentRunEvents].reverse().find(e => e.message && e.type !== 'stream_delta' && e.type !== 'reasoning_delta')
   const statusLabel = orbState === 'searching' ? tr('searching')
@@ -290,7 +320,6 @@ export const ChatPage: React.FC = () => {
           {!messages.length && <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }}
             transition={{ type: 'spring', stiffness: 220, damping: 22 }}
             className="py-6 md:py-12 flex flex-col items-center gap-5 text-center">
-            <Orb size={92}/>
             <div className="space-y-2">
               <h1 className="text-2xl md:text-4xl display gradient-text">
                 {lang === 'fa' ? 'فضای کاری مستقل شما' : 'Your autonomous workspace'}
@@ -372,7 +401,23 @@ export const ChatPage: React.FC = () => {
           {/* Live streaming response: real reasoning + real answer deltas */}
           <AnimatePresence>{(busy || streamText || reasoningText || segments.length > 0) && liveConversationMatches && <motion.div data-testid="live-answer-card" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
             className="flex items-start gap-2.5">
-            <Orb size={40} showLabel={false} chat streaming={Boolean(streamText)}/>
+            <MOrbitalCore
+              className="shrink-0 mt-1 w-9 h-9 sm:w-11 sm:h-11"
+              text={orbText}
+              state={orb.state}
+              pulseSignal={orb.pulseSignal}
+              pulseLatitude={orb.pulseLatitude}
+              bands={lang === 'fa' ? 13 : 15}
+              glyphScale={0.7}
+              spacing={1}
+              perspective={0.42}
+              rim={0.3}
+              highlight={0.45}
+              spin={0.05}
+              flow={0.34}
+              size={0.94}
+              ariaLabel={statusLabel}
+            />
             <SwarmCursor
               count={160}
               size={2.1}

@@ -1,0 +1,724 @@
+/**
+ * OrbitalEngine — the renderer. No React, no framework, no 3D library.
+ *
+ * Why canvas 2D instead of Three.js/WebGL:
+ *  · every glyph is real text drawn with `fillText`, so letters stay crisp at 6–10 px
+ *    (a WebGL text sphere needs a glyph atlas and gets blurry or costs megabytes);
+ *  · per-glyph colour/alpha/scale for the rim, the highlight and the pulse reaction comes
+ *    for free;
+ *  · zero bundle cost and it runs on any Android/Termux browser with no WebGL.
+ * The manual projection in `math3d.ts` gives the same 3D feel: tilt + yaw + perspective,
+ * front/back hemispheres, silhouette rim.
+ *
+ * Lifecycle: `resize()` through ResizeObserver, one requestAnimationFrame loop that stops
+ * on unmount / hidden tab / off-screen, adaptive resolution, GPU-friendly (no allocations
+ * per frame beyond a small glyph buffer we reuse).
+ */
+import { buildField, fontSizeFor, type GlyphField } from './layout'
+import {
+  approach,
+  clamp,
+  edgeFactor,
+  latitudeFromKey,
+  mix,
+  parseColor,
+  project,
+  rgba,
+  transform,
+  type Rgba,
+} from './math3d'
+import { PulseField } from './pulses'
+import { SETTLE_AFTER_MS, targetsFor, type MotionTargets } from './motion'
+import type {
+  MOrbitalCoreHandle,
+  OrbitalAgentState,
+  OrbitalConfig,
+  OrbitalLayout,
+  OrbitalPulseOptions,
+} from './types'
+
+export const DEFAULT_CONFIG: OrbitalConfig = {
+  text: 'IDEAS IN ORBIT ·',
+  layout: 'bands',
+  colors: { front: '#EAECF0', back: '#8A93A1', highlight: '#FFFFFF' },
+  backOpacity: 0.3,
+  rim: 0.24,
+  highlight: 0.35,
+  bands: 18,
+  glyphScale: 0.72,
+  spacing: 1,
+  tilt: 24,
+  spin: 0.05,
+  flow: 0.3,
+  alternate: true,
+  size: 0.82,
+  perspective: 0.3,
+  interactive: true,
+  brush: 1,
+  clickPulse: true,
+  pulseStrength: 0.55,
+  paused: false,
+  quality: 1,
+  fontFamily: '',
+  fontWeight: 600,
+  fontSize: null,
+  letterSpacing: 0,
+  lineHeight: 1,
+  intensity: 1,
+  prefersReducedMotion: false,
+}
+
+
+const MIN_FONT_PX = 1.6
+
+export interface EngineOptions extends Partial<OrbitalConfig> {
+  /** Resolution scale used on small/touch devices. */
+  mobileQuality?: number
+  /** Adaptive resolution (drops when frames get slow, recovers when they do not). */
+  autoQuality?: boolean
+}
+
+export class OrbitalEngine implements MOrbitalCoreHandle {
+  private canvas: HTMLCanvasElement
+  private ctx: CanvasRenderingContext2D | null
+  private cfg: OrbitalConfig
+  private options: Required<Pick<EngineOptions, 'autoQuality' | 'mobileQuality'>>
+
+  private field: GlyphField
+  private fieldSignature = ''
+  private pulses = new PulseField()
+
+  private yaw = 0
+  private tiltOffset = 0
+  private ringPhase: number[] = []
+  private ringVel: number[] = []
+  private state: OrbitalAgentState = 'IDLE'
+  private motion: MotionTargets = targetsFor('IDLE')
+
+  private width = 0
+  private height = 0
+  private dpr = 1
+  private quality: number
+  private targetQuality: number
+  private frameMs = 16
+  private slowFrames = 0
+  private fastFrames = 0
+
+  private raf = 0
+  private lastTs = 0
+  private running = false
+  private frameCount = 0
+  private pausedByUser = false
+  private disposed = false
+  private visible = true
+  private lastStateChange = 0
+  private lastWaveAt = 0
+
+  private pointer = { x: 0, y: 0, active: false }
+  private drag = { x: 0, y: 0, dragging: false, moved: 0, downAt: 0, pointerId: -1 }
+
+  /**
+   * Glyph sprite cache.
+   *
+   * Drawing 1000+ `fillText` calls per frame means 1000+ font parses and transform
+   * changes — that is what kept the globe at ~21 fps. Instead each distinct
+   * (char, size bucket, ink bucket) is rasterised once into a tiny offscreen canvas and
+   * blitted with `drawImage`, which is GPU-composited and keeps the glyphs pixel-crisp
+   * (the sprite is rasterised at the device pixel size, once).
+   */
+  private sprites = new Map<string, { canvas: HTMLCanvasElement; w: number; h: number }>()
+  private family = 'system-ui, sans-serif'
+  private resizeObserver: ResizeObserver | null = null
+  private intersectionObserver: IntersectionObserver | null = null
+  private onVisibility = () => {
+    if (document.visibilityState === 'hidden') this.stopLoop()
+    else this.startLoop()
+  }
+
+  constructor(canvas: HTMLCanvasElement, options: EngineOptions = {}) {
+    this.canvas = canvas
+    this.ctx = canvas.getContext('2d', { alpha: true })
+    this.cfg = { ...DEFAULT_CONFIG, ...stripOptions(options), colors: { ...DEFAULT_CONFIG.colors, ...(options.colors || {}) } }
+    this.options = {
+      autoQuality: options.autoQuality ?? true,
+      mobileQuality: options.mobileQuality ?? 0.75,
+    }
+    this.targetQuality = this.cfg.quality
+    this.quality = Math.min(this.cfg.quality, this.options.autoQuality ? this.options.mobileQuality : this.cfg.quality)
+    this.field = buildField(this.cfg, this.radius())
+    this.fieldSignature = signatureOf(this.cfg) + '@' + Math.round(this.radius())
+    this.ringPhase = new Array(this.field.rings.length).fill(0)
+    this.ringVel = new Array(this.field.rings.length).fill(0)
+    this.bind()
+    this.resize()
+    if (this.cfg.paused || this.cfg.prefersReducedMotion) {
+      this.renderOnce()
+    } else {
+      this.startLoop()
+    }
+  }
+
+  // ---------------------------------------------------------------- public API
+  update(patch: Partial<OrbitalConfig>): void {
+    const before = this.fieldSignature
+    this.cfg = { ...this.cfg, ...patch, colors: { ...this.cfg.colors, ...(patch.colors || {}) } }
+    if (patch.quality != null) {
+      this.targetQuality = clamp(patch.quality, 0.35, 2)
+      this.applyQuality(this.targetQuality)
+    }
+    if (patch.paused != null) this.pausedByUser = patch.paused
+    // reduced motion can arrive *after* the loop started (the media query is read on the
+    // client), so the loop has to be stopped here as well, not only in the constructor
+    if (this.cfg.paused || this.cfg.prefersReducedMotion) this.stopLoop()
+    else this.startLoop()
+    this.refreshField(before !== signatureOf(this.cfg))
+    if (this.cfg.paused || this.cfg.prefersReducedMotion) this.renderOnce()
+  }
+
+  setState(state: OrbitalAgentState): void {
+    if (state === this.state) return
+    this.state = state
+    this.lastStateChange = this.now()
+    if (state === 'TOOL_CALL' && !this.cfg.prefersReducedMotion) {
+      // a tool call is a real impact: one deterministic pulse so the globe registers it
+      this.pulse(latitudeFromKey('tool:' + this.pulses.createdCount))
+    }
+    if (state === 'ERROR') this.pulse(0, { strength: 0.7, duration: 900 })
+    if (!this.running) this.renderOnce()
+  }
+
+  setText(text: string): void {
+    this.update({ text })
+  }
+
+  setIntensity(value: number): void {
+    this.cfg.intensity = clamp(value, 0, 3)
+  }
+
+  setLayout(layout: OrbitalLayout): void {
+    this.update({ layout })
+  }
+
+  pulse(latitude = 0, opts: OrbitalPulseOptions = {}): void {
+    const now = this.now()
+    this.pulses.add(latitude, now, {
+      strength: (opts.strength ?? this.cfg.pulseStrength) * this.cfg.intensity,
+      duration: opts.duration,
+    })
+    if (!this.running) this.renderOnce()
+  }
+
+  pause(): void {
+    this.pausedByUser = true
+    this.stopLoop()
+  }
+
+  resume(): void {
+    this.pausedByUser = false
+    this.startLoop()
+  }
+
+  snapshot(): string | null {
+    if (!this.ctx) return null
+    try {
+      return this.canvas.toDataURL('image/png')
+    } catch {
+      return null
+    }
+  }
+
+  getState(): OrbitalAgentState {
+    return this.state
+  }
+
+  pulseCount(): number {
+    return this.pulses.createdCount
+  }
+
+  /** Diagnostics for tests / the debug overlay. */
+  stats(): {
+    glyphs: number; rings: number; quality: number; fps: number; pulses: number
+    state: string; running: boolean; reduced: boolean; frames: number
+  } {
+    return {
+      glyphs: this.field.glyphs.length,
+      rings: this.field.rings.length,
+      quality: this.quality,
+      fps: this.frameMs > 0 ? Math.round(1000 / this.frameMs) : 0,
+      pulses: this.pulses.count,
+      state: this.state,
+      running: this.running,
+      reduced: this.cfg.prefersReducedMotion,
+      frames: this.frameCount,
+    }
+  }
+
+  /** Layout probe: what the renderer believes its box is (tests / lab diagnostics). */
+  layoutProbe(): { width: number; height: number; backing: [number, number]; rect: [number, number]; radius: number } {
+    const r = this.canvas.getBoundingClientRect()
+    return {
+      width: this.width, height: this.height,
+      backing: [this.canvas.width, this.canvas.height],
+      rect: [Math.round(r.width), Math.round(r.height)],
+      radius: Math.round(this.radius()),
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true
+    this.stopLoop()
+    this.unbind()
+    this.sprites.clear()
+    this.pulses.clear()
+  }
+
+  // ---------------------------------------------------------------- internals
+  private now(): number {
+    return typeof performance !== 'undefined' ? performance.now() : Date.now()
+  }
+
+  private refreshField(rebuild: boolean): void {
+    const sig = signatureOf(this.cfg) + '@' + Math.round(this.radius())
+    if (!rebuild && sig === this.fieldSignature) return
+    this.field = buildField(this.cfg, this.radius())
+    this.fieldSignature = sig
+    if (this.ringPhase.length !== this.field.rings.length) {
+      this.ringPhase = new Array(this.field.rings.length).fill(0)
+      this.ringVel = new Array(this.field.rings.length).fill(0)
+    }
+  }
+
+  private applyQuality(q: number): void {
+    const next = clamp(q, 0.65, 2)
+    if (Math.abs(next - this.quality) < 0.01) return
+    this.quality = next
+    this.sprites.clear() // sprites bake the raster scale in
+    this.resize()
+  }
+
+  private resize(): void {
+    if (!this.canvas.isConnected && this.canvas.parentElement === null) return
+    const rect = this.canvas.getBoundingClientRect()
+    const w = Math.max(1, Math.round(rect.width))
+    const h = Math.max(1, Math.round(rect.height))
+    this.dpr = clamp((typeof window !== 'undefined' ? window.devicePixelRatio : 1) || 1, 1, 2.5)
+    this.width = w
+    this.height = h
+    const bw = Math.max(1, Math.round(w * this.dpr * this.quality))
+    const bh = Math.max(1, Math.round(h * this.dpr * this.quality))
+    if (this.canvas.width !== bw || this.canvas.height !== bh) {
+      this.canvas.width = bw
+      this.canvas.height = bh
+    }
+    this.refreshField(true)
+    this.renderOnce()
+  }
+
+  private bind(): void {
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => this.resize())
+      this.resizeObserver.observe(this.canvas)
+    }
+    if (typeof IntersectionObserver !== 'undefined') {
+      this.intersectionObserver = new IntersectionObserver(entries => {
+        const e = entries[0]
+        this.visible = Boolean(e?.isIntersecting)
+        if (this.visible) this.startLoop()
+        else this.stopLoop()
+      }, { threshold: 0.01 })
+      this.intersectionObserver.observe(this.canvas)
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.onVisibility)
+    }
+    if (this.cfg.interactive) {
+      this.canvas.addEventListener('pointerdown', this.onPointerDown)
+      this.canvas.addEventListener('pointermove', this.onPointerMove)
+      this.canvas.addEventListener('pointerup', this.onPointerUp)
+      this.canvas.addEventListener('pointercancel', this.onPointerUp)
+      this.canvas.addEventListener('pointerleave', this.onPointerLeave)
+    }
+  }
+
+  private unbind(): void {
+    this.resizeObserver?.disconnect()
+    this.intersectionObserver?.disconnect()
+    this.resizeObserver = null
+    this.intersectionObserver = null
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.onVisibility)
+    }
+    this.canvas.removeEventListener('pointerdown', this.onPointerDown)
+    this.canvas.removeEventListener('pointermove', this.onPointerMove)
+    this.canvas.removeEventListener('pointerup', this.onPointerUp)
+    this.canvas.removeEventListener('pointercancel', this.onPointerUp)
+    this.canvas.removeEventListener('pointerleave', this.onPointerLeave)
+  }
+
+  private localPoint(ev: PointerEvent | MouseEvent): { x: number; y: number } {
+    const rect = this.canvas.getBoundingClientRect()
+    return { x: ev.clientX - rect.left, y: ev.clientY - rect.top }
+  }
+
+  private onPointerDown = (ev: PointerEvent) => {
+    if (!this.cfg.interactive) return
+    const p = this.localPoint(ev)
+    this.drag = { x: p.x, y: p.y, dragging: true, moved: 0, downAt: this.now(), pointerId: ev.pointerId }
+    this.pointer = { x: p.x, y: p.y, active: true }
+    try {
+      this.canvas.setPointerCapture(ev.pointerId)
+    } catch {
+      /* not all browsers support capture on canvas */
+    }
+    ev.preventDefault()
+  }
+
+  private onPointerMove = (ev: PointerEvent) => {
+    if (!this.cfg.interactive) return
+    const p = this.localPoint(ev)
+    this.pointer = { x: p.x, y: p.y, active: true }
+    if (!this.drag.dragging) {
+      if (!this.running) this.renderOnce()
+      return
+    }
+    const dx = p.x - this.drag.x
+    const dy = p.y - this.drag.y
+    this.drag.x = p.x
+    this.drag.y = p.y
+    this.drag.moved += Math.abs(dx) + Math.abs(dy)
+    this.yaw += dx * 0.0062
+    this.tiltOffset = clamp(this.tiltOffset + dy * 0.0042, -0.65, 0.65)
+    // a sweep spins the ring under the pointer and its neighbours
+    const pointerLat = this.latitudeAt(p.y)
+    const rings = this.field.rings
+    for (let i = 0; i < rings.length; i++) {
+      const proximity = 1 - Math.min(1, Math.abs(rings[i].latitude01 - pointerLat) / 0.55)
+      if (proximity <= 0) continue
+      this.ringVel[i] += dx * 0.02 * this.cfg.brush * proximity
+    }
+  }
+
+  private onPointerUp = (ev: PointerEvent) => {
+    if (!this.cfg.interactive) return
+    const wasDrag = this.drag.moved > 6
+    const held = this.now() - this.drag.downAt
+    this.drag.dragging = false
+    try {
+      if (this.drag.pointerId >= 0) this.canvas.releasePointerCapture(this.drag.pointerId)
+    } catch {
+      /* ignore */
+    }
+    this.drag.pointerId = -1
+    if (!wasDrag && held < 700 && this.cfg.clickPulse) {
+      const p = this.localPoint(ev)
+      this.pulse(this.latitudeAt(p.y))
+    }
+  }
+
+  private onPointerLeave = () => {
+    this.pointer.active = false
+    if (!this.running) this.renderOnce()
+  }
+
+  /** Convert a screen y to a latitude on the near hemisphere (−1 bottom … +1 top). */
+  latitudeAt(screenY: number): number {
+    const radius = this.radius()
+    const cy = this.height / 2
+    return clamp((cy - screenY) / Math.max(1, radius), -1, 1)
+  }
+
+  private radius(): number {
+    return (Math.min(this.width, this.height) / 2) * this.cfg.size
+  }
+
+  private startLoop(): void {
+    if (this.disposed || this.running || this.pausedByUser) return
+    if (this.cfg.paused || this.cfg.prefersReducedMotion) return
+    if (!this.visible) return
+    if (typeof requestAnimationFrame === 'undefined') return
+    this.running = true
+    this.lastTs = 0
+    this.raf = requestAnimationFrame(this.frame)
+  }
+
+  private stopLoop(): void {
+    this.running = false
+    if (this.raf && typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(this.raf)
+    this.raf = 0
+  }
+
+  private frame = (ts: number) => {
+    if (!this.running || this.disposed) return
+    this.frameCount++
+    const dtRaw = this.lastTs ? (ts - this.lastTs) / 1000 : 1 / 60
+    this.lastTs = ts
+    const dt = clamp(dtRaw, 0, 0.05)
+    this.frameMs = this.frameMs * 0.9 + dtRaw * 1000 * 0.1
+    this.adaptQuality()
+    this.step(dt, ts)
+    this.draw(ts)
+    this.raf = requestAnimationFrame(this.frame)
+  }
+
+  private adaptQuality(): void {
+    if (!this.options.autoQuality) return
+    if (this.frameMs > 26) {
+      this.slowFrames++
+      this.fastFrames = 0
+      if (this.slowFrames > 45 && this.quality > 0.5) {
+        this.slowFrames = 0
+        this.applyQuality(Math.max(0.65, this.quality - 0.1))
+      }
+    } else if (this.frameMs < 13) {
+      this.fastFrames++
+      this.slowFrames = 0
+      if (this.fastFrames > 150 && this.quality < this.targetQuality) {
+        this.fastFrames = 0
+        this.applyQuality(Math.min(this.targetQuality, this.quality + 0.1))
+      }
+    } else {
+      this.slowFrames = 0
+      this.fastFrames = 0
+    }
+  }
+
+  /** Advance all motion by `dt` seconds. Pure-ish: no drawing. */
+  step(dt: number, now: number): void {
+    const target = targetsFor(this.state)
+    // COMPLETED / ERROR settle back to idle on their own
+    if ((this.state === 'COMPLETED' || this.state === 'ERROR') && now - this.lastStateChange > SETTLE_AFTER_MS) {
+      this.state = 'IDLE'
+      this.lastStateChange = now
+    }
+    this.motion.spinMul = approach(this.motion.spinMul, targetsFor(this.state).spinMul, dt, 0.45)
+    this.motion.flowMul = approach(this.motion.flowMul, targetsFor(this.state).flowMul, dt, 0.45)
+    this.motion.energy = approach(this.motion.energy, targetsFor(this.state).energy, dt, 0.5)
+    this.motion.jitter = approach(this.motion.jitter, targetsFor(this.state).jitter, dt, 0.25)
+    this.motion.presence = approach(this.motion.presence, target.presence, dt, 0.5)
+
+    // soft sequential waves, only while real reasoning is streaming
+    if (target.waveInterval > 0 && now - this.lastWaveAt > target.waveInterval) {
+      this.lastWaveAt = now
+      const lat = ((now / 1000) % 2) - 1 // alternate sides deterministically
+      this.pulses.add(lat * 0.9, now, { strength: 0.28 * this.cfg.intensity, duration: 2600 })
+    }
+
+    this.yaw += this.cfg.spin * this.motion.spinMul * dt
+    const flow = this.cfg.flow * this.motion.flowMul
+    for (let i = 0; i < this.field.rings.length; i++) {
+      const dir = this.field.rings[i].dir
+      this.ringPhase[i] += flow * dir * dt
+      // drag momentum decays exponentially (frame-rate independent)
+      this.ringVel[i] *= Math.exp(-dt / 0.55)
+      this.ringPhase[i] += this.ringVel[i] * dt
+      if (this.ringPhase[i] > Math.PI * 2) this.ringPhase[i] -= Math.PI * 2
+      if (this.ringPhase[i] < -Math.PI * 2) this.ringPhase[i] += Math.PI * 2
+    }
+    this.tiltOffset *= Math.exp(-dt / 1.2)
+    this.pulses.tick(now)
+  }
+
+  private renderOnce(): void {
+    this.draw(this.now())
+  }
+
+  /** Draw the current state. Kept allocation-light: one reused buffer, cached styles. */
+  draw(now: number): void {
+    const ctx = this.ctx
+    if (!ctx) return
+    const { width: w, height: h, quality } = this
+    const s = this.dpr * quality
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height)
+    if (w <= 0 || h <= 0) return
+
+    const radius = this.radius()
+    const cx = w / 2
+    const cy = h / 2
+    const tiltRad = ((this.cfg.tilt * Math.PI) / 180) + this.tiltOffset
+    const front = parseColor(this.cfg.colors.front)
+    const back = parseColor(this.cfg.colors.back)
+    const highlightInk = parseColor(this.cfg.colors.highlight, front)
+    const jitter = this.motion.jitter
+    this.family = this.fontStack()
+    const glyphs = this.field.glyphs
+    const rings = this.field.rings
+    const pointerRadius = radius * 0.55
+
+    // back-to-front so the near hemisphere covers the far one
+    const order = this.drawOrder(glyphs.length)
+
+    if (this.cfg.rim > 0.01) {
+      const rimGrad = ctx.createRadialGradient(cx * s, cy * s, radius * s * 0.55, cx * s, cy * s, radius * s * 1.02)
+      const rimInk = rgba(highlightInk, this.cfg.rim * 0.16)
+      rimGrad.addColorStop(0, 'rgba(0,0,0,0)')
+      rimGrad.addColorStop(1, rimInk)
+      ctx.setTransform(1, 0, 0, 1, 0, 0)
+      ctx.fillStyle = rimGrad
+      ctx.beginPath()
+      ctx.arc(cx * s, cy * s, radius * s * 1.02, 0, Math.PI * 2)
+      ctx.fill()
+    }
+    for (let k = 0; k < order.length; k++) {
+      const g = glyphs[order[k]]
+      const ring = g.ring >= 0 ? rings[g.ring] : null
+      const pulse = this.pulses.sample(g.latitude01, now, this.cfg.intensity)
+      const phase = ring ? this.ringPhase[g.ring] + (ring.dir < 0 ? -pulse.twist : pulse.twist) : pulse.twist * 0.5
+      const theta = g.theta + phase
+      const ringRadius = (ring ? ring.radius : Math.cos(g.latitude)) * (1 + pulse.swell)
+      const yUnit = ring ? ring.y : Math.sin(g.latitude)
+      const gx = Math.sin(theta) * ringRadius
+      const gz = Math.cos(theta) * ringRadius
+      // globe space is unit-length — scale to pixels before projecting
+      const p = project(transform({ x: gx * radius, y: yUnit * radius, z: gz * radius }, this.yaw, tiltRad), {
+        radius,
+        perspective: this.cfg.perspective,
+        cx,
+        cy,
+      })
+
+      // depth based ink
+      const depthT = (p.depth + 1) / 2 // 0 far … 1 near
+      let ink = mix(back, front, p.front ? 1 : Math.max(0, depthT * 1.6))
+      // the far hemisphere stays readable at backOpacity (it used to vanish)
+      let alpha = p.front ? 1 : this.cfg.backOpacity * (0.78 + 0.22 * depthT)
+
+      // silhouette rim: letters near the edge pick up tint
+      const edge = edgeFactor(gx * p.scale, yUnit * p.scale, 1)
+      const rimT = this.cfg.rim * Math.pow(edge, 6)
+      if (rimT > 0.001) {
+        ink = mix(ink, highlightInk, rimT)
+        alpha = Math.min(1, alpha + rimT * 0.6)
+      }
+
+      // pointer highlight
+      if (this.cfg.highlight > 0 && this.pointer.active) {
+        const dx = p.sx - this.pointer.x
+        const dy = p.sy - this.pointer.y
+        const d = Math.hypot(dx, dy)
+        if (d < pointerRadius) {
+          const t = Math.pow(1 - d / pointerRadius, 2.2) * this.cfg.highlight
+          ink = mix(ink, highlightInk, t)
+          alpha = Math.min(1, alpha + t * 0.5)
+        }
+      }
+
+      // pulse energy lights the rings as the wave passes
+      if (pulse.energy > 0.001) {
+        ink = mix(ink, highlightInk, Math.min(0.7, pulse.energy * 0.55))
+        alpha = Math.min(1, alpha + pulse.energy * 0.35)
+      }
+      alpha *= this.motion.presence
+      if (alpha <= 0.02) continue
+
+      let sx = p.sx
+      let sy = p.sy
+      if (jitter > 0.02) {
+        // bounded, deterministic disturbance: ±1.4px, no randomness per frame
+        sx += Math.sin(now * 0.05 + k) * 1.4 * jitter
+        sy += Math.cos(now * 0.043 + k * 1.7) * 1.2 * jitter
+      }
+
+      const size = Math.max(MIN_FONT_PX, g.fontSize * radius * p.scale)
+      const sprite = this.spriteFor(g.char, ink, alpha, size)
+      if (!sprite) continue
+      ctx.drawImage(sprite.canvas, Math.round(s * sx - sprite.w / 2), Math.round(s * sy - sprite.h / 2))
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+  }
+
+  private _order: number[] = []
+  /** Depth-sorted draw order, computed from the un-rotated z (cheap and stable). */
+  private drawOrder(n: number): number[] {
+    if (this._order.length !== n) {
+      this._order = new Array(n)
+      for (let i = 0; i < n; i++) this._order[i] = i
+    }
+    const rings = this.field.rings
+    const glyphs = this.field.glyphs
+    // bucket the z of each glyph once (no per-glyph allocation)
+    const zs = this._order.map(i => {
+      const g = glyphs[i]
+      const ring = g.ring >= 0 ? rings[g.ring] : null
+      const r = ring ? ring.radius : Math.cos(g.latitude)
+      return Math.cos(g.theta + (ring ? this.ringPhase[g.ring] : 0)) * r
+    })
+    this._order.sort((a, b) => zs[a] - zs[b])
+    return this._order
+  }
+
+  /**
+   * Build (and cache) a canvas style: ~14k fillStyle strings per second otherwise,
+   * which is exactly the kind of work that makes a chat UI janky.
+   */
+  private spriteFor(ch: string, ink: Rgba, alpha: number, size: number): { canvas: HTMLCanvasElement; w: number; h: number } | null {
+    const px = Math.max(MIN_FONT_PX, Math.round(size * 2) / 2)
+    const inkKey = ((ink.r >> 4) << 8) | ((ink.g >> 4) << 4) | (ink.b >> 4)
+    const alphaKey = Math.round(alpha * 20) / 20
+    const key = `${ch}|${px}|${inkKey}|${alphaKey}`
+    const hit = this.sprites.get(key)
+    if (hit) return hit
+    if (typeof document === 'undefined') return null
+    const scale = Math.max(1, this.dpr * this.quality)
+    const fontPx = px * scale
+    const off = document.createElement('canvas')
+    const octx = off.getContext('2d')
+    if (!octx) return null
+    octx.font = `${this.cfg.fontWeight} ${fontPx}px ${this.family}`
+    const width = Math.max(1, Math.ceil(octx.measureText(ch).width))
+    const height = Math.max(1, Math.ceil(fontPx * 1.35))
+    off.width = width + 2
+    off.height = height + 2
+    octx.font = `${this.cfg.fontWeight} ${fontPx}px ${this.family}`
+    octx.textAlign = 'center'
+    octx.textBaseline = 'middle'
+    octx.fillStyle = rgba(ink, alphaKey)
+    octx.fillText(ch, off.width / 2, off.height / 2)
+    const sprite = { canvas: off, w: off.width, h: off.height }
+    this.sprites.set(key, sprite)
+    if (this.sprites.size > 3000) this.sprites.clear()
+    return sprite
+  }
+
+  private fontStack(): string {
+    const family = this.cfg.fontFamily?.trim()
+    if (family) return family
+    const root = typeof getComputedStyle !== 'undefined' && this.canvas
+      ? getComputedStyle(this.canvas).fontFamily
+      : ''
+    return root || 'system-ui, -apple-system, Segoe UI, sans-serif'
+  }
+
+  /** First glyphs with their projected position — used by the visual/debug harness. */
+  debugSamples(n = 5): Array<{ char: string; sx: number; sy: number; size: number; radius: number; yUnit: number }> {
+    const radius = this.radius()
+    const tiltRad = (this.cfg.tilt * Math.PI) / 180
+    const out: Array<{ char: string; sx: number; sy: number; size: number; radius: number; yUnit: number }> = []
+    for (const g of this.field.glyphs.slice(0, n)) {
+      const ring = g.ring >= 0 ? this.field.rings[g.ring] : null
+      const theta = g.theta + (ring ? this.ringPhase[g.ring] : 0)
+      const ringRadius = (ring ? ring.radius : Math.cos(g.latitude))
+      const yUnit = ring ? ring.y : Math.sin(g.latitude)
+      const p = project(transform({ x: Math.sin(theta) * ringRadius * radius, y: yUnit * radius,
+        z: Math.cos(theta) * ringRadius * radius }, this.yaw, tiltRad), {
+        radius, perspective: this.cfg.perspective, cx: this.width / 2, cy: this.height / 2,
+      })
+      out.push({ char: g.char, sx: p.sx, sy: p.sy, size: g.fontSize * radius * p.scale, radius: ringRadius, yUnit })
+    }
+    return out
+  }
+
+  /** Type size the renderer will use for the current config (for tests/debug). */
+  fontSizeUnits(): number {
+    return fontSizeFor(this.cfg)
+  }
+}
+
+function stripOptions(o: EngineOptions): Partial<OrbitalConfig> {
+  const { autoQuality: _a, mobileQuality: _m, ...rest } = o
+  return rest
+}
+
+function signatureOf(cfg: OrbitalConfig): string {
+  return [cfg.text, cfg.layout, cfg.bands, cfg.glyphScale, cfg.spacing, cfg.letterSpacing, cfg.lineHeight, cfg.fontSize].join('|')
+}
