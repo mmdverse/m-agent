@@ -191,6 +191,32 @@ def _normalize(text: str) -> str:
 _PATH_RE = re.compile(r"""[\w./\-]*\w\.(?:py|json|js|ts|tsx|yaml|yml|toml|env|cfg|ini|csv|txt|md|log)""")
 
 
+def _repair_json_text(raw: str) -> str | None:
+    """Mechanical JSON repairs that are provable: trailing/collapsed commas, BOM, quotes.
+
+    Returns None when nothing applies — the caller then reports honestly instead of
+    writing a guess.
+    """
+    if raw is None:
+        return None
+    text = raw.lstrip("\ufeff")
+    original = text
+    for _ in range(6):
+        before = text
+        text = re.sub(r",(\s*[}\]])", r"\1", text)      # trailing comma before } or ]
+        text = re.sub(r",\s*,", ",", text)               # doubled commas
+        text = re.sub(r"([{\[])\s*,", r"\1", text)        # comma right after { or [
+        if text == before:
+            break
+    if text == original:
+        return None
+    try:
+        json.loads(text)
+    except Exception:
+        return text      # let the verifier report the honest failure
+    return text
+
+
 def _paths_in(text: str) -> list[str]:
     """Every path-looking token in the evidence, de-duplicated, order preserved."""
     out: list[str] = []
@@ -333,7 +359,8 @@ class FsApplier(Applier):
 class RepairEngine:
     def __init__(self, db_path: str | Path, applier: Applier, *, workspace: str | Path = "",
                  max_attempts: int = MAX_ATTEMPTS, max_seconds: float = MAX_SECONDS,
-                 python: str = "") -> None:
+                 python: str = "", patch_provider: Callable[..., str | None] | None = None,
+                 use_memory: bool = True) -> None:
         self.db = str(db_path)
         self.applier = applier
         self.workspace = str(Path(workspace).resolve()) if workspace else str(
@@ -341,6 +368,8 @@ class RepairEngine:
         self.max_attempts = max_attempts
         self.max_seconds = max_seconds
         self.python = python or os.getenv("M_AGENT_PYTHON") or "python3"
+        self.patch_provider = patch_provider
+        self.use_memory = use_memory and os.getenv("M_AGENT_REPAIR_MEMORY", "1") != "0"
         self.snapshot_dir = ""
         self._snapshots: dict[str, str] = {}
         self._touched: list[str] = []
@@ -444,7 +473,30 @@ class RepairEngine:
                                {"path": self._guess_file(e)}, risk="medium", requires="patch"))
         acts.append(Action("report", "report the diagnosis with a minimal reproduction",
                            {}, risk="low"))
-        return acts
+        return self._learned_first(failure, acts)
+
+    def _learned_first(self, failure: Failure, acts: list[Action]) -> list[Action]:
+        """Repair memory: an action that already fixed this exact fingerprint goes first."""
+        if not self.use_memory:
+            return acts
+        try:
+            lessons = self.lessons(failure.fingerprint)
+        except Exception:
+            return acts
+        winners = [x for x in lessons if x["ok"] > x["fail"] and x["action_kind"] != "report"]
+        if not winners:
+            return acts
+        first = winners[0]
+        ordered: list[Action] = []
+        for act in acts:
+            if act.kind == first["action_kind"]:
+                params = {**(store.loads(first["params"], {}) or {}), **act.params}
+                ordered.append(Action(act.kind, f"{act.summary} (known fix for this failure)",
+                                      params, act.risk, act.requires))
+        for act in acts:
+            if not any(x.kind == act.kind for x in ordered):
+                ordered.append(act)
+        return ordered
 
     def _guess_file(self, e: Evidence) -> str:
         """The path the failure is really about: prefer one that exists on disk."""
@@ -511,6 +563,7 @@ class RepairEngine:
                     attempt.detail = ("the fix did not survive the real re-run: "
                                       + _cap(again["error"] or again["output"], 400))
             result.attempts.append(attempt)
+            self._learn(failure, action, attempt)
             if attempt.verified:
                 result.status = "REPAIRED" if attempt.applied else "IMPROVED"
                 repaired = True
@@ -555,10 +608,14 @@ class RepairEngine:
                 return at
             if action.kind == "patch":
                 new_text = None
-                if patch is not None:
-                    new_text = patch(failure, action)
+                provider = patch or self.patch_provider
+                if provider is not None:
+                    try:
+                        new_text = provider(failure, action)
+                    except Exception as e:  # a model outage must not break the engine
+                        at.detail = f"patch provider failed: {type(e).__name__}: {e}"
                 if not new_text:
-                    at.detail = "needs_model"
+                    at.detail = at.detail or "needs_model"
                     at.duration_ms = round((time.perf_counter() - t0) * 1000, 1)
                     return at
                 path = action.params.get("path") or ""
@@ -590,12 +647,15 @@ class RepairEngine:
             return
         except Exception:
             pass
-        fixed = re.sub(r",(\s*[}\]])", r"\1", raw)
+        fixed = _repair_json_text(raw)
+        if fixed is None or fixed == raw:
+            at.detail = "no mechanical JSON repair applies; a real edit is needed"
+            return
         self._write(path, fixed)
         at.applied, at.files = True, [path]
         try:
             json.loads(self.applier.read(path))
-            at.verified, at.detail = True, "JSON parses after removing trailing commas"
+            at.verified, at.detail = True, "JSON parses again after a mechanical repair"
         except Exception as e:
             at.detail = f"still invalid: {e}"
 
@@ -754,6 +814,51 @@ class RepairEngine:
             import logging
             logging.getLogger("magent.nextgen.repair").exception(
                 "repair_persist_failed repair_id=%s", result.repair_id)
+
+    # ---------------------------------------------------------- repair memory
+    def lessons(self, fingerprint: str) -> list[dict[str, Any]]:
+        try:
+            con = store.connect(self.db)
+            try:
+                rows = con.execute(
+                    "SELECT * FROM repair_lessons WHERE fingerprint=? ORDER BY"
+                    " (ok - fail) DESC, ok DESC", (fingerprint,)).fetchall()
+            finally:
+                con.close()
+        except Exception:
+            return []
+        out = []
+        for r in rows:
+            d = {k: r[k] for k in r.keys()}
+            d["params"] = store.loads(d.get("params"), {}) or {}
+            out.append(d)
+        return out
+
+    def _learn(self, failure: Failure, action: Action, attempt: Attempt) -> None:
+        if not self.use_memory or attempt.detail == "needs_model":
+            return
+        try:
+            store.init(self.db)
+            con = store.connect(self.db)
+            try:
+                con.execute("BEGIN IMMEDIATE")
+                row = con.execute("SELECT ok, fail FROM repair_lessons WHERE fingerprint=?"
+                                  " AND action_kind=?",
+                                  (failure.fingerprint, action.kind)).fetchone()
+                ok = int(row["ok"]) + (1 if attempt.verified else 0) if row else (1 if attempt.verified else 0)
+                fail = int(row["fail"]) + (0 if attempt.verified else 1) if row else (0 if attempt.verified else 1)
+                con.execute(
+                    "INSERT OR REPLACE INTO repair_lessons(fingerprint, klass, action_kind, params,"
+                    " ok, fail, last_status, updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                    (failure.fingerprint, failure.klass, action.kind,
+                     store.dumps(action.params), ok, fail,
+                     "ok" if attempt.verified else "fail", store.now()))
+                con.execute("COMMIT")
+            finally:
+                con.close()
+        except Exception:
+            import logging
+            logging.getLogger("magent.nextgen.repair").exception("repair_lesson_failed")
 
     def history(self, limit: int = 50) -> list[dict[str, Any]]:
         try:

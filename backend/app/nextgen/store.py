@@ -198,6 +198,36 @@ _DDL = [
     "CREATE INDEX IF NOT EXISTS idx_repair_fp ON repair_runs(fingerprint, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_repair_run ON repair_runs(run_id)",
 
+    # ---------------- self-repair: memory + durable jobs -------------------
+    """CREATE TABLE IF NOT EXISTS repair_lessons (
+        fingerprint TEXT NOT NULL,
+        klass TEXT,
+        action_kind TEXT NOT NULL,
+        params TEXT,
+        ok INTEGER NOT NULL DEFAULT 0,
+        fail INTEGER NOT NULL DEFAULT 0,
+        last_status TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (fingerprint, action_kind)
+    )""",
+    """CREATE TABLE IF NOT EXISTS repair_jobs (
+        repair_id TEXT PRIMARY KEY,
+        run_id TEXT,
+        conversation_id TEXT,
+        parent_run_id TEXT,
+        state TEXT NOT NULL,
+        reason TEXT,
+        result TEXT,
+        resume_requested INTEGER NOT NULL DEFAULT 0,
+        restart_requested INTEGER NOT NULL DEFAULT 0,
+        restart_paths TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_repair_jobs_state ON repair_jobs(state, created_at)",
+
     # ---------------- observability ---------------------------------------
     """CREATE TABLE IF NOT EXISTS turn_traces (
         trace_id TEXT PRIMARY KEY,

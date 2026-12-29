@@ -6,6 +6,7 @@ black box (context traces, memory, artifacts, plans, workers, capacity, policy).
 """
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 from typing import Any
@@ -245,7 +246,8 @@ class RepairIn(BaseModel):
     run_id: str
     allow_self: bool = True
     reproduce: bool = True
-    patch_enabled: bool = False
+    patch_enabled: bool = True     # use the repair channel for code patches
+    background: bool = False       # true = durable job, answer immediately
 
 
 def _repair_engine(allow_self: bool):
@@ -257,6 +259,43 @@ def _repair_engine(allow_self: bool):
                                    python=str(sys.executable))
 
 
+@router.post("/repair/jobs")
+async def start_repair_job(body: RepairIn) -> dict[str, Any]:
+    """Durable repair: returns immediately, survives a closed tab or a dropped socket."""
+    from app.nextgen import repair_runner
+    repair_id = repair_runner.create(DB, run_id=body.run_id,
+                                     reason="HTTP /repair/jobs")
+    asyncio.create_task(repair_runner.start_background(
+        DB, repair_id, allow_self=body.allow_self, patch=body.patch_enabled,
+        reproduce=body.reproduce, auto_restart=True))
+    return {"ok": True, "repair_id": repair_id, "state": "queued", "run_id": body.run_id}
+
+
+@router.get("/repair/jobs")
+def repair_jobs(limit: int = 50, state: str = "") -> dict[str, Any]:
+    from app.nextgen import repair_runner
+    rows = repair_runner.list_jobs(DB, limit=limit, state=state)
+    return {"count": len(rows), "jobs": rows}
+
+
+@router.get("/repair/jobs/{repair_id}")
+def repair_job(repair_id: str) -> dict[str, Any]:
+    from app.nextgen import repair_runner
+    row = repair_runner.get(DB, repair_id)
+    return row or {"error": "repair job not found", "repair_id": repair_id}
+
+
+@router.get("/repair/channel")
+def repair_channel_status() -> dict[str, Any]:
+    """Which models the repair channel can actually reach right now."""
+    from app.nextgen.repair_model import RepairChannel
+    ch = RepairChannel(DB)
+    cands = ch.candidates()
+    return {"candidates": [{"provider": c["provider"], "model": c["model"],
+                            "model_row": c["model_row"]} for c in cands],
+            "count": len(cands), "last_error": ch.last_error}
+
+
 @router.post("/repair")
 def repair_run(body: RepairIn) -> dict[str, Any]:
     """Diagnose a failed run from its persisted evidence and repair what is provable.
@@ -264,12 +303,21 @@ def repair_run(body: RepairIn) -> dict[str, Any]:
     Deterministic strategies only (path, json, bytecode, dependency, port, directory);
     anything needing a code patch returns `NEEDS_MODEL` instead of guessing.
     """
-    engine = _repair_engine(body.allow_self)
+    if body.background:
+        from app.nextgen import repair_runner
+        repair_id = repair_runner.create(DB, run_id=body.run_id, reason="HTTP /repair")
+        asyncio.create_task(repair_runner.start_background(
+            DB, repair_id, allow_self=body.allow_self, patch=body.patch_enabled,
+            reproduce=body.reproduce, auto_restart=False))
+        return {"ok": True, "background": True, "repair_id": repair_id,
+                "state": "queued", **(repair_runner.get(DB, repair_id) or {})}
+    from app.nextgen import repair_runner
+    engine = repair_runner.build_engine(DB, allow_self=body.allow_self,
+                                        patch=body.patch_enabled)
     evidence = engine.capture(body.run_id)
     result = engine.run(evidence, run_id=body.run_id,
                         conversation_id=evidence.conversation_id,
-                        reproduce=body.reproduce, emit_segments=True,
-                        patch=(None if not body.patch_enabled else None))
+                        reproduce=body.reproduce, emit_segments=True)
     return {"ok": True, **result.to_dict()}
 
 

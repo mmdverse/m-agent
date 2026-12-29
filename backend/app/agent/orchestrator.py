@@ -679,6 +679,10 @@ class Orchestrator:
                                          attempt=1, run_id=run_id, agent_id=s["agent_id"])
                 from app.nextgen.planner import Planner
                 planner = Planner(str(config.DB_PATH))
+                if not planner.load_plan(run_id):
+                    # A resumed/legacy run may have no persisted plan; recovery must not
+                    # raise a scary error for that — there is simply nothing to revise.
+                    raise LookupError("no persisted plan to revise")
                 diag = planner.diagnose(failed_step=s, outcome=outcome)
                 plan = planner.replan(run_id=run_id, failed_step_id=s["id"], diagnosis=diag,
                                       reason=f"auto-replan after {diag['kind']}")
@@ -717,6 +721,8 @@ class Orchestrator:
                                   agent=s["agent_id"], status="warning", component="orchestrator",
                                   data={"diagnosis": diag, "inserted": [x["id"] for x in inserted],
                                         "retry_suggested": rec.get("retry")})
+            except LookupError:
+                logger.info("replan_skipped_no_plan run_id=%s step=%s", run_id, s.get("id"))
             except Exception:
                 logger.exception("replan_failed run_id=%s step=%s", run_id, s.get("id"))
         outcome = outcome or {"status": "failed", "error": "No execution outcome", "output": "", "content": ""}

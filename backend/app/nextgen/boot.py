@@ -78,7 +78,15 @@ def boot(*, start_workers: bool = True, migrate: bool = True) -> dict[str, Any]:
         out["recovery"] = recover_stale_tasks()
     except Exception as e:
         out["recovery"] = {"error": f"{type(e).__name__}: {e}"}
-    # 3) workers
+    # 3) self-repair bookkeeping: interrupted jobs + turns waiting to be resumed
+    try:
+        from app.nextgen import repair_runner, selfrestart
+        out["repairs"] = repair_runner.recover_interrupted(DB)
+        out["repair_resume"] = selfrestart.consume_on_boot(DB)
+    except Exception as e:
+        out["repairs"] = {"error": f"{type(e).__name__}: {e}"}
+
+    # 4) workers
     try:
         w = get_workers(DB)
         w.queue.enqueue("recover_tasks", dedupe_key=f"recover:{store.now()[:13]}")

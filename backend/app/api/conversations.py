@@ -120,6 +120,11 @@ def delete_conversation(conv_id: str, db: Session = Depends(get_db)):
 async def chat(req: ChatRequest):
     """Start a real autonomous task; stream events via WebSocket /ws/events."""
     try:
+        # "Fix it" after a failed turn becomes a real repair turn (no button, no menu).
+        from app.nextgen import repair_turn
+        handled = await repair_turn.maybe_start(req)
+        if handled:
+            return handled
         return await orchestrator.start(req)
     except Exception as e:
         raise api_error(e)

@@ -577,6 +577,63 @@ def f1():
             "unknown_status": unknown.status}
 
 
+@scenario("F2", "repair", "a known failure is fixed from memory and never restarts on a red gate")
+def f2():
+    import json as _json
+    from app.nextgen import repair as rp
+    from app.nextgen import repair_runner, selfrestart
+    proj = TMP / "repair-mem"
+    (proj / "cfg").mkdir(parents=True, exist_ok=True)
+    target = proj / "cfg" / "app.json"
+    db = str(TMP / "repair-mem.sqlite")
+    applier = rp.FsApplier(workspace=proj, self_root=None, python=sys.executable)
+    eng = rp.RepairEngine(db, applier, workspace=proj, python=sys.executable,
+                          patch_provider=lambda failure, action: "def fixed():\n    return 1\n")
+
+    target.write_text('{"a": 1, "b": [1,],}', encoding="utf-8")
+    first = eng.run(rp.Evidence(run_id="run-m1", error="JSONDecodeError: Expecting value",
+                                files=[str(target)]), emit_segments=False, reproduce=False)
+    target.write_text('{"a": 1, "b": [1,],}', encoding="utf-8")
+    second = eng.run(rp.Evidence(run_id="run-m2", error="JSONDecodeError: Expecting value",
+                                 files=[str(target)]), emit_segments=False, reproduce=False)
+    assert first.status == "REPAIRED" and second.status == "REPAIRED", (first.status, second.status)
+    assert "known fix" in second.attempts[0].summary, second.attempts[0].summary
+    assert eng.lessons(first.fingerprint)[0]["ok"] >= 2
+
+    # a durable job survives the request, and a red smoke gate never triggers a restart
+    rid = repair_runner.create(db, run_id="run-m3", conversation_id="c", reason="eval")
+    assert repair_runner.get(db, rid)["state"] == "queued"
+    orig_build, orig_smoke = repair_runner.build_engine, selfrestart.smoke
+    orig_request = selfrestart.request_restart
+    spawned = []
+    try:
+        repair_runner.build_engine = lambda *a, **k: eng
+        # a real self-repair touches the backend package, which is what needs the reload
+        backend_target = proj / "backend" / "app" / "api" / "app.py"
+        backend_target.parent.mkdir(parents=True, exist_ok=True)
+        backend_target.write_text("def broken(:\n", encoding="utf-8")
+        eng.capture = lambda run_id: rp.Evidence(
+            run_id=run_id, error=f'File "{backend_target}", line 1\nSyntaxError: invalid syntax',
+            files=[str(backend_target)])
+        selfrestart.smoke = lambda **kw: {"ok": False, "checks": [{"check": "import", "ok": False}]}
+        selfrestart.request_restart = lambda *a, **k: spawned.append(k) or {"recorded": True}
+        out = repair_runner.execute(db, rid, auto_restart=True)
+    finally:
+        repair_runner.build_engine, selfrestart.smoke = orig_build, orig_smoke
+        selfrestart.request_restart = orig_request
+        eng.capture = rp.RepairEngine.capture.__get__(eng)
+    assert out.get("state") == "failed" and out.get("reason") == "smoke_gate", out
+    assert spawned == [], spawned                      # a red gate never restarts
+    assert backend_target.read_text() == "def broken(:\n"   # and the file is rolled back
+
+    # intent detection must not hijack a normal request
+    from app.nextgen.repair_turn import looks_like_repair
+    assert looks_like_repair("مشکل رو حل کن") and looks_like_repair("fix it")
+    assert not looks_like_repair("یک پروژه از گیت‌هاب کلون کن")
+    return {"memory_first": second.attempts[0].summary[:40], "gate": out["reason"],
+            "states": _json.dumps({"created": "queued", "after_gate": out["state"]})}
+
+
 @scenario("V5", "verification", "task-level verification aggregates step states")
 def v5():
     out = verifier.verify_task_result(step_results=[{"status": "VERIFIED", "step_id": "a"},

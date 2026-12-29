@@ -7,9 +7,9 @@
 | Baseline commit | `df16600d99a2` |
 | Runtime used for all numbers | Python 3.13 (`.venv`), SQLite 3.x with FTS5, x86_64 sandbox |
 | Frontend | rebuilt for the segment timeline (§17) — `npm run build` clean, 0 type errors |
-| Eval harness | 53 scenarios, **53/53 passing** (`eval_report.json`) |
-| Test suite | **256 passed**, 3 failed — all 3 proven pre-existing at baseline |
-| API compatibility | 214/214 baseline operations still present, 25 new `/api/nextgen/*` ops (239 total) |
+| Eval harness | 54 scenarios, **54/54 passing** (`eval_report.json`) |
+| Test suite | **279 passed**, 3 failed — all 3 proven pre-existing at baseline |
+| API compatibility | 214/214 baseline operations still present, 29 new `/api/nextgen/*` ops (243 total) |
 
 ---
 
@@ -752,3 +752,38 @@ failures never claimed, scope guard fires).
 
 Not yet wired (phase 2): model-backed code patches, repair memory, safe self-restart with
 resumption of the interrupted run, and the conversational "fix it" trigger.
+
+---
+
+## 19. Self-repair — phase 2: the conversation, the model and the restart
+
+Phase 1 could diagnose and fix a failure when called. Phase 2 makes it a capability the
+agent uses on its own when the user asks for it, and survives the connection dying.
+
+- **Trigger without a button.** If the last turn in the conversation failed and the user
+  writes "مشکل رو حل کن" / "fix it", the chat endpoint starts a *repair turn*:
+  `Task(plan.kind=repair)`, `repair_jobs(parent_run_id=<failed run>)`, its own messages and
+  its own `repair` segments. The matcher is narrow (18 fa + 9 en phrasings, ≤400 chars) and
+  only fires when a failed turn exists, so ordinary requests are never hijacked.
+- **Durable.** `queued → running → verified → done`, persisted before each phase; the job
+  runs off the event loop; a crash turns it into `interrupted` at boot and the original
+  turn stays resumable. `repair_jobs` + `/api/nextgen/repair/jobs` expose the state.
+- **Independent repair channel.** `repair_model.py` reads providers from the database and
+  speaks plain OpenAI wire format directly, so repairing the provider adapter cannot
+  depend on the provider adapter. Everything down → `None` → deterministic strategies
+  still run, code patches degrade to an honest `NEEDS_MODEL`.
+- **Model patches** are applied only if the file parses **and** the original command now
+  succeeds; otherwise the snapshot is restored.
+- **Repair memory**: `(fingerprint, action) → ok/fail`; a proven action is tried first and
+  labelled "known fix for this failure".
+- **Safe restart**: smoke gate (real `import app.api.app` + targeted tests) → only on green,
+  resume marker + detached `scripts/restart.sh` → boot resumes the turn. It refuses to
+  restart a process this project does not own, and `scripts/supervise.sh` rolls back to
+  `data/last-good-commit` if the service does not come back healthy twice.
+- Frontend-touching repairs rebuild the SPA instead of restarting the API.
+
+Measured: `test_repair_phase2.py` **19 passed** (1.7 s), `test_repair_turn_api.py`
+**4 passed** (3.8 s), full suite **279 passed** / 3 pre-existing failures (96 s), eval
+**54/54** (6.0 s, scenario `F2`). Live run on the real server: one chat message →
+`repair_started`, 6 streamed segments, `REPAIRED` in 1 attempt, the file parses again, and
+the interrupted turn resumed — `task_done` delivered twice (repair turn + resumed turn).
