@@ -702,7 +702,10 @@ class Orchestrator:
                 _v = _verify2(step=s, outcome=outcome, criteria=criteria,
                               declared_artifacts=list(outcome.get("artifacts") or [])
                               + list(ctx.get("artifacts") or [])[-3:])
-                verification = {"passed": _v["status"] in ("VERIFIED", "PARTIALLY_VERIFIED"),
+                # Only an evidentiary FAILED counts. "Not proven" (UNVERIFIED) or
+                # "partly proven" (PARTIALLY_VERIFIED) must not turn a good answer
+                # into a failed task.
+                verification = {"passed": _v["status"] != "FAILED",
                                 "reason": _v.get("reason", ""), "status": _v["status"],
                                 "checks": _v.get("checks", [])}
             except Exception:

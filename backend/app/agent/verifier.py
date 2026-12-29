@@ -27,8 +27,32 @@ def verify_step(step: dict, output: dict | str | None, error: str = "") -> dict:
 
 
 async def verify_task(task: dict, step_results: list[dict]) -> dict:
-    failed = [{"reason": r.get("verification_reason") or r.get("error") or "Step not verified"}
-              for r in step_results if not r.get("verified")]
+    """Task-level verdict.
+
+    Only a step that actually *failed* counts as a task failure. A step whose claims
+    simply could not be proven (`UNVERIFIED`) or was only partly proven
+    (`PARTIALLY_VERIFIED`) is reported, not punished -- a prose answer about the
+    workspace used to make the whole run "failed" with a scary banner.
+    """
+    failed: list[dict] = []
+    notes: list[str] = []
+    seen: set[str] = set()
+    for r in step_results:
+        status = str(r.get("verification_status") or "")
+        reason = str(r.get("verification_reason") or r.get("error") or "")
+        if r.get("verified"):
+            continue
+        if status in ("PARTIALLY_VERIFIED", "UNVERIFIED"):
+            if reason and reason not in seen:
+                seen.add(reason)
+                notes.append(reason)
+            continue
+        if not reason:
+            reason = "Step not verified"
+        if reason in seen:
+            continue          # the same reason was repeated once per step
+        seen.add(reason)
+        failed.append({"reason": reason, "step": r.get("id") or r.get("title") or ""})
     passed = not failed
     artifacts = task.get("artifacts") or []
     for art in artifacts:
@@ -41,4 +65,5 @@ async def verify_task(task: dict, step_results: list[dict]) -> dict:
     await events.emit("verification", "Task verification " + ("passed" if passed else "failed"),
                       run_id=task.get("id"), agent="verifier", status="completed" if passed else "failed",
                       component="verifier", data={"failed_steps": len(failed)})
-    return {"passed": passed, "failed": failed, "evidence_count": len(step_results)}
+    return {"passed": passed, "failed": failed, "notes": notes[:10],
+            "evidence_count": len(step_results)}

@@ -7,8 +7,8 @@
 | Baseline commit | `df16600d99a2` |
 | Runtime used for all numbers | Python 3.13 (`.venv`), SQLite 3.x with FTS5, x86_64 sandbox |
 | Frontend | **byte-identical** — see `M_AGENT_FRONTEND_UNCHANGED_REPORT.md` |
-| Eval harness | 50 scenarios, **50/50 passing** (`eval_report.json`) |
-| Test suite | **204 passed**, 3 failed — all 3 proven pre-existing at baseline |
+| Eval harness | 51 scenarios, **51/51 passing** (`eval_report.json`) |
+| Test suite | **211 passed**, 3 failed — all 3 proven pre-existing at baseline |
 | API compatibility | 214/214 baseline operations still present, 19 new `/api/nextgen/*` ops (233 total) |
 
 ---
@@ -199,7 +199,7 @@ token-budgeted with Persian keyword hints plus a capability-family fallback
 
 **P11 — Observability & eval.** `nextgen/traces.py` writes `turn_traces` (request,
 conversation, model, provider, tokens, context blocks, tools, retries, recovery,
-latencies) with an aggregate `summary()`; `backend/scripts/eval_nextgen.py` runs 50
+latencies) with an aggregate `summary()`; `backend/scripts/eval_nextgen.py` runs 51
 scenarios across 12 categories including all 20 mandatory ones; every scenario is
 deterministic and offline.
 
@@ -238,7 +238,7 @@ deterministic and offline.
 | `backend/scripts/eval_nextgen.py` | 786 | 50-scenario eval harness |
 | `backend/scripts/bench_nextgen.py` | 110 | measured hot-path benchmarks |
 | `backend/scripts/nextgen_verify.py` | 97 | frontend-identical + API-compatible proof |
-| `tests/nextgen/*` (9 files) | 783 | 65 unit/integration tests for the new core |
+| `tests/nextgen/*` (9 files) | 862 | 72 unit/integration tests for the new core |
 
 ### Modified (18 files, +705 / −135 lines)
 
@@ -557,3 +557,63 @@ mirrored), so the switch is safe in both directions.
 `M_AGENT_CONTEXT_BUDGET_MAX`, `M_AGENT_CONTEXT_FRACTION`,
 `M_AGENT_NEXTGEN_MAX_INPUT_TOKENS`, `M_AGENT_WORKER_MIN_EVENTS`,
 `M_AGENT_WORKER_MAX_ATTEMPTS`, `M_AGENT_NEXTGEN`.
+
+
+---
+
+## 16. Post-delivery fix — the false "Task failed" banner (user-reported)
+
+**Report.** After every answer the UI showed, for example:
+
+```
+Task failed: file_exists: missing: …/workspace/Node.js; file_exists: missing: …/workspace/Node.js
+Task failed: file_exists: missing: …/workspace/main.py; file_exists: missing: …/workspace/README.md
+```
+
+The question asked was *"what is in the workspace?"* — a pure read. Nothing was
+supposed to be created, and the files existed in `workspace/projects/main/`.
+
+**Root cause (three defects stacked):**
+
+1. `nextgen.verifier` scanned the assistant's **prose** for anything that looks like a
+   file name and then required each one to exist at the workspace root. An answer that
+   *lists* files was treated as an answer that *claims to have created* them.
+2. Relative paths were resolved only against the workspace root, so real files under
+   `workspace/projects/main/` were reported missing — a false negative.
+3. `agent.verifier.verify_task` marked the whole task failed for any step that was not
+   verifiable, and concatenated the same reason once per step (hence the ×3/×6 repeats).
+
+**Fix:**
+
+- File checks are now **claim-scoped**: a path is only an obligation when it comes from
+  a declared artifact or from a file-producing tool (`FILE_PRODUCING_TOOLS`). A path
+  picked out of prose becomes a soft `mentioned_*` check, which lives outside
+  `HARD_CHECKS` and can never fail a step.
+- `_search_workspace()` resolves a relative path against the workspace's standard
+  roots (root, `outputs/ uploads/ tmp/ temp/ files/ artifacts/`, and one level of
+  `projects/*`), cached for 30 s. Files inside `projects/main/` are now found and
+  reported as `… (found by workspace search)`.
+- Library names are never paths: `node.js, next.js, vue.js, react.js, socket.io, …`
+  (28 entries) are excluded from the scan.
+- Duplicate paths are collapsed before checking (the ×3/×6 repetition is gone).
+- `verify_task()` fails a task only when a step is `FAILED`; `UNVERIFIED` and
+  `PARTIALLY_VERIFIED` are returned as `notes`, not as errors. Reasons are deduped.
+- The orchestrator maps verification with `passed = status != "FAILED"`, so
+  "not proven" no longer cancels a good answer, while a real failure (non-zero exit,
+  missing *claimed* output, syntax error) still fails.
+
+**Evidence:** 7 new regression tests
+(`test_answer_mentioning_workspace_files_is_not_a_failure`,
+`test_nested_workspace_file_is_found_not_reported_missing`,
+`test_library_names_are_not_treated_as_files`,
+`test_claimed_output_that_does_not_exist_still_fails`,
+`test_duplicate_file_reasons_are_collapsed`,
+`test_task_is_not_failed_by_unproven_steps`,
+`test_task_failure_reasons_are_deduped`) plus eval scenario **V6**. The same answer
+now yields `PARTIALLY_VERIFIED` with `task_passed: true`, and a claimed file that is
+genuinely absent still yields `FAILED`.
+
+Suite after the fix: **211 passed**, 3 pre-existing failures, 77.7 s;
+eval **51/51** in 5.3 s. A first version of the fix walked the whole workspace on each
+check and pushed the suite to 305 s — measured, rejected, and replaced by the cached
+standard-roots probe above.

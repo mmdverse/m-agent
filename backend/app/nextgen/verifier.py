@@ -17,6 +17,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import time
 import re
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,11 @@ VERIFIED = "VERIFIED"
 # Checks that constitute real evidence of work having happened.
 EVIDENTIAL = frozenset({"file_exists", "file_is_file", "file_readable", "file_non_empty",
                         "python_syntax", "json_parse", "exit_code", "test_evidence"})
+# A failed check in this set is evidence of a real problem; everything else is a hint.
+# `mentioned_*` never appears here: prose mentions cannot fail a step.
+HARD_CHECKS = frozenset({"file_exists", "file_is_file", "file_readable", "file_non_empty",
+                         "python_syntax", "json_parse", "exit_code", "tool_status",
+                         "no_placeholder", "test_evidence"})
 FAILED = "FAILED"
 PARTIAL = "PARTIALLY_VERIFIED"
 UNVERIFIED = "UNVERIFIED"
@@ -37,6 +43,25 @@ PASS_RE = re.compile(r"(?i)(\b\d+\s+passed\b|\ball tests? pass|\bOK\b\s*($|\()|e
 FAIL_RE = re.compile(r"(?i)(\b\d+\s+failed\b|traceback \(most recent|syntaxerror|exit[_ ]?code[^0-9]{0,3}[1-9])")
 
 
+# Tools that actually write files: only for these is "a path appears in the output"
+# evidence of intended work.
+FILE_PRODUCING_TOOLS = frozenset({
+    "file_write", "file_create", "file_edit", "file_generate", "file_compress",
+    "file_extract", "write_file", "generate_document", "artifact_put", "project_scaffold",
+})
+# Steps that merely talk: prose paths are mentions, never obligations.
+ANSWER_TOOLS = frozenset({"", "answer", "chat", "reply", "respond", "none"})
+
+# Product/library names that look like file names but are not paths.
+TECH_NAME_BLOCKLIST = frozenset({
+    "node.js", "next.js", "nuxt.js", "vue.js", "react.js", "angular.js", "ember.js",
+    "backbone.js", "express.js", "socket.io", "nest.js", "three.js", "d3.js",
+    "chart.js", "alpine.js", "svelte.js", "solid.js", "remix.js", "astro.js",
+    "jquery.js", "moment.js", "lodash.js", "anime.js", "p5.js", "aos.js",
+    "vite.js", "deno.js", "bun.js", "tensorflow.js", "ml5.js",
+})
+
+
 def _resolve(path: str) -> Path:
     p = Path(path)
     if p.is_absolute():
@@ -45,8 +70,60 @@ def _resolve(path: str) -> Path:
     return Path(config.WORKSPACE_DIR) / p
 
 
-def _check_file(path: str, *, expect_content: bool = True) -> dict[str, Any]:
+def _is_tech_name(cand: str) -> bool:
+    return Path(cand).name.lower() in TECH_NAME_BLOCKLIST
+
+
+_FIND_CACHE: dict[tuple[str, str], tuple[float, Path | None]] = {}
+_FIND_TTL = 30.0
+
+
+def _search_workspace(cand: str) -> Path | None:
+    """Look for `cand` in the workspace's standard roots (cheap, no deep walk).
+
+    A file inside `projects/main/` IS in the workspace; reporting it as "missing"
+    because it is not at the root was a false negative. Walking a 35k-file tree for
+    every verification was too expensive, so only the standard roots are probed:
+    the workspace root, the usual sub-folders and one level of `projects/*`.
+    """
+    from app.core import config
+    rel = Path(cand)
+    ws = Path(config.WORKSPACE_DIR)
+    if not ws.exists():
+        return None
+    key = (str(ws), str(rel))
+    now = time.time()
+    hit = _FIND_CACHE.get(key)
+    if hit and hit[0] > now:
+        return hit[1]
+    roots: list[Path] = [ws, ws / "outputs", ws / "uploads", ws / "tmp", ws / "temp",
+                         ws / "files", ws / "artifacts"]
+    projects = ws / "projects"
+    if projects.is_dir():
+        try:
+            roots.extend([p for p in projects.iterdir() if p.is_dir()][:200])
+        except OSError:
+            pass
+    found: Path | None = None
+    for root in roots:
+        try:
+            c = root / rel
+            if c.is_file():
+                found = c
+                break
+        except OSError:
+            continue
+    _FIND_CACHE[key] = (now + _FIND_TTL, found)
+    return found
+
+
+def _check_file(path: str, *, expect_content: bool = True, search: bool = False) -> dict[str, Any]:
     p = _resolve(path)
+    resolved_by = "direct"
+    if not p.exists() and search and not Path(path).is_absolute():
+        found = _search_workspace(path)
+        if found is not None:
+            p, resolved_by = found, "basename_search"
     if not p.exists():
         return {"ok": False, "check": "file_exists", "detail": f"missing: {p}"}
     if not p.is_file():
@@ -57,7 +134,8 @@ def _check_file(path: str, *, expect_content: bool = True) -> dict[str, Any]:
         return {"ok": False, "check": "file_readable", "detail": str(e)}
     if expect_content and not raw.strip():
         return {"ok": False, "check": "file_non_empty", "detail": f"empty: {p}"}
-    checks = [{"ok": True, "check": "file_exists", "detail": str(p)},
+    detail = str(p) if resolved_by == "direct" else f"{p} (found by workspace search)"
+    checks = [{"ok": True, "check": "file_exists", "detail": detail},
               {"ok": True, "check": "file_readable", "detail": f"{len(raw)} bytes"}]
     if p.suffix.lower() == ".py" and len(raw) < 3_000_000:
         try:
@@ -79,7 +157,7 @@ def _scan_paths(text: str) -> list[str]:
     found: list[str] = []
     for m in re.finditer(r"(?<![\w/.-])((?:~|\.{0,2}/)?[\w./-]+\.(?:py|js|ts|tsx|jsx|sh|json|ya?ml|toml|md|sql|css|html|csv|txt|docx|xlsx|pdf|zip))\b", text or ""):
         cand = m.group(1)
-        if cand.startswith(("http://", "https://")):
+        if cand.startswith(("http://", "https://")) or _is_tech_name(cand):
             continue
         if cand not in found:
             found.append(cand)
@@ -116,19 +194,33 @@ def verify_step_result(*, step: dict[str, Any], outcome: dict[str, Any],
         if not ok:
             return {"status": FAILED, "checks": checks, "reason": f"exit code {exit_code}"}
 
-    # 3) declared/searched files really exist
-    paths = list(declared_artifacts or [])
-    if not paths:
-        paths = _scan_paths(text)
-    for p in paths[:6]:
+    # 3) files: only what the step really produced can fail it.
+    # A path that merely appears in prose ("the workspace has main.py and README.md")
+    # is a mention, not a claim, so it can never produce a hard failure.
+    tool_id = str(step.get("tool_name") or "")
+    declared = [str(p) for p in (declared_artifacts or []) if str(p).strip()]
+    producing = tool_id in FILE_PRODUCING_TOOLS
+    mentioned = [] if declared else _scan_paths(text)
+    seen_paths: set[str] = set()
+    for p in (declared + mentioned)[:8]:
+        key = str(p).strip()
+        if not key or key.lower() in seen_paths:
+            continue          # the same file used to be reported up to six times
+        seen_paths.add(key.lower())
         try:
-            res = _check_file(p)
+            res = _check_file(key, search=bool(mentioned) and key in mentioned)
         except Exception as e:  # defensive: never let verification crash a task
             res = {"ok": False, "check": "file_error", "detail": str(e)}
-        if "checks" in res:
-            checks.extend(res["checks"])
+        sub = res.get("checks") or [res]
+        if res.get("ok"):
+            checks.extend(sub)
+        elif declared or producing:
+            checks.extend(sub)          # a claimed output must really exist
         else:
-            checks.append(res)
+            # mentioned only: soften the file checks so they cannot fail the step
+            for c in sub:
+                checks.append({**c, "check": f"mentioned_{c['check']}",
+                               "detail": f"{c.get('detail', '')} (mentioned, not produced)"})
 
     # 4) tool steps: a real execution record counts, but only with clean status
     if step.get("tool_name"):
@@ -166,10 +258,7 @@ def verify_step_result(*, step: dict[str, Any], outcome: dict[str, Any],
                 "reason": "no automatic check applies to this step; requires human/eval review"}
 
     failed = [c for c in checks if not c["ok"]]
-    hard = [c for c in failed if c["check"] in ("file_exists", "file_is_file", "file_readable",
-                                                "file_non_empty", "python_syntax", "json_parse",
-                                                "exit_code", "tool_status", "no_placeholder",
-                                                "test_evidence")]
+    hard = [c for c in failed if c["check"] in HARD_CHECKS]
     if not failed:
         # "Everything passed" is only VERIFIED when at least one check produced real
         # evidence. A text-only claim (no file, no exit code, no test) stays partial.

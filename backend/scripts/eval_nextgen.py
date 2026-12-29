@@ -467,6 +467,36 @@ def v4():
     return {"status": out["status"]}
 
 
+@scenario("V6", "verification", "an answer that lists workspace files never fails the task")
+def v6():
+    import asyncio
+    from app.agent.verifier import verify_task
+    ws = TMP / "ws-answer"
+    (ws / "projects" / "main").mkdir(parents=True, exist_ok=True)
+    (ws / "projects" / "main" / "main.py").write_text("print(1)\n")
+    from app.core import config as _cfg
+    from app.nextgen import verifier as v
+    old_ws = _cfg.WORKSPACE_DIR
+    _cfg.WORKSPACE_DIR = ws
+    v._FIND_CACHE.clear()
+    try:
+        step = v.verify_step_result(
+            step={"id": "s", "tool_name": "answer"},
+            outcome={"status": "completed",
+                     "content": "در ورک‌اسپیس: main.py، README.md، Node.js، package.json"})
+        outcome = {"id": "s", "verified": step["status"] != "FAILED",
+                   "verification_status": step["status"],
+                   "verification_reason": step["reason"]}
+        task = asyncio.run(verify_task({"id": "t", "artifacts": []}, [outcome]))
+    finally:
+        _cfg.WORKSPACE_DIR = old_ws
+        v._FIND_CACHE.clear()
+    assert step["status"] != "FAILED", step
+    assert task["passed"] is True, task
+    return {"step_status": step["status"], "task_passed": task["passed"],
+            "notes": len(task.get("notes") or [])}
+
+
 @scenario("V5", "verification", "task-level verification aggregates step states")
 def v5():
     out = verifier.verify_task_result(step_results=[{"status": "VERIFIED", "step_id": "a"},
