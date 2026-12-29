@@ -75,8 +75,8 @@ export function buildField(cfg: OrbitalConfig, pixelRadius = 0): GlyphField {
   if (pixelRadius > 0) {
     // adaptive density: at 30 px a 18-band globe is unreadable mush, so cap the band
     // count by the vertical room each ring needs (~4 px of letter height).
-    // ~14 px of vertical room per ring is the point where a letter stops being mush
-    const maxBands = clamp(Math.floor((pixelRadius * 2) / 14), 4, 64)
+    // ~11 px of vertical room per ring is the point where a letter stops being mush
+    const maxBands = clamp(Math.floor((pixelRadius * 2) / 11), 4, 64)
     if (cfg.bands > maxBands) {
       const scaled: OrbitalConfig = { ...cfg, bands: maxBands }
       return cfg.layout === 'scatter' ? buildScatter(scaled) : buildBands(scaled)
@@ -102,23 +102,37 @@ export function buildBands(cfg: OrbitalConfig): GlyphField {
     const radius = Math.cos(latitude)
     const y = Math.sin(latitude)
     const circumference = 2 * Math.PI * radius
-    const count = clamp(Math.round(circumference / Math.max(1e-4, advance)), 1, Math.min(220, perRingCap))
+    // Whole phrases only: a ring shows N *complete* copies of the phrase, spaced evenly,
+    // instead of a run of characters chopped mid-word. That is what makes the globe legible
+    // when it is only 92 px across — you read "mamad , just.a.dev", not "v e d . a".
+    const phrase = stream.length
+    const slotAdvance = phrase * advance
+    const natural = advance / Math.max(1e-4, radius) // radians per character
+    const slot = (Math.PI * 2) / Math.max(1, Math.round(circumference / Math.max(1e-4, slotAdvance)))
+    const copies = cfg.ringCopies > 0
+      ? clamp(Math.round(cfg.ringCopies), 1, 12)
+      : Math.max(1, Math.round((Math.PI * 2) / slot))
+    const charStep = Math.min(natural, slot / phrase) // never let one copy run into the next
+    // letters shrink only if the phrase genuinely does not fit its slot
+    const squeeze = 0.72 + 0.28 * Math.min(1, charStep / Math.max(1e-6, natural))
+    const count = copies * phrase
     const dir: 1 | -1 = cfg.alternate && i % 2 === 1 ? -1 : 1
     rings.push({ index: i, latitude, latitude01: (i + 0.5) / bands * 2 - 1, radius, y, count, dir })
-    // Foreshortening: near the caps the rings are seen edge-on, so both the ring radius
-    // and the letter height shrink — otherwise adjacent polar rings overlap into mush.
-    const capFalloff = 0.58 + 0.42 * Math.pow(Math.max(0, radius), 0.55)
-    for (let j = 0; j < count; j++) {
-      const theta = (j / count) * Math.PI * 2
-      glyphs.push({
-        char: stream[cursor % stream.length],
-        ring: i,
-        theta,
-        latitude,
-        latitude01: (i + 0.5) / bands * 2 - 1,
-        fontSize: fontSize * capFalloff,
-      })
-      cursor++
+    // Foreshortening: near the caps the rings are seen edge-on, so the letters shrink a
+    // little — enough to read as a sphere, not so much that the caps turn into dust.
+    const capFalloff = 0.86 + 0.14 * Math.pow(Math.max(0, radius), 0.5)
+    for (let c = 0; c < copies; c++) {
+      for (let k = 0; k < phrase; k++) {
+        glyphs.push({
+          char: stream[cursor % stream.length],
+          ring: i,
+          theta: c * slot + k * charStep,
+          latitude,
+          latitude01: (i + 0.5) / bands * 2 - 1,
+          fontSize: fontSize * capFalloff * squeeze,
+        })
+        cursor++
+      }
     }
   }
   return { layout: 'bands', rings, glyphs }

@@ -320,6 +320,27 @@ export const ChatPage: React.FC = () => {
           {!messages.length && <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }}
             transition={{ type: 'spring', stiffness: 220, damping: 22 }}
             className="py-6 md:py-12 flex flex-col items-center gap-5 text-center">
+            {/* the orbital globe is the front door again: same 92 px as the old hero orb,
+                but it is the real component — click it and the wave travels out */}
+            <MOrbitalCore
+              className="w-[92px] h-[92px] shrink-0"
+              text="mamad , just.a.dev · "
+              state={orb.state}
+              pulseSignal={orb.pulseSignal}
+              pulseLatitude={orb.pulseLatitude}
+              bands={6}
+              glyphScale={0.9}
+              spacing={1}
+              ringCopies={3}
+              perspective={0.34}
+              rim={0.32}
+              highlight={0.42}
+              backOpacity={0.26}
+              size={1}
+              spin={0.055}
+              flow={0.34}
+              pulseStrength={0.75}
+            />
             <div className="space-y-2">
               <h1 className="text-2xl md:text-4xl display gradient-text">
                 {lang === 'fa' ? 'فضای کاری مستقل شما' : 'Your autonomous workspace'}

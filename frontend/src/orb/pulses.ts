@@ -1,34 +1,48 @@
 /**
- * Pulse field — twisting waves that travel from an impact latitude towards both poles.
+ * Pulse field — twisting waves that travel across the sphere from a real impact point.
  *
- * A pulse is *not* an animation of the whole globe: each latitude ring reacts when the
- * wave front reaches it (`tArrive`), then the reaction decays. Independent pulses simply
- * add up, so several of them can run at once without breaking the natural rotation, and
- * the field is bounded (twist is clamped) so the globe never looks broken.
+ * A pulse is not an animation of the whole globe. It is born at one point (latitude +
+ * longitude) and its wavefront expands along the surface in every direction, so:
  *
- * Pure and unit-tested; the renderer samples it once per frame.
+ *  · a click in the middle sends the wave out to both sides and around the back,
+ *  · a click at the bottom sends it up and over the top.
+ *
+ * Each glyph reacts when the front reaches it (`|d − r|` small) and then decays. Independent
+ * pulses simply add up, so several can run at once without breaking the natural rotation,
+ * and the summed twist is clamped so the globe never looks broken.
+ *
+ * Pure and unit-tested; the renderer samples it once per glyph per frame.
  */
 import type { OrbitalPulse, OrbitalPulseOptions } from './types'
 import { clamp } from './math3d'
 
-/** Fraction of the lifetime the wave front needs to reach the far pole. */
-export const TRAVEL_FRACTION = 0.45
+/** Fraction of the lifetime the wave front needs to reach the antipode. */
+export const TRAVEL_FRACTION = 0.55
 /** Peak twist in radians for strength = 1. */
 export const TWIST_GAIN = 0.42
 /** Hard bound on the total twist, so stacked pulses stay graceful. */
-export const MAX_TWIST = 0.55
+export const MAX_TWIST = 0.62
 /** How far a wave can push a glyph out of its ring (globe units). */
-export const SWELL_GAIN = 0.055
+export const SWELL_GAIN = 0.05
+/** Angular width of the wavefront band, in radians. */
+export const WAVE_WIDTH = 0.62
 
 export interface PulseSample {
   /** Angular offset applied to the ring's text (radians). */
   twist: number
   /** Radial swell added to the ring radius (globe units). */
   swell: number
-  /** Extra brightness 0…1 (rings light up as the wave passes). */
+  /** Extra brightness 0…1 (glyphs light up as the wave passes). */
   energy: number
   /** Number of pulses currently contributing. */
   active: number
+}
+
+/** Great-circle distance between two points given their latitudes/longitudes in radians. */
+export function angularDistance(latA: number, lonA: number, latB: number, lonB: number): number {
+  const cosD = Math.sin(latA) * Math.sin(latB) +
+    Math.cos(latA) * Math.cos(latB) * Math.cos(lonA - lonB)
+  return Math.acos(clamp(cosD, -1, 1))
 }
 
 export class PulseField {
@@ -52,11 +66,15 @@ export class PulseField {
     this.pulses = []
   }
 
-  /** Fire a wave from `latitude` (−1 bottom … +1 top, default equator). */
+  /**
+   * Fire a wave from `latitude` (−1 bottom … +1 top) and `longitude`
+   * (−π … +π, 0 = facing the viewer).
+   */
   add(latitude = 0, now = 0, opts: OrbitalPulseOptions = {}): OrbitalPulse {
     const pulse: OrbitalPulse = {
       id: this.nextId++,
       latitude: clamp(latitude, -1, 1),
+      longitude: clamp(opts.longitude ?? 0, -Math.PI, Math.PI),
       strength: clamp(opts.strength ?? 0.55, 0.02, 3),
       duration: clamp(opts.duration ?? 1900, 300, 8000),
       born: now,
@@ -75,33 +93,40 @@ export class PulseField {
   }
 
   /**
-   * Sample the field at a normalised latitude.
-   * `intensity` scales every pulse (agent driven); layer weight lets a caller dim the field.
+   * Sample the field at one point of the sphere.
+   *
+   * `latitude01` is −1…+1, `longitude` is radians (−π…+π, 0 = front).
+   * `intensity` scales every pulse (agent driven).
    */
-  sample(latitude01: number, now: number, intensity = 1): PulseSample {
+  sample(latitude01: number, longitude: number, now: number, intensity = 1): PulseSample {
     let twist = 0
     let swell = 0
     let energy = 0
     let active = 0
-    const lat = clamp(latitude01, -1, 1)
+    const lat = clamp(latitude01, -1, 1) * (Math.PI / 2)
 
     for (const p of this.pulses) {
       const age = now - p.born
       if (age < 0 || age > p.duration) continue
-      // 0 at the impact latitude, 1 at the opposite pole
-      const distance = Math.abs(lat - p.latitude) / 2
-      const arrive = distance * p.duration * TRAVEL_FRACTION
-      if (age < arrive) continue
-      const life = Math.max(1, p.duration * (1 - TRAVEL_FRACTION))
-      const u = clamp((age - arrive) / life, 0, 1)
-      // sharp attack, smooth decay
-      const env = Math.sin(Math.PI * Math.min(1, u * 1.35)) * Math.pow(1 - u, 0.65)
-      if (env <= 0) continue
-      const dir = lat >= p.latitude ? 1 : -1 // both hemispheres twist away from the impact
-      const gain = p.strength * intensity * env
-      twist += dir * gain * TWIST_GAIN * (1 - distance * 0.35)
+      const originLat = p.latitude * (Math.PI / 2)
+      const d = angularDistance(lat, longitude, originLat, p.longitude)
+
+      // the front sweeps the whole sphere (π) during the travel part of the lifetime
+      const travel = p.duration * TRAVEL_FRACTION
+      const front = Math.PI * clamp(age / travel, 0, 1)
+      // 1 while the band passes over this point, 0 elsewhere
+      const band = Math.exp(-Math.pow((d - front) / WAVE_WIDTH, 2))
+      // the wave loses energy as it expands (surface grows with distance) and ages
+      const spread = 1 / (1 + d * 0.55)
+      const decay = age <= travel ? 1 : Math.pow(clamp(1 - (age - travel) / Math.max(1, p.duration - travel), 0, 1), 1.35)
+      const gain = p.strength * intensity * band * spread * decay
+      if (gain <= 0.0008) continue
+
+      // glyphs above the impact shear one way, below it the other: the classic twist
+      const dir = lat >= originLat ? 1 : -1
+      twist += dir * gain * TWIST_GAIN
       swell += gain * SWELL_GAIN
-      energy = Math.max(energy, Math.min(1, gain))
+      energy = Math.max(energy, Math.min(1, gain * 1.35))
       active++
     }
 
@@ -113,8 +138,8 @@ export class PulseField {
     }
   }
 
-  /** Deterministic snapshot for tests: twist per latitude. */
+  /** Deterministic snapshot for tests: twist per latitude on the front meridian. */
   debugTwists(latitudes: number[], now: number, intensity = 1): number[] {
-    return latitudes.map(l => this.sample(l, now, intensity).twist)
+    return latitudes.map(l => this.sample(l, 0, now, intensity).twist)
   }
 }

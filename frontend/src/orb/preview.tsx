@@ -76,16 +76,22 @@ const Card: React.FC<{
         />
       </div>
       <div className="small">
+        <span className="label">92px hero</span>
+        <div style={{ width: 92, height: 92, flex: "0 0 auto" }} data-testid="hero-92">
+          <MOrbitalCore text="mamad , just.a.dev · " state={state} bands={num("heroBands", 13)} glyphScale={num("heroScale", 0.78)}
+            spacing={num("heroSpacing", 1.05)} perspective={0.34} rim={0.3} highlight={0.4} backOpacity={num("heroBack", 0.24)}
+            size={0.97} spin={0.055} flow={0.34} ringCopies={num("heroCopies", 0)} />
+        </div>
         <span className="label">72px</span>
-        <div style={{ width: 72, height: 72 }}>
+        <div style={{ width: 72, height: 72, flex: "0 0 auto" }}>
           <MOrbitalCore text="M·AGENT · " state={state} bands={18} glyphScale={0.72} size={0.92} />
         </div>
         <span className="label">44px</span>
-        <div style={{ width: 44, height: 44 }}>
+        <div style={{ width: 44, height: 44, flex: "0 0 auto" }}>
           <MOrbitalCore text="M·AGENT · " state={state} bands={18} glyphScale={0.8} size={0.96} />
         </div>
         <span className="label">28px</span>
-        <div style={{ width: 28, height: 28 }}>
+        <div style={{ width: 28, height: 28, flex: "0 0 auto" }}>
           <MOrbitalCore text="M·AGENT · " state={state} bands={18} glyphScale={0.9} size={0.98} />
         </div>
         <span className="metrics">{stats ? `${stats.fps} fps · ${stats.glyphs} glyphs · q${stats.quality}` : '…'}</span>

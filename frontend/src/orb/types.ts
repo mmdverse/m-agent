@@ -25,12 +25,16 @@ export interface OrbitalPulseOptions {
   strength?: number
   /** Full lifetime of the wave in ms (travel + decay). */
   duration?: number
+  /** Impact longitude in radians (−π … +π, 0 = facing the viewer). */
+  longitude?: number
 }
 
 export interface OrbitalPulse extends Required<OrbitalPulseOptions> {
   id: number
   /** −1 bottom pole … 0 equator … +1 top pole. */
   latitude: number
+  /** Radians, 0 = facing the viewer. */
+  longitude: number
   born: number
 }
 
@@ -75,6 +79,8 @@ export interface OrbitalConfig {
   fontWeight: number
   fontSize: number | null
   letterSpacing: number
+  /** Phrase copies per ring; 0 = as many as fit (default 0). */
+  ringCopies: number
   lineHeight: number
   /** Global multiplier applied to every pulse (agent intensity). */
   intensity: number
@@ -96,6 +102,10 @@ export interface MOrbitalCoreHandle {
   getState(): OrbitalAgentState
   /** Live counter used by tests/diagnostics: pulses created since mount. */
   pulseCount(): number
+  /** QA hook: the pulse field on a lat/lon grid (see engine.pulseProfile). */
+  pulseProfile(steps?: number): { lat: number; lon: number; twist: number; energy: number; x: number; y: number; front: boolean }[]
+  /** QA hook: where the newest pulse started (globe coordinates). */
+  lastPulse(): { latitude: number; longitude: number; at: number } | null
   /** Layout probe: renderer box vs element box (diagnostics). */
   layoutProbe(): { width: number; height: number; backing: [number, number]; rect: [number, number]; radius: number } | null
   /** Debug geometry probe (tests / visual lab): first glyphs with projected positions. */

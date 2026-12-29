@@ -63,6 +63,7 @@ export const DEFAULT_CONFIG: OrbitalConfig = {
   fontWeight: 600,
   fontSize: null,
   letterSpacing: 0,
+  ringCopies: 0,
   lineHeight: 1,
   intensity: 1,
   prefersReducedMotion: false,
@@ -70,6 +71,8 @@ export const DEFAULT_CONFIG: OrbitalConfig = {
 
 
 const MIN_FONT_PX = 1.6
+/** One soft key light from the upper left (view space) — gives the globe volume. */
+const LIGHT = { x: -0.42, y: 0.58, z: 0.7 }
 
 export interface EngineOptions extends Partial<OrbitalConfig> {
   /** Resolution scale used on small/touch devices. */
@@ -98,6 +101,10 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
   private width = 0
   private height = 0
   private dpr = 1
+  /** QA: origin of the most recent pulse. */
+  lastPulseAt: { latitude: number; longitude: number; at: number } | null = null
+
+  lastPulse() { return this.lastPulseAt }
   private quality: number
   private targetQuality: number
   private frameMs = 16
@@ -201,6 +208,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
 
   pulse(latitude = 0, opts: OrbitalPulseOptions = {}): void {
     const now = this.now()
+    this.lastPulseAt = { latitude, longitude: opts.longitude ?? 0, at: now }
     this.pulses.add(latitude, now, {
       strength: (opts.strength ?? this.cfg.pulseStrength) * this.cfg.intensity,
       duration: opts.duration,
@@ -229,6 +237,41 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
 
   getState(): OrbitalAgentState {
     return this.state
+  }
+
+  /**
+   * QA hook: the pulse field sampled on a small grid, so a test can watch the wave travel
+   * (which latitude/longitude is moving, and with how much twist) instead of eyeballing it.
+   */
+  pulseProfile(steps = 9): { lat: number; lon: number; twist: number; energy: number; x: number; y: number; front: boolean }[] {
+    const now = this.now()
+    const out: { lat: number; lon: number; twist: number; energy: number; x: number; y: number; front: boolean }[] = []
+    const radius = Math.max(1, this.radius())
+    const tiltRad = this.tiltRad()
+    for (let i = 0; i < steps; i++) {
+      const lat = (i / (steps - 1)) * 2 - 1
+      const yUnit = Math.sin((lat * Math.PI) / 2)
+      const rr = Math.cos((lat * Math.PI) / 2)
+      for (let j = 0; j < steps; j++) {
+        const lon = (j / (steps - 1)) * Math.PI * 2 - Math.PI
+        const s = this.pulses.sample(lat, lon, now, this.cfg.intensity)
+        // where that spot currently sits on screen, in units of the globe radius
+        const p = project(
+          transform({ x: Math.sin(lon) * rr * radius, y: yUnit * radius, z: Math.cos(lon) * rr * radius }, this.yaw, tiltRad),
+          { radius, perspective: this.cfg.perspective, cx: radius, cy: radius },
+        )
+        out.push({
+          lat,
+          lon,
+          twist: s.twist,
+          energy: s.energy,
+          x: (p.sx - radius) / radius,
+          y: (p.sy - radius) / radius,
+          front: p.front,
+        })
+      }
+    }
+    return out
   }
 
   pulseCount(): number {
@@ -304,8 +347,11 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     this.dpr = clamp((typeof window !== 'undefined' ? window.devicePixelRatio : 1) || 1, 1, 2.5)
     this.width = w
     this.height = h
-    const bw = Math.max(1, Math.round(w * this.dpr * this.quality))
-    const bh = Math.max(1, Math.round(h * this.dpr * this.quality))
+    // A 92 px hero orb has almost no pixels to spare, so dropping resolution there only
+    // buys blur — the adaptive quality is allowed to bite on the big instances instead.
+    const eff = w <= 140 || h <= 140 ? Math.max(this.quality, 1) : this.quality
+    const bw = Math.max(1, Math.round(w * this.dpr * eff))
+    const bh = Math.max(1, Math.round(h * this.dpr * eff))
     if (this.canvas.width !== bw || this.canvas.height !== bh) {
       this.canvas.width = bw
       this.canvas.height = bh
@@ -411,7 +457,10 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     this.drag.pointerId = -1
     if (!wasDrag && held < 700 && this.cfg.clickPulse) {
       const p = this.localPoint(ev)
-      this.pulse(this.latitudeAt(p.y))
+      const hit = this.pointOnGlobe(p.x, p.y)
+      // the wave is born where the finger actually landed: middle → both sides,
+      // bottom → up over the top
+      this.pulse(hit.latitude, { longitude: hit.longitude })
     }
   }
 
@@ -420,11 +469,56 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     if (!this.running) this.renderOnce()
   }
 
+  /**
+   * Which point of the globe is under a screen pixel (near hemisphere)?
+   *
+   * Inverts the exact pipeline the renderer uses — perspective, yaw, tilt — so a click at
+   * the visual centre really is the front of the sphere and a click near the bottom edge
+   * really is the south pole, whatever the current rotation is.
+   */
+  pointOnGlobe(x: number, y: number): { latitude: number; longitude: number } {
+    const radius = Math.max(1, this.radius())
+    const nx = (x - this.width / 2) / radius
+    const ny = (this.height / 2 - y) / radius
+    const rr = Math.min(1, Math.hypot(nx, ny))
+    const persp = this.cfg.perspective * 0.55
+    // solve nx = X·k, ny = Y·k, X²+Y²+Z²=1 with k = 1 + persp·Z (a few fixed-point steps)
+    let z = Math.sqrt(Math.max(0, 1 - rr * rr))
+    for (let i = 0; i < 6; i++) {
+      const k = 1 + persp * z
+      const lx = nx / Math.max(1e-4, k)
+      const ly = ny / Math.max(1e-4, k)
+      z = Math.sqrt(Math.max(0, 1 - lx * lx - ly * ly))
+    }
+    const k = 1 + persp * z
+    const viewX = nx / Math.max(1e-4, k)
+    const viewY = ny / Math.max(1e-4, k)
+    const viewZ = z
+    const tiltRad = this.tiltRad()
+    // undo yaw (Y), then undo tilt (X)
+    const cyaw = Math.cos(this.yaw), syaw = Math.sin(this.yaw)
+    const x1 = viewX * cyaw - viewZ * syaw
+    const z1 = viewX * syaw + viewZ * cyaw
+    const ct = Math.cos(tiltRad), st = Math.sin(tiltRad)
+    const y0 = viewY * ct + z1 * st
+    const z0 = -viewY * st + z1 * ct
+    const x0 = x1
+    return {
+      latitude: clamp(Math.asin(clamp(y0, -1, 1)) / (Math.PI / 2), -1, 1),
+      longitude: Math.atan2(x0, z0),
+    }
+  }
+
   /** Convert a screen y to a latitude on the near hemisphere (−1 bottom … +1 top). */
   latitudeAt(screenY: number): number {
     const radius = this.radius()
     const cy = this.height / 2
     return clamp((cy - screenY) / Math.max(1, radius), -1, 1)
+  }
+
+  /** Current tilt in radians: the configured lean plus any live drag offset. */
+  private tiltRad(): number {
+    return ((this.cfg.tilt * Math.PI) / 180) + this.tiltOffset
   }
 
   private radius(): number {
@@ -535,7 +629,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     const radius = this.radius()
     const cx = w / 2
     const cy = h / 2
-    const tiltRad = ((this.cfg.tilt * Math.PI) / 180) + this.tiltOffset
+    const tiltRad = this.tiltRad()
     const front = parseColor(this.cfg.colors.front)
     const back = parseColor(this.cfg.colors.back)
     const highlightInk = parseColor(this.cfg.colors.highlight, front)
@@ -562,7 +656,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     for (let k = 0; k < order.length; k++) {
       const g = glyphs[order[k]]
       const ring = g.ring >= 0 ? rings[g.ring] : null
-      const pulse = this.pulses.sample(g.latitude01, now, this.cfg.intensity)
+      const pulse = this.pulses.sample(g.latitude01, g.theta + (ring ? this.ringPhase[g.ring] : 0), now, this.cfg.intensity)
       const phase = ring ? this.ringPhase[g.ring] + (ring.dir < 0 ? -pulse.twist : pulse.twist) : pulse.twist * 0.5
       const theta = g.theta + phase
       const ringRadius = (ring ? ring.radius : Math.cos(g.latitude)) * (1 + pulse.swell)
@@ -570,18 +664,38 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
       const gx = Math.sin(theta) * ringRadius
       const gz = Math.cos(theta) * ringRadius
       // globe space is unit-length — scale to pixels before projecting
-      const p = project(transform({ x: gx * radius, y: yUnit * radius, z: gz * radius }, this.yaw, tiltRad), {
+      const rotated = transform({ x: gx * radius, y: yUnit * radius, z: gz * radius }, this.yaw, tiltRad)
+      const p = project(rotated, {
         radius,
         perspective: this.cfg.perspective,
         cx,
         cy,
       })
+      // lighting: one soft key light from the upper left, like the reference globe.
+      // Unit direction of the surface normal in view space.
+      const nx = rotated.x / radius, ny = rotated.y / radius, nz = rotated.z / radius
+      const lit = clamp(nx * LIGHT.x + ny * LIGHT.y + nz * LIGHT.z, 0, 1)
 
       // depth based ink
       const depthT = (p.depth + 1) / 2 // 0 far … 1 near
       let ink = mix(back, front, p.front ? 1 : Math.max(0, depthT * 1.6))
       // the far hemisphere stays readable at backOpacity (it used to vanish)
-      let alpha = p.front ? 1 : this.cfg.backOpacity * (0.78 + 0.22 * depthT)
+      // Small globes favour readability over realism: the lighting contrast eases off as the
+      // render shrinks, so a 92 px hero stays bright instead of sinking into shadow.
+      const lightStrength = clamp((radius - 38) / 70, 0.25, 1)
+      const frontLit = 1 - (1 - lit) * lightStrength
+      let alpha = p.front ? 0.38 + 0.62 * frontLit : this.cfg.backOpacity * (0.72 + 0.28 * depthT)
+      if (p.front && lit > 0.55) ink = mix(ink, highlightInk, (lit - 0.55) * 0.5)
+
+      // Facing: how squarely a letter looks at the viewer. Letters at the silhouette are
+      // seen edge-on, so they dim and squeeze horizontally instead of stacking into a
+      // ladder of glyphs at the rim — that squash is what makes the sphere look round.
+      const facing = clamp(nz, 0, 1)
+      let squash = 1
+      if (p.front) {
+        squash = 0.45 + 0.55 * Math.pow(facing, 0.6)
+        alpha *= 0.34 + 0.66 * Math.pow(facing, 0.35)
+      }
 
       // silhouette rim: letters near the edge pick up tint
       const edge = edgeFactor(gx * p.scale, yUnit * p.scale, 1)
@@ -622,7 +736,8 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
       const size = Math.max(MIN_FONT_PX, g.fontSize * radius * p.scale)
       const sprite = this.spriteFor(g.char, ink, alpha, size)
       if (!sprite) continue
-      ctx.drawImage(sprite.canvas, Math.round(s * sx - sprite.w / 2), Math.round(s * sy - sprite.h / 2))
+      const dw = sprite.w * squash
+      ctx.drawImage(sprite.canvas, Math.round(s * sx - dw / 2), Math.round(s * sy - sprite.h / 2), dw, sprite.h)
     }
     ctx.setTransform(1, 0, 0, 1, 0, 0)
   }
