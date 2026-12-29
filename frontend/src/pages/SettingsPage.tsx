@@ -14,13 +14,45 @@ export const SettingsPage: React.FC = () => {
   const [health, setHealth] = useState<any>(null)
   const [logs, setLogs] = useState<any[]>([])
   const [disk, setDisk] = useState<any>(null)
+  // factory reset: what would be destroyed, and the typed confirmation
+  const [resetInfo, setResetInfo] = useState<any>(null)
+  const [resetWord, setResetWord] = useState('')
+  const [resetting, setResetting] = useState(false)
+  const [resetResult, setResetResult] = useState<any>(null)
   const load = () => {
     get('/tools').then(r => setTools(r.tools || [])).catch(() => {})
     get('/system/health').then(setHealth).catch(() => {})
     get('/system/logs?limit=80').then(r => setLogs(r.logs || [])).catch(() => {})
     get('/system/disk').then(setDisk).catch(() => {})
+    get('/system/factory-reset').then(setResetInfo).catch(() => {})
   }
   useEffect(() => { load() }, [tab])
+
+  const runFactoryReset = async (force: boolean) => {
+    if (resetWord.trim().toUpperCase() !== 'RESET') return
+    setResetting(true)
+    try {
+      const r = await post('/system/factory-reset', { confirm: 'RESET', force })
+      setResetResult(r)
+      setResetInfo(r.after)
+      setResetWord('')
+      toast(lang === 'fa' ? 'ریست کامل انجام شد؛ برنامه بازبارگذاری می‌شود' : 'Factory reset done — reloading', 'ok')
+      setTimeout(() => window.location.reload(), 1800)
+    } catch (e: any) {
+      const busy = String(e?.message || '').includes('runs in flight')
+      if (!force && busy) {
+        if (window.confirm(lang === 'fa'
+          ? 'یک اجرا در جریان است. متوقفش کنم و ریست را انجام بدهم؟'
+          : 'A run is in flight. Stop it and reset anyway?')) {
+          return void runFactoryReset(true)
+        }
+      } else {
+        toast(e.message, 'err')
+      }
+    } finally {
+      setResetting(false)
+    }
+  }
 
   const update = (k: string, v: any) => put('/settings', { values: { [k]: v } }).then(() => { reloadSettings(); toast('Saved','ok') }).catch(e => toast(e.message,'err'))
 
@@ -112,6 +144,43 @@ export const SettingsPage: React.FC = () => {
       </Card>
       {disk && <Card className="p-4 text-xs"><div className="tracking-lux muted mb-2"><HardDrive size={12} className="inline"/> Disk (MB)</div>
         <div className="flex flex-wrap gap-2">{Object.entries(disk.directories_mb || {}).map(([k, v]: [string, any]) => <Pill key={k}>{k}: {String(v)}</Pill>)}</div></Card>}
+      <Card className="p-4 border border-rose/30">
+        <div className="flex items-center gap-2">
+          <Shield size={13} className="text-rose"/>
+          <span className="tracking-lux text-rose">{lang === 'fa' ? 'ریست کارخانه' : 'Factory reset'}</span>
+          <Pill tone="err">{lang === 'fa' ? 'برگشت‌ناپذیر' : 'irreversible'}</Pill>
+        </div>
+        <div className="text-xs muted mt-2 leading-relaxed">
+          {lang === 'fa'
+            ? 'همه چیز را به حالت «اولین اجرا» برمی‌گرداند: گفتگوها، حافظه، تسک‌ها، مدل‌ها و کلیدها، پروژه‌ها و فایل‌های ورک‌اسپیس، مهارت‌های نصب‌شده، لاگ‌ها و کش. سورس کد و تنظیمات پیش‌فرض دست نمی‌خورند.'
+            : 'Puts the installation back to a first start: conversations, memory, tasks, providers and keys, projects and workspace files, installed skills, logs and caches. Source code and default config are untouched.'}
+        </div>
+        {resetInfo && <div className="mt-3 flex flex-wrap gap-1.5">
+          <Pill>{lang === 'fa' ? 'گفتگو' : 'chats'}: {resetInfo.counts?.messages ?? '?'}</Pill>
+          <Pill>{lang === 'fa' ? 'تسک' : 'tasks'}: {resetInfo.counts?.tasks ?? '?'}</Pill>
+          <Pill>{lang === 'fa' ? 'حافظه' : 'memory'}: {resetInfo.counts?.memories ?? '?'}</Pill>
+          <Pill>{lang === 'fa' ? 'مدل' : 'models'}: {resetInfo.counts?.providers ?? '?'}</Pill>
+          <Pill>{lang === 'fa' ? 'فایل ورک‌اسپیس' : 'workspace files'}: {resetInfo.workspace_files ?? 0}</Pill>
+          <Pill>{(Math.round(((resetInfo.workspace_size_bytes || 0) + (resetInfo.data_size_bytes || 0)) / 1024 / 1024 * 10) / 10)} MB</Pill>
+        </div>}
+        <div className="mt-4 grid sm:grid-cols-[1fr_auto] gap-2 items-end">
+          <Field label={lang === 'fa' ? 'برای تأیید بنویسید RESET' : 'Type RESET to confirm'}>
+            <Input value={resetWord} onChange={e => setResetWord(e.target.value)} placeholder="RESET"
+              disabled={resetting} autoComplete="off"/>
+          </Field>
+          <Btn variant="danger" disabled={resetting || resetWord.trim().toUpperCase() !== 'RESET'}
+            onClick={() => { void runFactoryReset(false) }}>
+            <Trash2 size={14}/> {resetting ? (lang === 'fa' ? 'در حال پاک‌سازی…' : 'wiping…')
+              : (lang === 'fa' ? 'ریست کامل' : 'Reset everything')}
+          </Btn>
+        </div>
+        {resetResult && <div className="mt-3 text-[11px] muted">
+          {lang === 'fa' ? 'پاک شد — ' : 'Wiped — '}
+          {Object.entries(resetResult.removed || {}).map(([k, v]) => `${k}: ${v}`).join(' · ')}
+          {' · '}{resetResult.ok ? (lang === 'fa' ? 'پایگاه‌داده تازه ساخته شد' : 'database recreated')
+            : (lang === 'fa' ? 'ساخت پایگاه‌داده ناموفق' : 'database init failed')}
+        </div>}
+      </Card>
       <Card className="p-4">
         <div className="tracking-lux muted mb-2 flex items-center gap-1"><Activity size={12}/> {tr('logs')}</div>
         <div className="space-y-1 max-h-72 overflow-auto text-[11px] font-mono">

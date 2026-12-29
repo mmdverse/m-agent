@@ -1,6 +1,6 @@
 from __future__ import annotations
 import shutil, uuid
-from fastapi import APIRouter
+from fastapi import APIRouter, Body
 from app.api.deps import api_error
 from app.core import config
 from app.database.migrations import backup_db, db_size_bytes, init_db
@@ -72,3 +72,40 @@ async def runtime_install(tool: str):
     """Install a missing CLI tool with the device's package manager (permission-checked)."""
     from app.runtime.executor import runtime as uer
     return await uer.install(tool)
+
+
+# --------------------------------------------------------------------- factory reset
+@router.get("/factory-reset")
+def factory_reset_preview():
+    """What a factory reset would destroy (counts + sizes, no side effects)."""
+    from app.core import factory_reset
+    try:
+        return factory_reset.inventory()
+    except Exception as e:
+        raise api_error(e)
+
+
+@router.post("/factory-reset")
+async def factory_reset(confirm: str = Body("", embed=True), force: bool = Body(False, embed=True)):
+    """Wipe every runtime trace: database, workspace, memories, provider keys, skills.
+
+    Only runs when the literal confirmation string is sent — this is user data destruction.
+    """
+    from fastapi import HTTPException
+    from app.core import factory_reset as reset_mod
+    from app.core.events import events
+    try:
+        summary = reset_mod.reset(confirm, force=force)
+    except PermissionError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except Exception as e:
+        raise api_error(e)
+    try:
+        await events.emit("system_reset", "Factory reset finished; reload the app",
+                          status="info", component="system",
+                          data={"removed": summary.get("removed"), "ok": summary.get("ok")})
+    except Exception:
+        pass
+    return summary

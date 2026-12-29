@@ -176,6 +176,9 @@ class Orchestrator:
                 return
             task.status = "planning"
             db.commit()
+        # Owned before the try: the failure handler needs to know whether this turn had
+        # already produced a real answer (see the except-branch below).
+        final_content = ""
         try:
             await events.emit("task_started", f"Run {run_id} started", run_id=run_id,
                               status="running", component="orchestrator")
@@ -559,7 +562,10 @@ class Orchestrator:
                 t = db.get(Task, run_id)
                 t.artifacts = ctx.get("artifacts", [])
             reasoning_text = next((str(r.get("reasoning") or "") for r in reversed(step_results) if r.get("reasoning")), "")
-            verification = await verify_task({"id": run_id, "artifacts": ctx.get("artifacts", [])}, step_results)
+            _recovered = _recovered_step_ids(step_dicts, results)
+            verification = await verify_task(
+                {"id": run_id, "artifacts": ctx.get("artifacts", [])}, step_results,
+                recovered=_recovered)
             refusal_info = evaluate_refusal(response_text=final_content, intent=brain.get("intent") or {})
             if refusal_info.get("unnecessary"):
                 verification["failed"].append({"reason": "Unnecessary model refusal detected"})
@@ -568,6 +574,8 @@ class Orchestrator:
                 t = db.get(Task, run_id)
                 t.result = final_content
                 t.status = "completed" if verification["passed"] else "failed"
+                # Only a hard failure becomes a red banner. A recovered or partial step is
+                # reported as a note, never as "the task failed".
                 t.error = "" if verification["passed"] else "; ".join(
                     str(f.get("reason", "")) for f in verification["failed"])[:1000]
                 t.finished_at = utcnow()
@@ -636,18 +644,52 @@ class Orchestrator:
             # A turn-level failure used to be stored as bare text with no traceback:
             # users saw "Task failed: Extra data: ..." and the log said nothing.
             logger.exception("turn_failed run_id=%s error=%s", run_id, err[:300])
+            answered = str(final_content or "").strip()
+            warning = ""
             with SessionLocal() as db:
                 t = db.get(Task, run_id)
-                if t:
+                if t and answered and not str(t.result or "").strip():
+                    # The turn already produced a real answer; something in the bookkeeping
+                    # after it blew up. Never bury a delivered answer under
+                    # "Task failed: …" — deliver it and carry the error as a warning.
+                    warning = err[:300]
+                    t.result = answered
+                    t.status = "completed"
+                    t.error = ""
+                    t.finished_at = utcnow()
+                    if t.conversation_id:
+                        db.add(Message(id=uuid.uuid4().hex[:16],
+                                       conversation_id=t.conversation_id, role="assistant",
+                                       content=answered, run_id=run_id,
+                                       metadata_json={"warning": warning,
+                                                      "delivered_after_error": True}))
+                elif t:
                     t.status = "failed"
                     t.error = err[:1500]
                     t.finished_at = utcnow()
-                if t and t.conversation_id:
-                    db.add(Message(id=uuid.uuid4().hex[:16], conversation_id=t.conversation_id,
-                                   role="assistant", content=f"Task failed: {err}", run_id=run_id))
+                    if t.conversation_id:
+                        db.add(Message(id=uuid.uuid4().hex[:16],
+                                       conversation_id=t.conversation_id, role="assistant",
+                                       content=f"Task failed: {err}", run_id=run_id))
                 db.commit()
-            await events.emit("task_done", f"Run {run_id} failed: {err[:140]}", run_id=run_id,
-                              status="failed", component="orchestrator", data={"error": err[:500]})
+            if warning:
+                try:
+                    from app.nextgen import segments as _segments
+                    _segments.append(run_id=run_id, conversation_id=str(
+                        getattr(t, "conversation_id", "") or ""), kind="warning", status="error",
+                        title="internal error after the answer", body=warning)
+                except Exception:
+                    logger.exception("warning_segment_failed run_id=%s", run_id)
+                await events.emit("task_warning",
+                                  f"Run {run_id} finished with a warning: {warning[:140]}",
+                                  run_id=run_id, status="warning", component="orchestrator",
+                                  data={"error": warning})
+                await events.emit("task_done", f"Run {run_id} completed", run_id=run_id,
+                                  status="completed", component="orchestrator",
+                                  data={"warning": warning})
+            else:
+                await events.emit("task_done", f"Run {run_id} failed: {err[:140]}", run_id=run_id,
+                                  status="failed", component="orchestrator", data={"error": err[:500]})
         finally:
             # Personal mode keeps inline chat credentials for follow-up turns in the same
             # conversation (TTL + conversation deletion purge); strict mode purges per run.
@@ -849,7 +891,42 @@ class Orchestrator:
                         pass
             except Exception:
                 logger.exception("nextgen_step_trace_failed run_id=%s step=%s", run_id, s.get("id"))
+        outcome["step_id"] = s["id"]
         results[s["id"]] = outcome
+
+
+def _recovered_step_ids(step_dicts: list[dict], results: dict[str, dict]) -> set[str]:
+    """Steps that failed but were superseded by a verified repair step.
+
+    A tool that fails once and succeeds on the retry must not turn the finished turn into
+    "Task failed: tool reported failed" — that banner used to show up after every message
+    because the *superseded* attempt stayed in `results` and the task verdict counted it.
+    """
+    verified = {
+        str(s.get("id")): s
+        for s in step_dicts
+        if isinstance(results.get(str(s.get("id"))), dict)
+        and results[str(s.get("id"))].get("status") == "completed"
+        and results[str(s.get("id"))].get("verified")
+    }
+    recovered: set[str] = set()
+    for step in step_dicts:
+        sid = str(step.get("id") or "")
+        out = results.get(sid)
+        if not isinstance(out, dict) or not sid:
+            continue
+        if out.get("status") == "completed" and out.get("verified"):
+            continue
+        failed = (str(out.get("verification_status") or "").upper() == "FAILED"
+                  or out.get("status") == "failed")
+        if not failed:
+            continue
+        deps = [str(d) for d in (step.get("depends_on") or []) if d]
+        suffix = sid[-6:]
+        if any(d in verified for d in deps) or \
+                any(v.endswith(suffix) or f"repair-{suffix}" in v for v in verified):
+            recovered.add(sid)
+    return recovered
 
 
 orchestrator = Orchestrator()

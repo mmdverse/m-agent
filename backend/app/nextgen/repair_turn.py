@@ -196,9 +196,22 @@ def _summary(outcome: dict[str, Any], target: dict[str, Any]) -> str:
         return "\n".join(lines)
 
     if state == "needs_model":
-        return ("⚠️ علت را دقیق پیدا کردم، ولی این نوع خطا اصلاح کد لازم دارد و کانال مدل "
-                "در دسترس نیست. تشخیص و بازتولید حداقلی ثبت شد؛ به‌محض بازگشت مدل ادامه می‌دهم.\n\n"
-                f"- اجرا: `{parent}`\n- وضعیت: `{status or state}`")
+        kinds = [str(k) for k in (outcome.get("attempt_kinds") or [])]
+        klass = str(outcome.get("klass") or "")
+        next_step = str(outcome.get("next_step") or "").strip()
+        if "patch" not in kinds:
+            # No code patch was ever attempted: this failure is not a code defect, so
+            # blaming "the model channel" was misleading. Say what it actually is.
+            lines = ["⚠️ این خطا از جنس «باگ در کد» نبود، پس چیزی برای پچ‌کردن پیدا نشد.",
+                     f"- اجرا: `{parent}`",
+                     f"- نوع خطا: `{klass or status or state}`"]
+            if next_step:
+                lines.append(f"- کار درست: {next_step}")
+            lines.append("- اگر جواب اشتباه است، بگو کدام مرحله و چه انتظاری داشتی تا دقیق‌تر دنبالش بروم.")
+            return "\n".join(lines)
+        return ("⚠️ علت را دقیق پیدا کردم، ولی برای اصلاحش پچ لازم است و مدل به‌عنوان "
+                "پچ‌ساز در دسترس نبود. تشخیص و بازتولید حداقلی ثبت شد.\n\n"
+                f"- اجرا: `{parent}`\n- وضعیت: `{status or state}`\n- نوع خطا: `{klass or '-'}`")
 
     if state == "restart_pending":
         return ("🔧 اصلاح انجام و تأیید شد. برای اثرگذاری باید سرویس دوباره بارگذاری شود؛ "

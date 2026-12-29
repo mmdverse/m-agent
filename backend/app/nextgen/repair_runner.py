@@ -177,6 +177,9 @@ def execute(db: str, repair_id: str, *, allow_self: bool = True, patch: bool = T
 
         out: dict[str, Any] = {"ok": True, "repair_id": repair_id, "status": result.status,
                                "state": state, "attempts": len(result.attempts),
+                               "klass": result.klass,
+                               "attempt_kinds": [a.kind for a in result.attempts],
+                               "next_step": result.next_step or result.diagnosis,
                                "touched": touched, "restart": None, "resume": None}
 
         if state != "verified":
