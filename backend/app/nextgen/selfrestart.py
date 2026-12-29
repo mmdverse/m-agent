@@ -15,6 +15,7 @@ what *would* happen without touching the process).
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shutil
@@ -27,6 +28,10 @@ from typing import Any, Iterable
 from app.nextgen import store
 
 logger = logging.getLogger("magent.nextgen.selfrestart")
+
+
+def _cap(text: str, limit: int) -> str:
+    return str(text or "")[:limit]
 
 SMOKE_TIMEOUT = int(os.getenv("M_AGENT_SMOKE_TIMEOUT", "180"))
 BUILD_TIMEOUT = int(os.getenv("M_AGENT_BUILD_TIMEOUT", "900"))
@@ -134,27 +139,81 @@ def request_restart(db_path: str, *, repair_id: str, run_id: str = "",
         return result
     from app.core import config as _config
     root = Path(_config.ROOT)
-    script = root / "scripts" / "restart.sh"
-    if not script.exists():
-        result["note"] = f"restart script missing: {script}"
-        return result
-    # Only restart a process this project manages (data/magent.pid → app.api.app).
-    # Never kill a stray/foreign process just because a repair wants a reload.
+
+    # Path A — this process is already supervised: ask the supervisor to replace the
+    # child. The supervisor owns the restart, so nothing is left to a human.
+    if supervised():
+        asked = ask_supervisor_restart(reason)
+        result.update(asked)
+        if asked.get("accepted"):
+            return result
+
+    # Path B — unsupervised: a process cannot resurrect itself, so hand the job to a
+    # supervisor we start right here, which takes over this instance (`--takeover`).
     managed, why = _is_managed_process(root)
     result["managed_process"] = managed
     if not managed:
-        result["note"] = (f"not started by scripts/start.sh ({why}); restart skipped — "
+        result["note"] = (f"this instance was started outside m-agent's supervisor ({why}); "
                           "the fix applies on the next start and the turn stays resumable")
         return result
     try:
-        subprocess.Popen(["bash", str(script)], cwd=str(script.parent.parent),
-                         start_new_session=True, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        cmd = [sys.executable, "-m", "app.supervise", "--takeover",
+               "--port", str(int(os.getenv("M_AGENT_PORT", "8765") or 8765))]
+        workdir = str(root / "backend") if (root / "backend").is_dir() else str(root)
+        subprocess.Popen(cmd, cwd=workdir, start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         stdin=subprocess.DEVNULL,
+                         env={**os.environ, "PYTHONPATH": workdir})
         result["spawned"] = True
-        result["script"] = str(script)
+        result["supervisor"] = " ".join(cmd)
+        result["note"] = "started a supervisor in takeover mode; it will reload the fixed source"
     except Exception as e:
         result["error"] = f"{type(e).__name__}: {e}"
     return result
+
+
+def supervised() -> bool:
+    """True when this process was started by `python -m app.supervise`."""
+    return os.getenv("M_AGENT_SUPERVISED", "") in ("1", "true", "True")
+
+
+def control_endpoint() -> str:
+    """Where the supervisor listens for restart requests."""
+    port = os.getenv("M_AGENT_CONTROL_PORT", "").strip()
+    if not port:
+        try:
+            from app.core import config as _config
+            port = (Path(_config.ROOT) / "data" / "control.port").read_text().strip()
+        except Exception:
+            port = ""
+    if not port.isdigit():
+        return ""
+    return f"http://127.0.0.1:{port}"
+
+
+def ask_supervisor_restart(reason: str = "") -> dict[str, Any]:
+    """POST /restart to the supervisor's control channel. Never raises."""
+    endpoint = control_endpoint()
+    if not endpoint:
+        return {"accepted": False, "note": "no supervisor control channel found"}
+    try:
+        import httpx
+        r = httpx.post(f"{endpoint}/restart", json={"reason": reason[:300]}, timeout=10)
+        return {"accepted": r.status_code in (200, 202), "control": endpoint,
+                "response": _cap(r.text, 200)}
+    except Exception as e:
+        return {"accepted": False, "control": endpoint,
+                "note": f"{type(e).__name__}: {e}"}
+
+
+def supervisor_state() -> dict[str, Any]:
+    """Read `data/supervisor.json` (what the UI/API shows)."""
+    try:
+        from app.core import config as _config
+        raw = (Path(_config.ROOT) / "data" / "supervisor.json").read_text()
+        return {"this_process_supervised": supervised(), **json.loads(raw)}
+    except Exception:
+        return {"this_process_supervised": supervised(), "state": "unknown"}
 
 
 def _is_managed_process(root: Path) -> tuple[bool, str]:

@@ -334,3 +334,22 @@ def repair_detail(repair_id: str) -> dict[str, Any]:
         if row["repair_id"] == repair_id:
             return row
     return {"error": "repair not found", "repair_id": repair_id}
+
+
+# ---------------------------------------------------------------- supervisor
+@router.get("/supervisor")
+def supervisor_status() -> dict[str, Any]:
+    """Is this instance supervised, and what has the supervisor been doing?"""
+    from app.nextgen import selfrestart
+    return selfrestart.supervisor_state()
+
+
+@router.post("/supervisor/restart")
+def supervisor_restart(reason: str = "requested via API") -> dict[str, Any]:
+    """Ask the supervisor for a graceful child restart (no-op without one)."""
+    from app.nextgen import selfrestart
+    if not selfrestart.supervised():
+        return {"accepted": False,
+                "note": "this instance is not supervised; start it with scripts/start.sh "
+                        "or `python -m app.supervise`"}
+    return selfrestart.ask_supervisor_restart(reason)

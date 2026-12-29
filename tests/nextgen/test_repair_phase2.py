@@ -291,5 +291,6 @@ def test_restart_skips_an_unmanaged_process_but_keeps_the_resume_marker(db, monk
                         lambda root: (False, "started outside scripts/start.sh"))
     out = selfrestart.request_restart(str(db), repair_id=rid, run_id="run-u",
                                       paths=["backend/app/x.py"], resume=True)
-    assert out["recorded"] and not out["spawned"] and "restart skipped" in out["note"]
+    assert out["recorded"] and not out["spawned"]
+    assert "outside m-agent's supervisor" in out["note"]
     assert [r["repair_id"] for r in selfrestart.pending_resumes(str(db))] == [rid]

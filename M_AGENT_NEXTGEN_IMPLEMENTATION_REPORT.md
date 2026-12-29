@@ -8,8 +8,8 @@
 | Runtime used for all numbers | Python 3.13 (`.venv`), SQLite 3.x with FTS5, x86_64 sandbox |
 | Frontend | rebuilt for the segment timeline (§17) — `npm run build` clean, 0 type errors |
 | Eval harness | 54 scenarios, **54/54 passing** (`eval_report.json`) |
-| Test suite | **279 passed**, 3 failed — all 3 proven pre-existing at baseline |
-| API compatibility | 214/214 baseline operations still present, 29 new `/api/nextgen/*` ops (243 total) |
+| Test suite | **284 passed**, 3 failed — all 3 proven pre-existing at baseline |
+| API compatibility | 214/214 baseline operations still present, 31 new `/api/nextgen/*` ops (245 total) |
 
 ---
 
@@ -787,3 +787,36 @@ Measured: `test_repair_phase2.py` **19 passed** (1.7 s), `test_repair_turn_api.p
 **54/54** (6.0 s, scenario `F2`). Live run on the real server: one chat message →
 `repair_started`, 6 streamed segments, `REPAIRED` in 1 attempt, the file parses again, and
 the interrupted turn resumed — `task_done` delivered twice (repair turn + resumed turn).
+
+---
+
+## 20. Self-repair phase 2b — supervision moved into the product
+
+Phase 2 left a shell script (`scripts/supervise.sh`) that the operator had to start. That
+was a design smell and the user called it out: a self-repair capability must not depend on
+a human remembering a command.
+
+It is now `backend/app/supervise.py`, a first-class supervisor with no third-party
+dependencies:
+
+- `scripts/start.sh` starts `python -m app.supervise`, so **every normal start is
+  supervised**; `scripts/supervise.sh` is kept only as a thin alias.
+- The child (uvicorn, `app.api.app:app`) is started in its own process group and health
+  polled; the supervisor serves a localhost control channel (`/status`, `/restart`).
+- A repair asks the supervisor to replace the child (`POST /restart`) instead of killing
+  itself — this is the only way a source fix can actually load.
+- An *unsupervised* instance that needs a reload spawns a supervisor in `--takeover` mode,
+  which stops it and brings up a supervised one: one repair is enough to move the whole
+  installation onto supervised mode, with no manual step.
+- Crash loop guard: bounded consecutive failures → `git stash` + `git checkout
+  data/last-good-commit` → start again; the supervisor only ever signals its own child.
+- Observable: `data/supervisor.json`, `GET /api/nextgen/supervisor`,
+  `POST /api/nextgen/supervisor/restart`, `python -m app.supervise --status`. Runtime state
+  files are git-ignored.
+
+Measured: `tests/nextgen/test_supervisor.py` **5 passed** (5.3 s) — a real child process on
+a free port, SIGKILLed and restored by the supervisor, plus a control-channel restart, plus
+a test that `scripts/start.sh` really launches the supervisor rather than raw uvicorn.
+Full suite **284 passed** / 3 pre-existing failures (102 s), eval **54/54** (6.2 s).
+Live check: `./scripts/start.sh` → supervised, `child_pid 4090`; `POST
+/api/nextgen/supervisor/restart` → `202` → `child_pid 4138, restarts 1, healthy true`.

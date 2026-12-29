@@ -11,4 +11,7 @@ if pid_alive "$PID"; then
 else
   echo "m-agent is not running"
 fi
+# Stop the supervisor too (it owns the child and would restart it otherwise).
+SUP="$(cat "$ROOT/data/supervisor.json" 2>/dev/null | sed -n 's/.*"pid": *\([0-9]*\).*/\1/p' | head -1)"
+if pid_alive "${SUP:-0}"; then kill "$SUP" 2>/dev/null || true; fi
 rm -f "$PID_FILE" "$PORT_FILE"

@@ -5,8 +5,8 @@
 | | |
 |---|---|
 | Status | Phases 1–2 **shipped and measured**; phase 3 (proactive) specified below |
-| Code | `nextgen/repair.py`, `nextgen/repair_runner.py`, `nextgen/repair_model.py`, `nextgen/selfrestart.py`, `nextgen/repair_turn.py`, `scripts/supervise.sh` |
-| Tests | `test_repair.py` (29), `test_repair_phase2.py` (19), `test_repair_api.py` (3), `test_repair_turn_api.py` (4), eval scenarios `F1`+`F2` |
+| Code | `nextgen/repair.py`, `nextgen/repair_runner.py`, `nextgen/repair_model.py`, `nextgen/selfrestart.py`, `nextgen/repair_turn.py`, `app/supervise.py` |
+| Tests | `test_repair.py` (29), `test_repair_phase2.py` (19), `test_supervisor.py` (5), `test_repair_api.py` (3), `test_repair_turn_api.py` (4), eval `F1`+`F2` |
 
 ---
 
@@ -186,13 +186,19 @@ command re-runs green. `UNFIXABLE` from the model is honoured.
 action has fixed a fingerprint, it is moved to the front next time and labelled
 *"known fix for this failure"*.
 
-**Safe restart** (`selfrestart.py` + `scripts/supervise.sh`):
+**Safe restart, owned by the product** (`app/supervise.py` + `selfrestart.py`):
 `smoke` (real `import app.api.app` + targeted pytest in a subprocess) → only on green,
-write the resume marker and spawn `scripts/restart.sh` in its own session → boot consumes
-the marker and resumes the turn. Two guards: the restart only happens if the pid file
-points at a live **m-agent** process (never kill a foreign process), and `supervise.sh`
-rolls back to `data/last-good-commit` if the service fails to come back healthy twice.
+write the resume marker and ask the supervisor over its local control channel
+(`POST /restart`) → the supervisor replaces the child → boot consumes the marker and
+resumes the turn. There is **no script to remember and no second command to run**:
+`scripts/start.sh` starts `python -m app.supervise`, and an unsupervised instance that
+needs a reload hands itself over by spawning a supervisor in `--takeover` mode.
 Frontend-touching repairs rebuild the SPA instead (`npm run build`).
+
+Why a supervisor at all: a process cannot resurrect itself, and Python only loads source
+at import time, so a source fix needs *something outside the process* to start it again.
+That something is now part of m-agent (`data/supervisor.json` records pid, restarts, last
+error and the last-good commit; `GET /api/nextgen/supervisor` exposes it).
 
 ### Measured (phase 2, this machine)
 
@@ -237,3 +243,36 @@ ws frames: repair_started=1, segment=6, task_done=2
 - Learned ranking is "the winner goes first"; there is no scoring across classes yet.
 - A backend fix that fails the smoke gate is rolled back — it is not retried with a second
   model in the same job.
+
+---
+
+## 12. Supervision is part of the product (no operator step)
+
+The first version ended with "start `scripts/supervise.sh` yourself" — that was wrong: a
+capability that only works if a human typed a command is not a capability. It is now
+`python -m app.supervise`, started by `scripts/start.sh`, so every normal start is a
+supervised start.
+
+| Concern | How it is solved |
+|---|---|
+| A dead process cannot restart itself | the supervisor is the parent; the child only *asks* (`POST /restart`) |
+| Python only loads source at import time | the supervisor replaces the child process, so repaired source is really loaded |
+| Crash loops | bounded consecutive failures → `git stash` + checkout `data/last-good-commit` → start again |
+| Killing a stranger | the supervisor only ever signals its own child (process group it created) |
+| Not knowing what happened | `data/supervisor.json` + `GET /api/nextgen/supervisor` (pid, child pid, restarts, last error, healthy, last good commit) |
+| Termux/Android | pure Python + stdlib, no systemd required; `setsid` detach works in Termux |
+
+Commands:
+
+```bash
+./scripts/start.sh        # supervised start (equivalent to: python -m app.supervise)
+./scripts/stop.sh         # stops the supervisor and its child
+python -m app.supervise --status     # what the supervisor recorded
+curl -X POST localhost:8765/api/nextgen/supervisor/restart   # graceful reload
+```
+
+Measured: `tests/nextgen/test_supervisor.py` **5 passed** (5.3 s) — a real child on a free
+port, killed with SIGKILL and brought back by the supervisor, plus a control-channel
+restart. Live on the real product: `./scripts/start.sh` → `supervised: true, child_pid:
+4090`; `POST /api/nextgen/supervisor/restart` → `202 accepted` → `child_pid: 4138,
+restarts: 1, healthy: true` with no human step in between.

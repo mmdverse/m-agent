@@ -33,3 +33,9 @@ data/jobs/
 data/runtime_metrics.json
 data/runtime_latency.json
 data/ingestion/
+
+# supervisor / self-repair runtime state
+data/supervisor.json
+data/control.port
+data/last-good-commit
+data/.secret.key
