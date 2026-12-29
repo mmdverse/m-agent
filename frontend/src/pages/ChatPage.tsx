@@ -178,6 +178,12 @@ export const ChatPage: React.FC = () => {
     id: m.id, label: `${p.name} · ${m.display_name}`, default: m.is_default })))
 
   const send = async (override?: string, files?: string[]) => {
+    // whatever started the turn (arrow key, suggestion card, shortcut), the mobile keyboard
+    // should not stay up over the answer that is about to stream in
+    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+      const el = document.activeElement
+      if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') el.blur()
+    }
     const content = (override ?? '').trim()
     const attachments = files ?? []
     if ((!content && !attachments.length) || busyRef.current) return

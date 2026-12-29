@@ -537,6 +537,9 @@ const PromptBar: React.FC<PromptBarProps> = ({
     setAttachments([]);
     setDismissed(false);
     closeMenus();
+    // Drop focus so the on-screen keyboard folds away the moment the message is sent —
+    // it is called synchronously inside the tap handler, which is what iOS requires.
+    inputRef.current?.blur();
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
