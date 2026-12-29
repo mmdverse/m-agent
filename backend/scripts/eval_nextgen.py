@@ -497,6 +497,36 @@ def v6():
             "notes": len(task.get("notes") or [])}
 
 
+@scenario("G1", "segments", "a turn's live trace replays identically and hides no failure")
+def g1():
+    import json as _json
+    from app.nextgen import segments as sg
+    db = str(TMP / "segments.sqlite")
+    sg.append(run_id="run-e", conversation_id="c-e", kind="plan", title="2 steps", db_path=db)
+    sg.append(run_id="run-e", conversation_id="c-e", kind="think", title="list first", db_path=db)
+    t = sg.append(run_id="run-e", conversation_id="c-e", kind="tool_call", tool="terminal",
+                  status="running", title="terminal: pytest -q", db_path=db)
+    sg.update(t["segment_id"], status="error", duration_ms=41.2, body="2 failed", db_path=db)
+    sg.append(run_id="run-e", conversation_id="c-e", kind="recovery", status="error",
+              title="test_failure: run tests", body="→ repair step added", db_path=db)
+    sg.append(run_id="run-e", conversation_id="c-e", kind="verify", status="ok",
+              title="run tests", body="VERIFIED: 41 passed", db_path=db)
+    sg.append(run_id="run-e", conversation_id="c-e", kind="answer", title="final answer", db_path=db)
+    live = [(r["segment_id"], r["seq"], r["kind"], r["status"]) for r in sg.list_segments("run-e", db_path=db)]
+    replay = [(r["segment_id"], r["seq"], r["kind"], r["status"]) for r in sg.list_segments("run-e", db_path=db)]
+    assert live == replay and len(live) == 6, live
+    kinds = [x[2] for x in live]
+    assert kinds == ["plan", "think", "tool_call", "recovery", "verify", "answer"], kinds
+    assert live[2][3] == "error"                    # a failed tool stays visible
+    assert len([x for x in live if x[2] == "tool_call"]) == 1   # completed in place
+    digest = sg.digest("run-e", db_path=db)
+    assert digest and all("body" not in d for d in digest)
+    assert len(_json.dumps(digest)) < 700
+    st = sg.stats(db_path=db)
+    assert st["segments"] == 6 and st["runs"] == 1, st
+    return {"segments": st["segments"], "kinds": len(kinds), "digest_bytes": len(_json.dumps(digest))}
+
+
 @scenario("V5", "verification", "task-level verification aggregates step states")
 def v5():
     out = verifier.verify_task_result(step_results=[{"status": "VERIFIED", "step_id": "a"},

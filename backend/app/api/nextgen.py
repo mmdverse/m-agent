@@ -214,3 +214,25 @@ def routing_choose(payload: dict[str, Any]) -> dict[str, Any]:
 def idempotency_status(limit: int = 50) -> dict[str, Any]:
     from app.nextgen import idempotency
     return idempotency.stats(limit)
+
+
+# ------------------------------------------------------------- turn segments
+@router.get("/turns/{run_id}/segments")
+def turn_segments(run_id: str, limit: int = 500) -> dict[str, Any]:
+    """The full progressive trace of one turn (think → tool → recovery → verify → answer)."""
+    from app.nextgen import segments
+    rows = segments.list_segments(run_id, limit=limit)
+    return {"run_id": run_id, "count": len(rows), "segments": rows}
+
+
+@router.get("/segments")
+def conversation_segments(conversation_id: str, limit: int = 200) -> dict[str, Any]:
+    from app.nextgen import segments
+    rows = segments.by_conversation(conversation_id, limit=limit)
+    return {"conversation_id": conversation_id, "count": len(rows), "segments": rows}
+
+
+@router.get("/segments/stats")
+def segments_stats() -> dict[str, Any]:
+    from app.nextgen import segments
+    return segments.stats(DB)

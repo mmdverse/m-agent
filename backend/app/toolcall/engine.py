@@ -1,6 +1,6 @@
 """Universal Tool Calling Engine: one canonical pipeline for every model and provider."""
 from __future__ import annotations
-import asyncio, json, os, re, uuid
+import asyncio, json, os, re, time, uuid
 from pathlib import Path
 from typing import Any
 from app.core.events import events
@@ -69,6 +69,40 @@ class UniversalToolCallingEngine:
             ctx = dict(req.ctx)
             ctx.setdefault("run_id", req.run_id)
             ctx.setdefault("agent_id", req.agent_id)
+            # Progressive trace: one "running" segment per call, completed in place.
+            _seg_mod = None
+            _seg_row = None
+            _t0 = time.perf_counter()
+            try:
+                from app.nextgen import segments as _seg_mod
+                _seg_row = _seg_mod.append(
+                    run_id=str(req.run_id or ""),
+                    conversation_id=str((req.ctx or {}).get("conversation_id") or ""),
+                    step_id=str((req.ctx or {}).get("step_id") or ""),
+                    kind="tool_call", status="running", tool=call.name,
+                    title=_seg_mod.summarize_args(call.name, call.arguments))
+            except Exception:
+                _seg_mod = None
+            def _finish_segment(res: dict) -> None:
+                if not (_seg_mod and _seg_row):
+                    return
+                try:
+                    ok = str(res.get("status") or "") in ("completed", "starting", "running", "ok", "")
+                    out = res.get("output", "")
+                    if isinstance(out, (dict, list)):
+                        import json as _json
+                        out = _json.dumps(out, ensure_ascii=False, default=str)
+                    preview = " ".join(str(out or "").split())[:600]
+                    err = " ".join(str(res.get("error") or "").split())[:400]
+                    _seg_mod.update(
+                        _seg_row["segment_id"],
+                        status="ok" if ok else "error",
+                        duration_ms=round((time.perf_counter() - _t0) * 1000, 1),
+                        body=(err if err else preview),
+                        payload={"tool": call.name, "arguments": call.arguments,
+                                 "status": res.get("status"), "error": err[:400]})
+                except Exception:
+                    pass
             # Tool-call turns are synchronous from the model's perspective:
             # wait for terminal jobs instead of returning an unfinished handle.
             ctx["wait_for_background"] = True
@@ -76,6 +110,7 @@ class UniversalToolCallingEngine:
                 res = await self.registry.execute(call.name, call.arguments, ctx=ctx)
             except Exception as e:
                 res = {"status": "failed", "error": str(e)[:400], "output": "", "execution_id": ""}
+            _finish_segment(res)
             output = res.get("output", res)
             if req.on_artifact:
                 try:
@@ -206,6 +241,17 @@ class UniversalToolCallingEngine:
                 invalid.extend([(call, "Tool-call budget reached; remaining calls deferred") for _, _, call in validated[budget_left:]])
 
             if valid_calls:
+                # Progressive trace: the model's own sentence before acting. No extra
+                # model call and no invented reasoning -- if it said nothing, we say
+                # nothing and only the tool_call segment appears.
+                try:
+                    from app.nextgen import segments as _seg
+                    _conv = str((req.ctx or {}).get("conversation_id") or "")
+                    _seg.think_from_model(run_id=str(req.run_id or ""), conversation_id=_conv,
+                                          step_id=str((req.ctx or {}).get("step_id") or ""),
+                                          text=str(resp.content or ""))
+                except Exception:
+                    pass
                 executed = await asyncio.gather(*(_call_registry(c) for c in valid_calls))
                 result.tool_calls.extend(executed)
                 await events.emit("universal_tool_call", f"Universal engine executed {len(executed)} tool call(s)",

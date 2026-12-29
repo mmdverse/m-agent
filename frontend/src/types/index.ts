@@ -6,6 +6,17 @@ export interface Event {
   id: string; type: string; timestamp: string; run_id?: string; agent?: string;
   tool?: string; status: string; message: string; data?: Record<string, unknown>
 }
+export type SegmentKind = 'think'|'plan'|'tool_call'|'tool_result'|'recovery'|'verify'|'artifact'|'answer'|'note'
+export type SegmentStatus = 'running'|'ok'|'error'|'skipped'|'info'
+/** One step of a turn's progressive trace (think → tool → recovery → verify → answer). */
+export interface Segment {
+  segment_id: string; conversation_id?: string; run_id: string; step_id?: string; seq: number
+  kind: SegmentKind; status: SegmentStatus; title: string; body?: string; tool?: string
+  duration_ms?: number; tokens?: number; payload?: Record<string, any>; created_at?: string
+  /** present only in the compact digest embedded in message metadata */
+  count?: never
+}
+export interface MessageSegment { seq: number; kind: SegmentKind; status: SegmentStatus; title: string; tool?: string; duration_ms?: number }
 export interface Message {
   id: string; role: 'user'|'assistant'|'system'|'tool'; content: string;
   run_id?: string; model_id?: string; metadata?: Record<string, any>; created_at: string

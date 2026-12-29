@@ -11,6 +11,7 @@ import { Orb } from '../animations/Orb'
 import PromptBar, { type PromptBarSource } from '../micro/PromptBar'
 import SwarmCursor from '../reactbits/SwarmCursor'
 import { ActivityPanel, TaskTimeline } from '../components/Timeline'
+import { MessageTrace, SegmentTrace } from '../components/Segments'
 import { ApprovalPanel } from '../components/Approvals'
 import { AttachmentStrip, normalizeAttachments, type AttachmentInfo } from '../components/Attachments'
 import type { Message } from '../types'
@@ -26,7 +27,7 @@ export const ChatPage: React.FC = () => {
     activeConvId, setActiveConvId, messages, setMessages, providers, model, setModel,
     showActivity, setShowActivity, refreshConversations } = useApp()
   const dark = theme === 'dark' || (theme === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches)
-  const { events, streamText, reasoningText } = useLive()
+  const { events, streamText, reasoningText, segments } = useLive()
   const [busy, setBusy] = useState(false)
   const [runId, setRunId] = useState<string | null>(null)
   const [runError, setRunError] = useState<string | null>(null)
@@ -343,6 +344,7 @@ export const ChatPage: React.FC = () => {
                         <div className="px-3 py-2 text-[11px] leading-relaxed muted whitespace-pre-wrap max-h-44 overflow-y-auto">{m.metadata.reasoning}</div>
                       </motion.div>}</AnimatePresence>
                     </div>}
+                    <MessageTrace message={m}/>
                     {m.content ? <Markdown content={m.content}/>
                       : <div className="text-xs muted flex items-center gap-2"><span className="w-1.5 h-1.5 rounded-full pulse-dot" style={{ background: 'var(--err)' }}/>
                         {lang === 'fa' ? 'پاسخی ثبت نشد' : 'No response recorded'}</div>}
@@ -368,7 +370,7 @@ export const ChatPage: React.FC = () => {
           </motion.div>)}
 
           {/* Live streaming response: real reasoning + real answer deltas */}
-          <AnimatePresence>{(busy || streamText || reasoningText) && liveConversationMatches && <motion.div data-testid="live-answer-card" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
+          <AnimatePresence>{(busy || streamText || reasoningText || segments.length > 0) && liveConversationMatches && <motion.div data-testid="live-answer-card" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
             className="flex items-start gap-2.5">
             <Orb size={40} showLabel={false} chat streaming={Boolean(streamText)}/>
             <SwarmCursor
@@ -398,6 +400,7 @@ export const ChatPage: React.FC = () => {
                     <Zap size={12}/>{statusLabel}</span>
                   {elapsed > 0 && <span className="text-[10px] muted">{elapsed}s</span>}
                 </div>
+                <SegmentTrace segments={segments} live className="mb-3"/>
                 {reasoningText && <div className="thinking-surface rounded-xl mb-3 overflow-hidden">
                   <div className="px-3 py-1.5 flex items-center gap-1.5 text-[10px] font-medium accent-text border-b hairline"
                     style={{ borderColor: 'color-mix(in srgb, var(--accent) 20%, transparent)' }}>

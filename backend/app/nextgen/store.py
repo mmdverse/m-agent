@@ -158,6 +158,27 @@ _DDL = [
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_worker_dedupe ON worker_jobs(dedupe_key)",
     "CREATE INDEX IF NOT EXISTS idx_worker_status ON worker_jobs(status, created_at)",
 
+    # ---------------- turn segments (progressive trace) --------------------
+    """CREATE TABLE IF NOT EXISTS turn_segments (
+        segment_id TEXT PRIMARY KEY,
+        conversation_id TEXT,
+        run_id TEXT NOT NULL,
+        step_id TEXT,
+        seq INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'ok',
+        title TEXT,
+        body TEXT,
+        tool TEXT,
+        duration_ms REAL,
+        tokens INTEGER,
+        payload TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT
+    )""",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_seg_run_seq ON turn_segments(run_id, seq)",
+    "CREATE INDEX IF NOT EXISTS idx_seg_conv ON turn_segments(conversation_id, created_at)",
+
     # ---------------- observability ---------------------------------------
     """CREATE TABLE IF NOT EXISTS turn_traces (
         trace_id TEXT PRIMARY KEY,

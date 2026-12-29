@@ -6,10 +6,10 @@
 | Repository | `mmdverse/m-agent`, branch `main` |
 | Baseline commit | `df16600d99a2` |
 | Runtime used for all numbers | Python 3.13 (`.venv`), SQLite 3.x with FTS5, x86_64 sandbox |
-| Frontend | **byte-identical** — see `M_AGENT_FRONTEND_UNCHANGED_REPORT.md` |
-| Eval harness | 51 scenarios, **51/51 passing** (`eval_report.json`) |
-| Test suite | **211 passed**, 3 failed — all 3 proven pre-existing at baseline |
-| API compatibility | 214/214 baseline operations still present, 19 new `/api/nextgen/*` ops (233 total) |
+| Frontend | rebuilt for the segment timeline (§17) — `npm run build` clean, 0 type errors |
+| Eval harness | 52 scenarios, **52/52 passing** (`eval_report.json`) |
+| Test suite | **224 passed**, 3 failed — all 3 proven pre-existing at baseline |
+| API compatibility | 214/214 baseline operations still present, 22 new `/api/nextgen/*` ops (236 total) |
 
 ---
 
@@ -617,3 +617,110 @@ Suite after the fix: **211 passed**, 3 pre-existing failures, 77.7 s;
 eval **51/51** in 5.3 s. A first version of the fix walked the whole workspace on each
 check and pushed the suite to 305 s — measured, rejected, and replaced by the cached
 standard-roots probe above.
+
+---
+
+## 17. Progressive turn trace — the agent's message now shows its work
+
+**Request:** the assistant's replies should read like an agent working in front of
+you — think → run a tool → see the result → think again → answer — instead of one
+opaque block that hides the whole process.
+
+**Decision:** *one turn = one assistant message* (rejected the "one chat message per
+step" alternative: it bloats history, pollutes memory and breaks replay). The message
+body stays exactly the final answer; the steps ride along as an ordered, persisted
+side-channel and are rendered **inside the bubble**, plus live in the streaming card.
+
+### 17.1 Model
+
+`backend/app/nextgen/segments.py`, table `turn_segments` (schema `v7`, additive):
+
+```
+seq | kind                                                        | status
+1   | plan     2 step(s) · revision 1                             | info
+2   | think    "اول باید فایل‌های ورک‌اسپیس را ببینم …"             | info
+3   | tool_call   file_list: .            33.1 ms                | ok
+4   | tool_call   file_read: /etc/shadow  11.8 ms                | error
+5   | recovery test_failure: run tests  → repair step · rev 2     | error
+6   | verify   run tests   VERIFIED: 41 passed                    | ok
+7   | answer   final answer                                       | ok
+```
+
+- `append()` / `update()` — a tool call is opened as `running` and **completed in
+  place** (same `segment_id`, never duplicated), so a long tool shows a live spinner.
+- Compact by design: the think line is the model's *own* sentence before it acts,
+  trimmed to one line. No extra model call, no invented reasoning; if the provider
+  said nothing, no think segment is written.
+- Failures and recoveries are first-class: `status="error"` segments are always
+  expanded in the UI, the recovery segment names the diagnosis and the repair step.
+- `digest()` — a 6-field, body-free summary is embedded in
+  `messages.metadata_json["segments"]`, so a finished bubble can show
+  `۷ مرحله · ۲ ابزار · ۱ خطا` without another query; expanding it fetches the real rows.
+- Secrets are redacted before a segment is written (segments are a second
+  logging path: `test_secrets_are_redacted_before_storage`).
+- Kill switch `M_AGENT_SEGMENTS=0`; every write/broadcast is best-effort and can never
+  break a run; the message body is never polluted (verified by test).
+
+### 17.2 Emission points (real hot paths, no shadow copies of state)
+
+| Where | Segment |
+|---|---|
+| `toolcall/engine.py::run` | `think` from `resp.content` before `asyncio.gather` of the tool batch |
+| `toolcall/engine.py::_call_registry` | `tool_call` opened `running` → completed `ok`/`error` with duration + output/error preview |
+| `agent/orchestrator.py` (after `save_plan`) | `plan` with revision and step titles |
+| `agent/orchestrator.py` (replan block) | `recovery` with `diagnosis` + inserted repair steps + revision |
+| `agent/orchestrator.py` (`verify_step_result`) | `verify` with `VERIFIED` / `PARTIALLY_VERIFIED` / `UNVERIFIED` / `FAILED` |
+| `agent/orchestrator.py` (final message write) | `answer` + the digest embedded in metadata |
+
+Live delivery reuses the existing `/ws/events` socket through a new
+`events.publish_sync()` (thread-safe, no DB write, no event-loop requirement);
+replay uses two additive read endpoints:
+`GET /api/nextgen/turns/{run_id}/segments`, `GET /api/nextgen/segments?conversation_id=`,
+`GET /api/nextgen/segments/stats`.
+
+### 17.3 UI (`frontend/`, freeze lifted by the user)
+
+- `src/components/Segments.tsx` — `SegmentTrace` (live card) and `MessageTrace`
+  (inside the finished bubble, lazy-loads the run's trace). Per-kind icons and tones
+  (accent/err/warn/ok), running spinner, duration in ms/s, error rows always expanded,
+  fa/en copy, collapsible with `AnimatePresence`, existing `surface` / `tracking-lux`
+  design language, no new dependencies.
+- `stores/AppContext.tsx` — `segments` in the isolated live context; `segment` frames
+  are buffered and **upserted by `segment_id`** (a completed tool replaces its own
+  `running` row, no duplicates, capped at 160).
+- `pages/ChatPage.tsx` — trace in the streaming card and `MessageTrace` above the
+  answer in every assistant bubble; the card now also stays visible while only
+  segments are arriving.
+
+### 17.4 Measured evidence
+
+| Check | Result |
+|---|---|
+| `tests/nextgen` (incl. 11 new segment tests) | **83 passed**, 4.2 s |
+| Full suite | **224 passed**, 3 pre-existing failures, 80.9 s |
+| Eval harness (incl. new scenario **G1** `segments`) | **52/52**, 5.38 s |
+| API surface | 236 ops, 22 `/api/nextgen/*` (additive only) |
+| Frontend `tsc --noEmit` / `npm run build` | **0 errors** / built in 2m42s (762 kB, 241 kB gzip) |
+| DOM render (real SSR of `SegmentTrace`, 7 segments) | rows, labels, tones, durations, fa text, always-open error bodies verified |
+
+**Real end-to-end run** (uvicorn + real HTTP mock provider + real `/ws/events` socket,
+one turn that asks for two tools, one of which is denied by the path jail):
+
+```
+task=completed   live_frames=9   live_segments=7   replay_segments=7
+ 1 plan      2 step(s) · revision 1
+ 2 verify    List workspace files
+ 3 think     اول باید فایل‌های ورک‌اسپیس را ببینم تا جواب دقیق بدهم.
+ 4 tool_call file_list: .            12.6 ms  ok
+ 5 tool_call file_read: /etc/shadow  11.8 ms  error   ← real failure, visible
+ 6 verify    Synthesize verified answer
+ 7 answer    final answer
+LIVE==REPLAY: True      (same ids, same order, same statuses)
+digest entries: 7       answer body clean of tool names: True
+```
+
+The 9 frames for 7 segments are the tool calls opened `running` and completed in place.
+
+**Non-goals honoured:** no chain-of-thought is surfaced, the assistant body is still
+only the final answer, segment text never enters the prompt, and the context budget is
+unchanged (`C1` — 2 000 messages in ~2 177 tokens — still passes).

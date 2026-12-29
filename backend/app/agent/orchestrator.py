@@ -334,6 +334,19 @@ class Orchestrator:
                             criteria=(_precompiled.get("done_criteria") or []))
                         logger.info("nextgen_plan_saved run_id=%s revision=%s steps=%s",
                                     run_id, _p.get("revision"), len(step_dicts))
+                        try:
+                            from app.nextgen import segments as _segments
+                            _segments.append(
+                                run_id=run_id,
+                                conversation_id=str(req.conversation_id or getattr(t, "conversation_id", "") or ""),
+                                kind="plan", status="info",
+                                title=f"{len(step_dicts)} step(s) · revision {_p.get('revision') or 1}",
+                                body="\n".join(f"{i + 1}. {x.get('title') or ''}"
+                                                for i, x in enumerate(step_dicts))[:1200],
+                                payload={"revision": _p.get("revision"), "steps": len(step_dicts),
+                                         "method": plan.get("method")})
+                        except Exception:
+                            logger.exception("plan_segment_failed run_id=%s", run_id)
                     except Exception:
                         logger.exception("nextgen_plan_save_failed run_id=%s", run_id)
 
@@ -559,11 +572,22 @@ class Orchestrator:
                     str(f.get("reason", "")) for f in verification["failed"])[:1000]
                 t.finished_at = utcnow()
                 _asst_id = uuid.uuid4().hex[:16]
+                _seg_digest = []
+                try:
+                    from app.nextgen import segments as _segments
+                    _segments.append(run_id=run_id, conversation_id=str(t.conversation_id or ""),
+                                     kind="answer", status="ok",
+                                     title="final answer",
+                                     tokens=int((ctx.get("usage") or {}).get("completion_tokens") or 0))
+                    _seg_digest = _segments.digest(run_id)
+                except Exception:
+                    logger.exception("answer_segment_failed run_id=%s", run_id)
                 if t.conversation_id:
                     db.add(Message(id=_asst_id, conversation_id=t.conversation_id,
                                    role="assistant", content=final_content, run_id=run_id,
                                    model_id=t.selected_model,
                                    metadata_json={"artifacts": t.artifacts or [],
+                                                  "segments": _seg_digest,
                                                   "verification": verification,
                                                   "selection_reason": t.selection_reason,
                                                   "fallback_reason": t.fallback_reason,
@@ -674,6 +698,20 @@ class Orchestrator:
                             _db.commit()
                     if pending is not None:
                         pending[step["id"]] = {**step, "status": "pending"}
+                try:
+                    from app.nextgen import segments as _segments
+                    _segments.append(
+                        run_id=run_id,
+                        conversation_id=str(ctx.get("conversation_id") or ""),
+                        step_id=str(s.get("id") or ""), kind="recovery", status="error",
+                        title=f"{diag['kind']}: {str(s.get('title') or '')[:80]}",
+                        body=(f"{str(outcome.get('error') or '')[:500]}\n"
+                              f"→ repair step(s): {', '.join(x['id'] for x in inserted)}"
+                              f" · revision {plan.get('revision')}"),
+                        payload={"diagnosis": diag, "revision": plan.get("revision"),
+                                 "inserted": [x["id"] for x in inserted]})
+                except Exception:
+                    logger.exception("recovery_segment_failed run_id=%s", run_id)
                 await events.emit("replan", f"Step failed ({diag['kind']}); inserted "
                                   f"{len(inserted)} repair step(s)", run_id=run_id,
                                   agent=s["agent_id"], status="warning", component="orchestrator",
@@ -717,6 +755,19 @@ class Orchestrator:
         outcome["verification_reason"] = verification.get("reason", "")
         outcome["verification_status"] = verification.get("status", "VERIFIED" if verification["passed"] else "FAILED")
         outcome["verification_checks"] = verification.get("checks", [])[:10]
+        try:
+            from app.nextgen import segments as _segments
+            _v_status = outcome.get("verification_status", "")
+            _segments.append(
+                run_id=run_id, conversation_id=str(ctx.get("conversation_id") or ""),
+                step_id=str(s.get("id") or ""), kind="verify",
+                status="ok" if _v_status == "VERIFIED" else
+                       ("error" if _v_status == "FAILED" else "info"),
+                title=str(s.get("title") or "verification")[:80],
+                body=f"{_v_status}: {str(outcome.get('verification_reason') or '')}"[:500],
+                payload={"checks": [c.get("check") for c in outcome.get("verification_checks") or []]})
+        except Exception:
+            logger.exception("verify_segment_failed run_id=%s", run_id)
         outcome["title"] = s.get("title", "")
         outcome["tool_name"] = s.get("tool_name")
         outcome["status"] = "completed" if verification["passed"] else outcome["status"]

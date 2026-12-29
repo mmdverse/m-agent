@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState, useCallback } from 'react'
-import type { Event, Lang, Message, ThemeMode } from '../types'
+import type { Event, Lang, Message, ThemeMode, Segment } from '../types'
 import { get, post, put, del } from '../services/api'
 import { t as translate } from '../services/i18n'
 
@@ -28,7 +28,17 @@ interface Ctx {
 }
 /** Fast-changing stream/event state lives in its own context so token deltas never re-render the whole app. */
 interface LiveCtx {
-  events: Event[]; streamText: string; reasoningText: string
+  events: Event[]; streamText: string; reasoningText: string; segments: Segment[]
+}
+/** Merge streamed segment frames into a sequenced list; later frames win. */
+const mergeSegments = (prev: Segment[], incoming: Segment[]): Segment[] => {
+  if (!incoming.length) return prev
+  const map = new Map(prev.map(x => [x.segment_id, x]))
+  for (const seg of incoming) {
+    const old = map.get(seg.segment_id)
+    map.set(seg.segment_id, old ? { ...old, ...seg } : seg)
+  }
+  return [...map.values()].sort((a, b) => a.seq - b.seq).slice(-160)
 }
 const AppCtx = createContext<Ctx | null>(null)
 const LiveCtx = createContext<LiveCtx | null>(null)
@@ -57,6 +67,7 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({ children })
   const [events, setEvents] = useState<Event[]>([])
   const [streamText, setStreamText] = useState('')
   const [reasoningText, setReasoningText] = useState('')
+  const [segments, setSegments] = useState<Segment[]>([])
 
   const activeRunIdRef = useRef<string | null>(null)
   const setActiveRunId = useCallback((id: string | null) => {
@@ -67,7 +78,7 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({ children })
   }, [])
   const orbStateRef = useRef(orbState)
   const doneWaiters = useRef(new Map<string, (status: string) => void>())
-  const buffer = useRef({ stream: '', reason: '', events: [] as Event[] })
+  const buffer = useRef({ stream: '', reason: '', events: [] as Event[], segs: [] as Segment[] })
 
   const setOrb = useCallback((next: OrbState) => {
     if (orbStateRef.current === next) return
@@ -130,10 +141,11 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({ children })
       batchRaf = 0
       lastFlush = performance.now()
       const b = buffer.current
-      buffer.current = { stream: '', reason: '', events: [] }
+      buffer.current = { stream: '', reason: '', events: [], segs: [] }
       if (b.stream) setStreamText(prev => (prev + b.stream).slice(-12000))
       if (b.reason) setReasoningText(prev => (prev + b.reason).slice(-8000))
       if (b.events.length) setEvents(prev => [...prev, ...b.events].slice(-200))
+      if (b.segs.length) setSegments(prev => mergeSegments(prev, b.segs))
     }
     const schedule = () => {
       if (batchTimer !== undefined || batchRaf) return
@@ -171,6 +183,15 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({ children })
             // Late deltas from a finished/background run must not recreate a
             // live chat card after ChatPage has cleared its stream.
             if (ev.run_id && !currentRun && (et === 'stream_delta' || et === 'reasoning_delta')) return
+            if (et === 'segment') {
+              const seg = (ev.data || {}) as unknown as Segment
+              if (seg && seg.segment_id) {
+                buffer.current.segs.push(seg)
+                setOrb(seg.kind === 'tool_call' ? 'executing' : seg.kind === 'verify' ? 'thinking' : 'executing')
+                schedule()
+              }
+              return
+            }
             if (et === 'reasoning_delta') {
               buffer.current.reason += ev.message || ''
               setOrb('thinking')
@@ -224,8 +245,8 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({ children })
   }, [setOrb, pushOrb, toast])
 
   const clearStream = useCallback(() => {
-    buffer.current = { stream: '', reason: '', events: [] }
-    setStreamText(''); setReasoningText('')
+    buffer.current = { stream: '', reason: '', events: [], segs: [] }
+    setStreamText(''); setReasoningText(''); setSegments([])
   }, [])
 
   const refreshConversations = useCallback(async () => {
@@ -276,7 +297,7 @@ export const AppProvider: React.FC<{children: React.ReactNode}> = ({ children })
       refreshConversations, openConversation, deleteConversation, newConversation,
       providers, model, showActivity,
       orbState, activeRunId, setActiveRunId, waitTaskDone, clearStream, toast, toasts])
-  const live = useMemo<LiveCtx>(() => ({ events, streamText, reasoningText }), [events, streamText, reasoningText])
+  const live = useMemo<LiveCtx>(() => ({ events, streamText, reasoningText, segments }), [events, streamText, reasoningText, segments])
   return <AppCtx.Provider value={value}><LiveCtx.Provider value={live}>{children}</LiveCtx.Provider></AppCtx.Provider>
 }
 export const useApp = () => {

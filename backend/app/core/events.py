@@ -20,6 +20,37 @@ class EventBus:
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
 
+    def publish_sync(self, event_type: str, message: str = "", *, run_id: str | None = None,
+                     agent: str | None = None, tool: str | None = None, status: str = "info",
+                     data: dict | None = None) -> dict:
+        """Fan out a frame without touching the DB or needing a running loop.
+
+        Safe from worker threads and tool handlers; used for high-frequency UI
+        frames (turn segments) that are already persisted in their own table.
+        """
+        try:
+            redact = __import__("app.core.credentials", fromlist=["credentials"]).credentials.redact
+            event = {
+                "id": uuid.uuid4().hex[:12], "type": event_type, "timestamp": now(),
+                "run_id": run_id, "agent": agent, "tool": tool, "status": status,
+                "message": redact(message or ""),
+                "data": json.loads(redact(json.dumps(data or {}, ensure_ascii=False,
+                                                    default=str))) if data else {},
+            }
+        except Exception:
+            event = {"id": uuid.uuid4().hex[:12], "type": event_type, "timestamp": now(),
+                     "run_id": run_id, "agent": agent, "tool": tool, "status": status,
+                     "message": message or "", "data": data or {}}
+        targets = set(self._subs.get("global", set()))
+        if run_id:
+            targets |= self._subs.get(run_id, set())
+        for q in targets:
+            try:
+                q.put_nowait(event)
+            except Exception:
+                pass
+        return event
+
     def subscribe(self, channel: str = "global") -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue(maxsize=500)
         self._subs[channel].add(q)
