@@ -86,7 +86,7 @@ export function buildField(cfg: OrbitalConfig, pixelRadius = 0): GlyphField {
 }
 
 export function buildBands(cfg: OrbitalConfig): GlyphField {
-  const stream = glyphStream(cfg.text)
+  const perRing = (cfg.ringText || []).map(t => glyphStream(t)).filter(Boolean)
   const bands = clamp(Math.round(cfg.bands), 2, 64)
   const fontSize = fontSizeFor(cfg)
   const advance = glyphAdvance(fontSize, cfg.letterSpacing) * Math.max(0.2, cfg.spacing)
@@ -105,6 +105,9 @@ export function buildBands(cfg: OrbitalConfig): GlyphField {
     // Whole phrases only: a ring shows N *complete* copies of the phrase, spaced evenly,
     // instead of a run of characters chopped mid-word. That is what makes the globe legible
     // when it is only 92 px across — you read "mamad , just.a.dev", not "v e d . a".
+    // Each band can carry its own phrase (one task title per row), which is how the chat
+    // globe tells the story of a turn instead of repeating one sentence 14 times.
+    const stream = perRing.length ? perRing[i % perRing.length] : glyphStream(cfg.text)
     const phrase = stream.length
     const slotAdvance = phrase * advance
     const natural = advance / Math.max(1e-4, radius) // radians per character

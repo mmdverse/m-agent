@@ -190,6 +190,9 @@ def main() -> int:
 
             shots: dict[str, str] = {}
             seen: list[str] = []
+            orb_texts: list[str] = []
+            next_text_sample = 0.0
+            live_shot_taken = False
             deadline = time.time() + 210
             while time.time() < deadline:
                 current = page.evaluate("() => window.__orbStates || []")
@@ -202,6 +205,15 @@ def main() -> int:
                             shots[st] = shot.name
                         except Exception:
                             pass
+                # the chat globe must be reading the turn's own titles, not a fixed string
+                if time.time() >= next_text_sample:
+                    next_text_sample = time.time() + 0.4
+                    t = page.evaluate("() => document.querySelector('[data-orb-text]')?.getAttribute('data-orb-text') || ''")
+                    if t and (not orb_texts or orb_texts[-1] != t):
+                        orb_texts.append(t)
+                if "STREAMING" in current and not live_shot_taken:
+                    live_shot_taken = True
+                    page.screenshot(path=str(OUT / "22-run-live-orb.png"))
                 if "COMPLETED" in current or "ERROR" in current:
                     break
                 page.wait_for_timeout(60)
@@ -213,6 +225,8 @@ def main() -> int:
             results["state_shots"] = shots
             results["states_from_dom"] = page.evaluate("() => window.__orbStates || []")
             results["orb_nodes"] = page.locator("[data-orb-state]").count()
+            results["orb_texts"] = orb_texts[-6:]
+            results["orb_text_changes"] = max(0, len(orb_texts) - 1)
             results["console_errors"] = [e for e in errors if "React" not in e][:5]
 
             # mobile pass on the finished conversation
@@ -237,6 +251,16 @@ def main() -> int:
         prov.shutdown()
 
     ok = "COMPLETED" in results.get("states_seen", []) or "STREAMING" in results.get("states_seen", [])
+    # the globe under the answer must be speaking the turn's own words
+    texts = results.get("orb_texts", [])
+    results["checks"] = {
+        "run_reached_a_terminal_state": "COMPLETED" in results.get("states_seen", []),
+        "no_console_errors": not results.get("console_errors"),
+        "orb_text_follows_the_task": bool(texts) and any(
+            ("step" in t.lower() or "final answer" in t.lower()) for t in texts),
+        "orb_text_updates_live": results.get("orb_text_changes", 0) >= 1,
+    }
+    ok = ok and all(results["checks"].values())
     results["ok"] = ok
     print(json.dumps(results, indent=2, ensure_ascii=False))
     return 0 if ok else 1

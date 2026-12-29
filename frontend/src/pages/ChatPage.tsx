@@ -9,6 +9,7 @@ import { Card, Modal } from '../components/UI'
 import { Markdown } from '../components/Markdown'
 import { MOrbitalCore } from '../orb/MOrbitalCore'
 import { useAgentOrb } from '../orb/agentOrb'
+import { composeRingLines, composeTaskText, thinkingHeadline, useSteadyText } from '../orb/taskText'
 import PromptBar, { type PromptBarSource } from '../micro/PromptBar'
 import SwarmCursor from '../reactbits/SwarmCursor'
 import { ActivityPanel, TaskTimeline } from '../components/Timeline'
@@ -59,7 +60,12 @@ export const ChatPage: React.FC = () => {
     if (!el) return
     setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 120)
   }
-  useEffect(() => { if (atBottom) scrollToBottom() }, [messages.length, busy, streamText, reasoningText, atBottom, scrollToBottom])
+  // Only chase the bottom when there is a conversation to chase: on the empty home screen
+  // the hero globe must stay fully visible instead of being scrolled half out of view.
+  useEffect(() => {
+    if (!atBottom || !messages.length) return
+    scrollToBottom()
+  }, [messages.length, busy, streamText, reasoningText, atBottom, scrollToBottom])
   useEffect(() => {
     if (!busy) return
     const id = window.setInterval(() => setElapsed(Math.floor((Date.now() - startedAt) / 1000)), 500)
@@ -312,6 +318,40 @@ export const ChatPage: React.FC = () => {
   const latestEvent = [...currentRunEvents].reverse().find(e => e.message && e.type !== 'stream_delta' && e.type !== 'reasoning_delta')
   const statusLabel = orbState === 'searching' ? tr('searching')
     : orbState === 'executing' ? tr('executing') : tr('thinking')
+
+  // ---- the globe under the answer tells the story of the turn -------------------
+  // Its rings are the real step titles from this run (the same ones the trace panel
+  // lists), so the orb doubles as a status display: "3 steps · Synthesize greeting ·
+  // final answer". Updates are coalesced (useSteadyText) because every text change
+  // rebuilds the glyph field and replays the dissolve.
+  const liveActive = (busy || streamText || reasoningText || segments.length > 0) && liveConversationMatches
+  const liveTextSource = composeTaskText({
+    titles: segments.map(x => x.title),
+    headline: thinkingHeadline(reasoningText),
+    steps: segments.length,
+    tail: busy || streamText ? statusLabel : 'final answer',
+  })
+  const liveOrbText = useSteadyText(liveTextSource || orbText)
+  const liveRingSource = composeRingLines({
+    titles: segments.map(x => x.title),
+    steps: segments.length,
+    tail: busy || streamText ? statusLabel : 'final answer',
+  })
+  // stable key so the globe only re-forms when the *set* of lines changes
+  const liveRings = useSteadyText(liveRingSource.join('|'))
+  const lastAssistant = [...messages].reverse().find(m => m.role === 'assistant')
+  const historyDigest = (lastAssistant?.metadata?.segments || []) as { title?: string }[]
+  const historyOrbText = useSteadyText(composeTaskText({
+    titles: historyDigest.map(x => x.title),
+    steps: historyDigest.length,
+    tail: 'final answer',
+  }) || orbText)
+  const historyRingSource = composeRingLines({
+    titles: historyDigest.map(x => x.title),
+    steps: historyDigest.length,
+    tail: 'final answer',
+  })
+  const historyRings = useSteadyText(historyRingSource.join('|'))
   return <div className="flex h-full min-h-0">
     <div className="flex-1 flex flex-col min-w-0 min-h-0">
       {/* Messages */}
@@ -320,22 +360,22 @@ export const ChatPage: React.FC = () => {
           {!messages.length && <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }}
             transition={{ type: 'spring', stiffness: 220, damping: 22 }}
             className="py-6 md:py-12 flex flex-col items-center gap-5 text-center">
-            {/* the orbital globe is the front door again: same 92 px as the old hero orb,
-                but it is the real component — click it and the wave travels out */}
+            {/* the orbital globe is the front door: four times the old 92 px, with the
+                reference's 14 tight rows — click it and the wave travels out */}
             <MOrbitalCore
-              className="w-[92px] h-[92px] shrink-0"
+              className="w-[min(368px,66vw)] h-[min(368px,66vw)] shrink-0"
               text="mamad , just.a.dev · "
               state={orb.state}
               pulseSignal={orb.pulseSignal}
               pulseLatitude={orb.pulseLatitude}
-              bands={6}
-              glyphScale={0.9}
-              spacing={1}
-              ringCopies={3}
+              bands={14}
+              glyphScale={0.72}
+              spacing={0.94}
+              lineHeight={1}
               perspective={0.34}
-              rim={0.32}
-              highlight={0.42}
-              backOpacity={0.26}
+              rim={0.28}
+              highlight={0.4}
+              backOpacity={0.24}
               size={1}
               spin={0.055}
               flow={0.34}
@@ -419,26 +459,35 @@ export const ChatPage: React.FC = () => {
             </div>
           </motion.div>)}
 
-          {/* Live streaming response: real reasoning + real answer deltas */}
-          <AnimatePresence>{(busy || streamText || reasoningText || segments.length > 0) && liveConversationMatches && <motion.div data-testid="live-answer-card" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
-            className="flex items-start gap-2.5">
+          {/* Finished answer: the globe travels under the card and keeps the turn's titles */}
+          {!liveActive && lastAssistant && <motion.div data-testid="answer-orb"
+            initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}
+            transition={{ type: 'spring', stiffness: 200, damping: 26 }}
+            className="flex justify-center pt-1 pb-2">
             <MOrbitalCore
-              className="shrink-0 mt-1 w-9 h-9 sm:w-11 sm:h-11"
-              text={orbText}
-              state={orb.state}
-              pulseSignal={orb.pulseSignal}
-              pulseLatitude={orb.pulseLatitude}
-              bands={lang === 'fa' ? 13 : 15}
-              glyphScale={0.7}
+              className="w-[min(736px,92vw,62vh)] h-[min(736px,92vw,62vh)]"
+              text={historyOrbText}
+              ringText={historyRings ? historyRings.split('|').filter(Boolean) : undefined}
+              state="COMPLETED"
+              bands={14}
+              glyphScale={0.62}
               spacing={1}
-              perspective={0.42}
-              rim={0.3}
-              highlight={0.45}
-              spin={0.05}
-              flow={0.34}
-              size={0.94}
-              ariaLabel={statusLabel}
+              lineHeight={1.3}
+              perspective={0.36}
+              rim={0.26}
+              highlight={0.4}
+              backOpacity={0.18}
+              spin={0.045}
+              flow={0.3}
+              size={0.98}
+              pulseStrength={0.7}
+              ariaLabel={historyOrbText}
             />
+          </motion.div>}
+
+          {/* Live streaming response: real reasoning + real answer deltas */}
+          <AnimatePresence>{liveActive && <motion.div data-testid="live-answer-card" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
+            className="flex flex-col gap-1.5">
             <SwarmCursor
               count={160}
               size={2.1}
@@ -484,6 +533,30 @@ export const ChatPage: React.FC = () => {
                     </div>}
               </div>
             </SwarmCursor>
+            {/* the globe lives under the card and rides down with it as the answer grows */}
+            <div className="flex justify-center pt-1" data-testid="live-orb">
+              <MOrbitalCore
+                className="w-[min(736px,92vw,62vh)] h-[min(736px,92vw,62vh)]"
+                text={liveOrbText}
+                ringText={liveRings ? liveRings.split('|').filter(Boolean) : undefined}
+                state={orb.state}
+                pulseSignal={orb.pulseSignal}
+                pulseLatitude={orb.pulseLatitude}
+                bands={14}
+                glyphScale={0.62}
+                spacing={1}
+                lineHeight={1.3}
+                perspective={0.36}
+                rim={0.26}
+                highlight={0.4}
+                backOpacity={0.18}
+                spin={0.045}
+                flow={0.3}
+                size={0.98}
+                pulseStrength={0.7}
+                ariaLabel={statusLabel}
+              />
+            </div>
           </motion.div>}</AnimatePresence>
           <div ref={endRef}/>
         </div>

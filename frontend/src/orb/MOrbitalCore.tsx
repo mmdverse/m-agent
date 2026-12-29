@@ -225,6 +225,7 @@ export const MOrbitalCore = forwardRef<MOrbitalCoreHandle, MOrbitalCoreProps>(fu
         ...style,
       }}
       data-orb-state={state}
+      data-orb-text={text.slice(0, 160)}
       data-orb-ready={ready ? '1' : '0'}
       data-orb-fallback={fallback ? '1' : '0'}
     >

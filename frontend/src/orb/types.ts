@@ -81,6 +81,11 @@ export interface OrbitalConfig {
   letterSpacing: number
   /** Phrase copies per ring; 0 = as many as fit (default 0). */
   ringCopies: number
+  /**
+   * One phrase per ring (ring i uses entry i). Empty = every ring uses `text`.
+   * This is what lets the chat globe show a different task title on every band.
+   */
+  ringText: string[]
   lineHeight: number
   /** Global multiplier applied to every pulse (agent intensity). */
   intensity: number

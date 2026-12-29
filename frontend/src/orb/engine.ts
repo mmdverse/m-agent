@@ -64,6 +64,7 @@ export const DEFAULT_CONFIG: OrbitalConfig = {
   fontSize: null,
   letterSpacing: 0,
   ringCopies: 0,
+  ringText: [],
   lineHeight: 1,
   intensity: 1,
   prefersReducedMotion: false,
@@ -89,6 +90,10 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
 
   private field: GlyphField
   private fieldSignature = ''
+  /** Old frame, faded out when the text changes — the globe re-forms instead of snapping. */
+  private ghost: { snap: HTMLCanvasElement; from: number; ms: number } | null = null
+  private lastText = ''
+  private lastRingText = ''
   private pulses = new PulseField()
 
   private yaw = 0
@@ -167,6 +172,9 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
 
   // ---------------------------------------------------------------- public API
   update(patch: Partial<OrbitalConfig>): void {
+    const ringJoin = patch.ringText != null ? patch.ringText.join('~') : null
+    const textChanged = (patch.text != null && patch.text !== this.lastText) ||
+      (ringJoin != null && ringJoin !== this.lastRingText)
     const before = this.fieldSignature
     this.cfg = { ...this.cfg, ...patch, colors: { ...this.cfg.colors, ...(patch.colors || {}) } }
     if (patch.quality != null) {
@@ -178,6 +186,13 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     // client), so the loop has to be stopped here as well, not only in the constructor
     if (this.cfg.paused || this.cfg.prefersReducedMotion) this.stopLoop()
     else this.startLoop()
+    if (patch.text != null) this.lastText = patch.text
+    if (ringJoin != null) this.lastRingText = ringJoin
+    if (textChanged) {
+      // snapshot before the rebuild, so the dissolve starts from what the eye is seeing
+      this.captureGhost()
+      this.pulses.add(0, this.now(), { strength: 0.24 * this.cfg.intensity, duration: 1500 })
+    }
     this.refreshField(before !== signatureOf(this.cfg))
     if (this.cfg.paused || this.cfg.prefersReducedMotion) this.renderOnce()
   }
@@ -616,6 +631,21 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     this.draw(this.now())
   }
 
+  /** Copy the current frame so it can be dissolved into the next one. */
+  private captureGhost(): void {
+    if (typeof document === 'undefined') return
+    if (!this.canvas.width || !this.canvas.height) return
+    let snap = this.ghost?.snap
+    if (!snap) snap = document.createElement('canvas')
+    snap.width = this.canvas.width
+    snap.height = this.canvas.height
+    const c = snap.getContext('2d')
+    if (!c) return
+    c.clearRect(0, 0, snap.width, snap.height)
+    c.drawImage(this.canvas, 0, 0)
+    this.ghost = { snap, from: this.now(), ms: 520 }
+  }
+
   /** Draw the current state. Kept allocation-light: one reused buffer, cached styles. */
   draw(now: number): void {
     const ctx = this.ctx
@@ -740,6 +770,18 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
       ctx.drawImage(sprite.canvas, Math.round(s * sx - dw / 2), Math.round(s * sy - sprite.h / 2), dw, sprite.h)
     }
     ctx.setTransform(1, 0, 0, 1, 0, 0)
+
+    // Dissolve: the previous wording fades away over the new one, so a step-title change
+    // reads as the globe re-forming rather than a hard cut.
+    if (this.ghost) {
+      const t = (now - this.ghost.from) / Math.max(1, this.ghost.ms)
+      if (t >= 1) this.ghost = null
+      else {
+        ctx.globalAlpha = Math.pow(1 - t, 1.5)
+        ctx.drawImage(this.ghost.snap, 0, 0)
+        ctx.globalAlpha = 1
+      }
+    }
   }
 
   private _order: number[] = []
@@ -835,5 +877,5 @@ function stripOptions(o: EngineOptions): Partial<OrbitalConfig> {
 }
 
 function signatureOf(cfg: OrbitalConfig): string {
-  return [cfg.text, cfg.layout, cfg.bands, cfg.glyphScale, cfg.spacing, cfg.letterSpacing, cfg.lineHeight, cfg.fontSize].join('|')
+  return [cfg.text, cfg.layout, cfg.bands, cfg.glyphScale, cfg.spacing, cfg.letterSpacing, cfg.lineHeight, cfg.fontSize, (cfg.ringText || []).join('~')].join('|')
 }
