@@ -31,9 +31,9 @@ export interface Projected {
  * then spin the globe (yaw, around Y).
  */
 /** Fixed depth lean (radians) of the polar axis out of the screen plane. */
-export const AXIS_LEAN = 0.36
-/** Reference `tilt` is a screen-plane lean of the rows; 57° maps to a ~23° visual slope. */
-export const TILT_GAIN = 0.34
+export const AXIS_LEAN = 0.48
+/** Degrees → radians: the `tilt` prop is the screen-plane lean of the latitude rows. */
+export const TILT_GAIN = Math.PI / 180
 
 /**
  * Rotate a globe-space point:
@@ -60,6 +60,26 @@ export function transform(p: Vec3, yawRad: number, tiltRad: number): Vec3 {
  * Perspective projection. `perspective` 0 gives an orthographic view,
  * 1 gives a strong depth cue. Depth never collapses or inverts the scale.
  */
+/**
+ * Exact orthonormal surface frame at spherical coordinates:
+ *   `theta` = longitude around the polar Y axis, `phi` = latitude (−π/2 … π/2).
+ * `normal` is the radial vector, `east` the longitude tangent (horizontal baseline of a
+ * band), `north` the latitude tangent (upward stroke of a glyph). Their cross product
+ * `east × north = normal`, so a glyph plane spanned by (east, north) is tangent to the
+ * sphere with its normal equal to the radial vector — letters lie flat on the coating.
+ */
+export function tangentFrame(theta: number, phi: number): {
+  normal: Vec3; east: Vec3; north: Vec3
+} {
+  const st = Math.sin(theta), ct = Math.cos(theta)
+  const sp = Math.sin(phi), cp = Math.cos(phi)
+  return {
+    normal: { x: st * cp, y: sp, z: ct * cp },
+    east: { x: ct, y: 0, z: -st },
+    north: { x: -st * sp, y: cp, z: -ct * sp },
+  }
+}
+
 export function project(
   rotated: Vec3,
   opts: { radius: number; perspective: number; cx: number; cy: number },

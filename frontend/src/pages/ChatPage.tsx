@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Copy, Clock, Sparkles, Check, Paperclip,
-  ChevronDown, ArrowDown, Brain, Zap, Search, FileText, ShieldCheck } from 'lucide-react'
+  ChevronDown, ArrowDown, Brain, Zap, FileText } from 'lucide-react'
 import { get, post } from '../services/api'
 import { errorText, watchTaskUntilDone, withFallbackMessage } from '../services/taskLifecycle'
 import { useApp, useLive } from '../stores/AppContext'
@@ -17,12 +17,6 @@ import { MessageTrace, SegmentTrace } from '../components/Segments'
 import { ApprovalPanel } from '../components/Approvals'
 import { AttachmentStrip, normalizeAttachments, type AttachmentInfo } from '../components/Attachments'
 import type { Message } from '../types'
-
-const suggestions = [
-  { fa: 'وضعیت سیستم را بررسی کن', en: 'Check system health', icon: ShieldCheck },
-  { fa: 'آخرین اخبار هوش مصنوعی را جستجو کن', en: 'Search latest AI news', icon: Search },
-  { fa: 'یک سند DOCX بساز', en: 'Generate a DOCX report', icon: FileText },
-]
 
 export const ChatPage: React.FC = () => {
   const { tr, lang, theme, clearStream, orbState, setActiveRunId, toast,
@@ -54,62 +48,101 @@ export const ChatPage: React.FC = () => {
   const activeConvRef = useRef(activeConvId)
   activeConvRef.current = activeConvId
   const watchesRef = useRef(new Map<string, Promise<any>>())
-  // Smoothly chase the bottom as the live card *grows*, so the expanding message never
-  // pushes the orb out of focus with a jump. `scrollIntoView` on every token stutters;
-  // an rAF lerp on scrollTop follows the height delta continuously and stops if the user
-  // scrolls up.
-  const smoothFollow = useCallback(() => {
+  // Lock onto the globe for the whole turn: keep [data-testid="live-orb"] visible while
+  // the live card grows. A single rAF loop owns scrollTop so nothing can fight it, and
+  // toggling the lock off (`atBottom`) is the only way to break free.
+  const lockedRef = useRef(true)
+  const liveOrbRef = useRef<HTMLDivElement>(null)
+  const syncFollow = useCallback(() => {
     const el = scrollRef.current
-    if (!el || !atBottomRef.current) { followRaf.current = 0; return }
-    const target = el.scrollHeight - el.clientHeight
+    if (!el || !lockedRef.current) { followRaf.current = 0; return }
+    const max = Math.max(0, el.scrollHeight - el.clientHeight)
+    const orb = liveOrbRef.current
+    let target = max
+    if (orb) {
+      // Scroll only as far as needed to keep the globe fully inside the viewport with
+      // a small breathing margin, so its bloom never gets clipped while the card grows.
+      const view = el.getBoundingClientRect()
+      const box = orb.getBoundingClientRect()
+      const overshoot = box.bottom - (view.bottom - 12)
+      const under = (view.top + 12) - box.top
+      target = overshoot > 0 ? Math.min(max, el.scrollTop + overshoot)
+        : under > 0 ? Math.max(0, el.scrollTop - under)
+        : el.scrollTop
+    }
     const diff = target - el.scrollTop
+    // Browsers snap scrollTop to whole CSS pixels, so a sub-pixel lerp can stall forever.
     if (Math.abs(diff) < 1) { followRaf.current = 0; return }
-    el.scrollTop += diff * 0.24
-    followRaf.current = requestAnimationFrame(smoothFollow)
+    el.scrollTop += Math.sign(diff) * Math.max(1, Math.abs(diff) * 0.45)
+    followRaf.current = requestAnimationFrame(syncFollow)
   }, [])
+  const kickFollow = useCallback(() => {
+    if (lockedRef.current && !followRaf.current) followRaf.current = requestAnimationFrame(syncFollow)
+  }, [syncFollow])
   const scrollToBottom = useCallback(() => {
+    lockedRef.current = true
+    atBottomRef.current = true
+    setAtBottom(true)
     if (followRaf.current) cancelAnimationFrame(followRaf.current)
-    requestAnimationFrame(() => {
-      const el = scrollRef.current
-      if (el) el.scrollTop = el.scrollHeight - el.clientHeight
-      else endRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' })
-    })
-  }, [])
+    followRaf.current = requestAnimationFrame(syncFollow)
+  }, [syncFollow])
   const onScroll = () => {
     const el = scrollRef.current
     if (!el) return
     const near = el.scrollHeight - el.scrollTop - el.clientHeight < 120
-    atBottomRef.current = near
-    setAtBottom(near)
-  }
-  // Only chase the bottom when there is a conversation to chase: on the empty home screen
-  // the hero globe must stay fully visible instead of being scrolled half out of view.
-  useEffect(() => {
-    if (!atBottom || !messages.length) return
-    if (busy) {
-      if (!followRaf.current) followRaf.current = requestAnimationFrame(smoothFollow)
-    } else {
-      scrollToBottom()
+    // When locked, a programmatic scroll can briefly report >120px left while chasing
+    // the bottom; only a deliberate user scroll-up (wheel/touch) releases the lock.
+    if (lockedRef.current && near) { atBottomRef.current = true; setAtBottom(true) }
+    if (!lockedRef.current) {
+      atBottomRef.current = near
+      setAtBottom(near)
     }
-  }, [messages.length, busy, streamText, reasoningText, atBottom, scrollToBottom, smoothFollow])
-  // Card height changes (streamed answer, trace rows, the orb blooming in) drive the same
-  // smooth follow, with no extra state updates or layout thrash.
+  }
+  const releaseLock = useCallback(() => {
+    lockedRef.current = false
+    atBottomRef.current = false
+    setAtBottom(false)
+    if (followRaf.current) { cancelAnimationFrame(followRaf.current); followRaf.current = 0 }
+  }, [])
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const unwheel = (e: WheelEvent) => { if (e.deltaY < 0) releaseLock() }
+    let touchStartY = 0
+    const ontouchstart = (e: TouchEvent) => { touchStartY = e.touches[0]?.clientY ?? 0 }
+    const ontouchmove = (e: TouchEvent) => {
+      if ((e.touches[0]?.clientY ?? 0) > touchStartY + 10) releaseLock()
+    }
+    el.addEventListener('wheel', unwheel, { passive: true })
+    el.addEventListener('touchstart', ontouchstart, { passive: true })
+    el.addEventListener('touchmove', ontouchmove, { passive: true })
+    return () => {
+      el.removeEventListener('wheel', unwheel)
+      el.removeEventListener('touchstart', ontouchstart)
+      el.removeEventListener('touchmove', ontouchmove)
+    }
+  }, [releaseLock])
+  // Every new turn re-engages the globe lock, even if the user scrolled up previously.
+  useEffect(() => {
+    if (!busy) return
+    lockedRef.current = true
+    atBottomRef.current = true
+    setAtBottom(true)
+    kickFollow()
+  }, [busy, kickFollow])
+  useEffect(() => {
+    if (messages.length) kickFollow()
+  }, [messages.length, streamText, reasoningText, timeline, kickFollow])
   useEffect(() => {
     const node = contentRef.current
     if (!node || typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(() => {
-      const el = scrollRef.current
-      if (!el || !atBottomRef.current) return
-      if (el.scrollHeight - el.scrollTop - el.clientHeight > 260) return
-      if (!followRaf.current) followRaf.current = requestAnimationFrame(smoothFollow)
-    })
+    const ro = new ResizeObserver(kickFollow)
     ro.observe(node)
     return () => {
       ro.disconnect()
-      if (followRaf.current) cancelAnimationFrame(followRaf.current)
-      followRaf.current = 0
+      if (followRaf.current) { cancelAnimationFrame(followRaf.current); followRaf.current = 0 }
     }
-  }, [smoothFollow])
+  }, [kickFollow])
   useEffect(() => {
     if (!busy) return
     const id = window.setInterval(() => setElapsed(Math.floor((Date.now() - startedAt) / 1000)), 500)
@@ -390,7 +423,7 @@ export const ChatPage: React.FC = () => {
   return <div className="flex h-full min-h-0">
     <div className="flex-1 flex flex-col min-w-0 min-h-0">
       {/* Messages */}
-      <div ref={scrollRef} onScroll={onScroll} className="flex-1 min-h-0 overflow-y-auto px-3 md:px-8 py-5 md:py-7">
+      <div ref={scrollRef} onScroll={onScroll} data-testid="chat-scroll" className="flex-1 min-h-0 overflow-y-auto px-3 md:px-8 py-5 md:py-7">
         <div ref={contentRef} className="max-w-3xl mx-auto space-y-5">
           {!messages.length && <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }}
             transition={{ type: 'spring', stiffness: 220, damping: 22 }}
@@ -413,7 +446,7 @@ export const ChatPage: React.FC = () => {
               perspective={0.3}
               rim={0.35}
               highlight={0}
-              backOpacity={0.28}
+              backOpacity={0.20}
               tilt={55}
               uppercase
               size={0.92}
@@ -434,18 +467,6 @@ export const ChatPage: React.FC = () => {
             {!providers.length && <Card className="px-4 py-3 text-xs muted max-w-md">
               <span className="flex items-center gap-2 justify-center"><Sparkles size={14} className="accent-text"/>{tr('noProviders')}</span>
             </Card>}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 w-full max-w-2xl pt-2">
-              {suggestions.map((s, i) => {
-                const Icon = s.icon
-                return <motion.button key={i} whileHover={{ y: -2 }} whileTap={{ scale: .98 }}
-                  initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: .08 * i }}
-                  onClick={() => send(lang === 'fa' ? s.fa : s.en)}
-                  className="surface-2 card-lift rounded-2xl p-3 text-start flex items-center gap-2.5 text-xs">
-                  <span className="w-8 h-8 rounded-xl bg-copper-soft dark:bg-copper/15 flex items-center justify-center accent-text shrink-0"><Icon size={15}/></span>
-                  <span className="min-w-0 leading-snug">{lang === 'fa' ? s.fa : s.en}</span>
-                </motion.button>
-              })}
-            </div>
           </motion.div>}
 
           {messages.map((m, idx) => <motion.div key={m.id}
@@ -554,6 +575,7 @@ export const ChatPage: React.FC = () => {
                 is born / dies like a small bang: a point that inflates, then collapses. */}
             <motion.div
               data-testid="live-orb"
+              ref={liveOrbRef}
               className="flex justify-center pt-1 origin-center"
               initial={{ scale: 0.48, opacity: 0, y: 20, rotate: -6 }}
               animate={{
@@ -591,7 +613,7 @@ export const ChatPage: React.FC = () => {
                 perspective={0.3}
                 rim={0.35}
                 highlight={0}
-                backOpacity={0.28}
+                backOpacity={0.20}
                 tilt={55}
                 uppercase
                 spin={0.0315}

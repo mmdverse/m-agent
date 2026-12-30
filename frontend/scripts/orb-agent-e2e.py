@@ -69,7 +69,10 @@ class Provider(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(length) or b"{}")
         stream = bool(body.get("stream"))
         time.sleep(self.THINK_DELAY)
-        answer = "The workspace is healthy. Nothing needs your attention right now."
+        answer = ("The workspace is healthy and every monitored service is responding normally. "
+                  "No failing jobs or stalled agents were found in the current run. "
+                  "The terminal check completed cleanly, and the collected status has been "
+                  "summarised below for a quick review of the overall system health.")
         if not stream:
             return self._send_json({
                 "id": "cmpl-orb", "object": "chat.completion", "model": MODEL_ID,
@@ -86,7 +89,7 @@ class Provider(BaseHTTPRequestHandler):
                      "choices": [{"index": 0, "delta": {"content": word + " "}, "finish_reason": None}]}
             self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
             self.wfile.flush()
-            time.sleep(0.12)      # slow enough that STREAMING is observable
+            time.sleep(0.09)      # slow enough that STREAMING is observable
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
 
@@ -191,6 +194,7 @@ def main() -> int:
             shots: dict[str, str] = {}
             seen: list[str] = []
             orb_texts: list[str] = []
+            scroll_samples: list[dict] = []
             next_text_sample = 0.0
             live_shot_taken = False
             deadline = time.time() + 210
@@ -220,6 +224,16 @@ def main() -> int:
                         "() => { const n = document.querySelector('[data-testid=\"live-orb\"]');"
                         " if (!n) return null; const r = n.getBoundingClientRect();"
                         " return { w: Math.round(r.width), h: Math.round(r.height) }; }")
+                sample = page.evaluate("""() => {
+                    const el = document.querySelector('[data-testid="chat-scroll"]');
+                    const orb = document.querySelector('[data-testid="live-orb"]');
+                    if (!el || !orb) return null;
+                    const v = el.getBoundingClientRect(), b = orb.getBoundingClientRect();
+                    return { top: Math.round(el.scrollTop), max: Math.round(el.scrollHeight - el.clientHeight),
+                             overBottom: Math.round(b.bottom - v.bottom), overTop: Math.round(v.top - b.top) };
+                }""")
+                if sample:
+                    scroll_samples.append(sample)
                 if "COMPLETED" in current or "ERROR" in current:
                     break
                 page.wait_for_timeout(60)
@@ -235,6 +249,8 @@ def main() -> int:
             results["states_from_dom"] = page.evaluate("() => window.__orbStates || []")
             results["orb_nodes"] = page.locator("[data-orb-state]").count()
             results["orb_texts"] = orb_texts[-6:]
+            results["scroll_samples"] = scroll_samples[::max(1, len(scroll_samples)//12)][:12]
+            results["scroll_sample_count"] = len(scroll_samples)
             results["orb_text_changes"] = max(0, len(orb_texts) - 1)
             results["console_errors"] = [e for e in errors if "React" not in e][:5]
 
@@ -247,6 +263,36 @@ def main() -> int:
             results["mobile_orb_box"] = mob.evaluate(
                 "() => { const n = document.querySelector('[data-orb-state]'); if (!n) return null;"
                 " const r = n.getBoundingClientRect(); return {w: Math.round(r.width), h: Math.round(r.height)}; }")
+            # Real mobile turn: the long text + tool card + 184px globe overflow the viewport,
+            # so auto-scroll must chase the growing card and keep the globe locked in view.
+            mob.fill("textarea", "Run `echo orb-e2e-two` and summarise what you found in detail")
+            mob.locator('button[aria-label="Send"]').click(force=True, no_wait_after=True)
+            lock_samples: list[dict] = []
+            end_lock = time.time() + 170
+            while time.time() < end_lock:
+                smp = mob.evaluate("""() => {
+                    const el = document.querySelector('[data-testid="chat-scroll"]');
+                    const orb = document.querySelector('[data-testid="live-orb"]');
+                    if (!el || !orb) return null;
+                    const v = el.getBoundingClientRect(), b = orb.getBoundingClientRect();
+                    return { top: Math.round(el.scrollTop), max: Math.round(el.scrollHeight - el.clientHeight),
+                             overBottom: Math.round(b.bottom - v.bottom), overTop: Math.round(v.top - b.top) };
+                }""")
+                if smp:
+                    lock_samples.append(smp)
+                st = mob.evaluate("() => window.__orbStates || []")
+                if "COMPLETED" in st and len(st) > 6:
+                    break
+                mob.wait_for_timeout(80)
+            results["mobile_lock_samples"] = len(lock_samples)
+            results["mobile_lock_check"] = {
+                "top_delta": max(x["top"] for x in lock_samples) - min(x["top"] for x in lock_samples) if lock_samples else 0,
+                "max_overflow": max((x["max"] for x in lock_samples), default=0),
+                "worst_overBottom": max((x["overBottom"] for x in lock_samples), default=-999),
+                "final_overBottom": lock_samples[-1]["overBottom"] if lock_samples else 999,
+                "visible_fraction": round(sum(1 for x in lock_samples if x["overBottom"] <= 16 and x["overTop"] <= 16) / max(1, len(lock_samples)), 3),
+            }
+            mob.screenshot(path=str(OUT / "24-mobile-lock.png"))
             browser.close()
     finally:
         for proc in tuple(x for x in (ui, api) if x):
@@ -268,7 +314,16 @@ def main() -> int:
         "orb_text_follows_the_task": bool(texts) and any(
             ("step" in t.lower() or "final answer" in t.lower()) for t in texts),
         "orb_text_updates_live": results.get("orb_text_changes", 0) >= 1,
+        "chat_auto_scroll_follows_growth": bool(results.get("scroll_samples")) and (
+            max(x["max"] for x in results["scroll_samples"]) <= 40 or
+            max(x["top"] for x in results["scroll_samples"]) - min(x["top"] for x in results["scroll_samples"]) >= 20),
+        "globe_stays_in_view_during_stream": bool(results.get("scroll_samples")) and all(
+            x["overBottom"] <= 90 and x["overTop"] <= 90 for x in results["scroll_samples"]),
         "globe_implodes_when_the_turn_ends": results.get("live_orb_after_completion") == 0,
+        "mobile_auto_scroll_chases_growth": results.get("mobile_lock_check", {}).get("max_overflow", 0) > 40 and (
+            results.get("mobile_lock_check", {}).get("top_delta", 0) >= 20 and
+            results.get("mobile_lock_check", {}).get("final_overBottom", 999) <= 16),
+        "mobile_globe_locked_in_view": results.get("mobile_lock_check", {}).get("visible_fraction", 0) >= 0.85,
     }
     ok = ok and all(results["checks"].values())
     results["ok"] = ok

@@ -9,6 +9,7 @@ import {
   parseColor,
   project,
   rgba,
+  tangentFrame,
   transform,
 } from './math3d'
 
@@ -118,5 +119,65 @@ describe('math3d helpers', () => {
     expect(a).toBeGreaterThanOrEqual(-1)
     expect(a).toBeLessThanOrEqual(1)
     expect(latitudeFromKey('a')).not.toBe(latitudeFromKey('b'))
+  })
+})
+
+describe('math3d.tangentFrame', () => {
+  const dot = (a: any, b: any) => a.x * b.x + a.y * b.y + a.z * b.z
+  const cross = (a: any, b: any) => ({
+    x: a.y * b.z - a.z * b.y,
+    y: a.z * b.x - a.x * b.z,
+    z: a.x * b.y - a.y * b.x,
+  })
+
+  it('is an orthonormal frame whose normal is the radial vector everywhere', () => {
+    for (const theta of [-2.7, -0.4, 0, 0.9, 2.2, 3.1]) {
+      for (const phi of [-1.4, -0.6, 0, 0.6, 1.4]) {
+        const { normal, east, north } = tangentFrame(theta, phi)
+        expect(Math.hypot(normal.x, normal.y, normal.z)).toBeCloseTo(1, 8)
+        expect(Math.hypot(east.x, east.y, east.z)).toBeCloseTo(1, 8)
+        expect(Math.hypot(north.x, north.y, north.z)).toBeCloseTo(1, 8)
+        expect(dot(normal, east)).toBeCloseTo(0, 8)
+        expect(dot(normal, north)).toBeCloseTo(0, 8)
+        expect(dot(east, north)).toBeCloseTo(0, 8)
+        // east (longitude) × north (latitude) = outward radial normal
+        const c = cross(east, north)
+        expect(c.x).toBeCloseTo(normal.x, 8)
+        expect(c.y).toBeCloseTo(normal.y, 8)
+        expect(c.z).toBeCloseTo(normal.z, 8)
+      }
+    }
+  })
+
+  it('varies continuously with longitude and latitude (no 90° flip)', () => {
+    let prev = tangentFrame(-3.1, 0.3)
+    for (let i = -30; i <= 30; i++) {
+      const cur = tangentFrame((i / 10), 0.3)
+      expect(dot(cur.east, prev.east)).toBeGreaterThan(0.98)
+      expect(dot(cur.north, prev.north)).toBeGreaterThan(0.98)
+      prev = cur
+    }
+    prev = tangentFrame(0.8, -1.4)
+    for (let i = -14; i <= 14; i++) {
+      const cur = tangentFrame(0.8, i / 10)
+      expect(dot(cur.east, prev.east)).toBeGreaterThan(0.99)
+      expect(dot(cur.north, prev.north)).toBeGreaterThan(0.99)
+      prev = cur
+    }
+  })
+
+  it('stays tangent through the globe transform and foreshortens only via projection', () => {
+    const { normal, east, north } = tangentFrame(0.7, -0.35)
+    const N = transform(normal, 1.1, 0.96)
+    const E = transform(east, 1.1, 0.96)
+    const L = transform(north, 1.1, 0.96)
+    expect(dot(N, E)).toBeCloseTo(0, 8)
+    expect(dot(N, L)).toBeCloseTo(0, 8)
+    expect(dot(E, L)).toBeCloseTo(0, 8)
+    // A glyph's projected area is proportional to |N.z| — full at the centre,
+    // smoothly collapsing at the limb, with no artificial squash factor.
+    const facing = Math.abs(N.z)
+    const area = Math.abs(E.x * L.y - E.y * L.x)
+    expect(area).toBeCloseTo(facing, 8)
   })
 })

@@ -35,7 +35,7 @@ const App = () => {
         letterSpacing={num('letterSpacing', 0.10)}
         colors={[qs.get('front') || '#FFFFFF', qs.get('back') || '#7C5CFF']}
         lineHeight={num('lineHeight', 1)}
-        backOpacity={num('backOpacity', 0.28)}
+        backOpacity={num('backOpacity', 0.20)}
         perspective={num('perspective', 0.3)}
         rim={num('rim', 0.35)}
         highlight={num('highlight', 0)}
