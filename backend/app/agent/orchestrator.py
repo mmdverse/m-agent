@@ -765,12 +765,41 @@ class Orchestrator:
                     # raise a scary error for that — there is simply nothing to revise.
                     raise LookupError("no persisted plan to revise")
                 diag = planner.diagnose(failed_step=s, outcome=outcome)
+                # Repair-storm stopper (C-2): a failed REPAIR step with the same
+                # failure class as before must not spawn yet another repair step
+                # with the same approach — the run moves on instead.
+                from app.agent.repair_policy import decide as _repair_decide
+                _lineage = ctx.setdefault("_repair_lineage", {})
+                _decision = _repair_decide(_lineage, str(s.get("id") or ""), str(diag.get("kind") or "unknown"))
+                if not _decision["insert"]:
+                    logger.info("repair_storm_stopped run_id=%s step=%s reason=%s",
+                                run_id, s.get("id"), _decision["reason"])
+                    await events.emit(
+                        "repair_storm_stopped",
+                        f"Repair chain stopped for '{str(s.get('title') or '')[:80]}': "
+                        f"{_decision['reason']}. Continuing with the rest of the plan.",
+                        run_id=run_id, agent=s.get("agent_id"), status="warning",
+                        component="orchestrator")
+                    try:
+                        from app.nextgen import segments as _segments
+                        _segments.append(
+                            run_id=run_id,
+                            conversation_id=str(ctx.get("conversation_id") or ""),
+                            step_id=str(s.get("id") or ""), kind="recovery", status="warning",
+                            title="repair chain stopped",
+                            body=_decision["reason"],
+                            payload={"kind": diag.get("kind"), "decision": _decision["reason"]})
+                    except Exception:
+                        logger.exception("repair_storm_segment_failed run_id=%s", run_id)
+                    raise LookupError("repair_storm_stopped")
                 plan = planner.replan(run_id=run_id, failed_step_id=s["id"], diagnosis=diag,
                                       reason=f"auto-replan after {diag['kind']}")
                 inserted = [x for x in plan["steps"]
                             if x["id"].startswith(f"repair-{s['id'][-6:]}")]
                 pending = ctx.get("_pending")
                 for step in inserted:
+                    if _decision.get("new_entry"):
+                        _lineage[str(step["id"])] = dict(_decision["new_entry"])
                     with SessionLocal() as _db:
                         if not _db.get(TaskStep, step["id"]):
                             _db.add(TaskStep(id=step["id"], task_id=run_id,
@@ -802,8 +831,8 @@ class Orchestrator:
                                   agent=s["agent_id"], status="warning", component="orchestrator",
                                   data={"diagnosis": diag, "inserted": [x["id"] for x in inserted],
                                         "retry_suggested": rec.get("retry")})
-            except LookupError:
-                logger.info("replan_skipped_no_plan run_id=%s step=%s", run_id, s.get("id"))
+            except LookupError as _lex:
+                logger.info("replan_skipped run_id=%s step=%s (%s)", run_id, s.get("id"), _lex)
             except Exception:
                 logger.exception("replan_failed run_id=%s step=%s", run_id, s.get("id"))
         outcome = outcome or {"status": "failed", "error": "No execution outcome", "output": "", "content": ""}

@@ -62,7 +62,13 @@ class RepairChannel:
                     conv_model = (c.model_id or "") if c else ""
                 want = [x for x in (self.preferred, conv_model) if x]
                 rows = db.query(ModelConfig).filter(ModelConfig.enabled.is_(True)).all()
-                rows.sort(key=lambda m: (m.id not in want, not m.is_default, m.priority or 0))
+                rows.sort(key=lambda m: (m.id not in want, not m.is_default, -(m.priority or 0)))
+                limited = set()
+                try:
+                    from app.providers import limits as _plimits
+                    limited = set(_plimits.limited_ids())
+                except Exception:
+                    pass
                 for m in rows:
                     p = db.get(Provider, m.provider_id)
                     if not p or not p.enabled:
@@ -74,7 +80,11 @@ class RepairChannel:
                         key = ""
                     out.append({"model_row": m.id, "model": m.model_id,
                                 "display": m.display_name, "base_url": p.base_url or "",
-                                "api_key": key or "", "provider": p.name})
+                                "api_key": key or "", "provider": p.name,
+                                "provider_id": p.id})
+                # C-2: check the ledger BEFORE knocking on a closed shop — a provider
+                # that just exhausted its quota is tried LAST (still a last resort).
+                out.sort(key=lambda c: c.get("provider_id") in limited)
         except Exception as e:
             self.last_error = f"candidates_failed: {type(e).__name__}: {e}"
             logger.exception("repair_channel_candidates_failed")
