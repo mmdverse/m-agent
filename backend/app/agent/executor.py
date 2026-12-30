@@ -385,7 +385,8 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
     if skill_block:
         system += "\n\nPotentially relevant skills (discover/load before use):\n" + skill_block
     history = ([] if _NG else
-               conversation_messages(ctx.get("conversation_id"), exclude_run_id=ctx.get("run_id")))
+               conversation_messages(ctx.get("conversation_id"), exclude_run_id=ctx.get("run_id"),
+                                     limit=40, max_chars=48000))
     ctx["prompt_version"] = compiled["version"]
     ctx["prompt_checksum"] = compiled["checksum"]
 
@@ -743,6 +744,40 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
                     "duration_ms": round((time.perf_counter() - started) * 1000, 1)}
         except (ProviderError, Exception) as e:
             err = str(e)
+            # --- Quota/credit exhaustion: record the closed shop, tell the chat, keep
+            # --- continuity (summary is force-refreshed so the next provider inherits it).
+            from app.providers.errors import ProviderLimitError as _PLE
+            if isinstance(e, _PLE):
+                try:
+                    from app.providers import limits as _limits
+                    _limits.mark_limited(str(getattr(model_candidate, "provider_id", "")), err[:200])
+                except Exception:
+                    logger.exception("limit_ledger_mark_failed run_id=%s", run_id)
+                # Telemetry must never kill the fallback loop: a failing event bus
+                # must not stop the switch to the next live provider.
+                try:
+                    await events.emit(
+                        "provider_limit", f"Provider {model_candidate.model_id} hit its quota/limit: {err[:160]}",
+                        run_id=run_id, agent=agent_id, status="warning", component="router",
+                        data={"provider_id": str(getattr(model_candidate, "provider_id", ""))})
+                except Exception:
+                    logger.exception("provider_limit_event_failed run_id=%s", run_id)
+                try:
+                    from app.nextgen.workers import get_workers as _gw
+                    _gw(str(config.DB_PATH)).maybe_schedule_summary(
+                        str(ctx.get("conversation_id") or ""), project_id=ctx.get("project_id"), force=True)
+                except Exception:
+                    logger.exception("forced_summary_after_limit_failed run_id=%s", run_id)
+                # Sink the closed shop to the END of the in-flight candidate list so
+                # the very next attempt is the best LIVE provider (the closed one
+                # stays reachable only as an absolute last resort).
+                _lim_pid = str(getattr(model_candidate, "provider_id", ""))
+                if _lim_pid:
+                    _live = [c for c in candidate_list if str(getattr(c, "provider_id", "")) != _lim_pid]
+                    _closed_c = [c for c in candidate_list if str(getattr(c, "provider_id", "")) == _lim_pid]
+                    if _live:
+                        candidate_list = _live + _closed_c
+                        cand_idx = 0
             # --- Context overflow: rebuild the context smaller, do not blindly retry (audit F2) ---
             _overflowish = bool(re.search(r"(?i)context[ _-]?(length|window)|prompt is too long|"
                                           r"too many tokens|maximum context|body_too_large|"
@@ -800,7 +835,9 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
                 await events.emit("refusal_detected", f"Provider policy block on {model_candidate.model_id}; switching provider",
                                   run_id=run_id, agent=agent_id, status="warning", component="brain",
                                   data={"source": "provider_policy", "detail": pol["detail"]})
-            reason = f"Fallback from {model_candidate.model_id}: {err[:220]}"
+            _is_limit = isinstance(e, _PLE) if '_PLE' in locals() else False
+            reason = (f"Quota/limit exhausted on {model_candidate.model_id} — continuing on the next live provider"
+                      if _is_limit else f"Fallback from {model_candidate.model_id}: {err[:220]}")
             await events.emit("model_fallback", reason, run_id=run_id, agent=agent_id,
                               status="warning", component="router")
             fallback_reason = (fallback_reason + " | " + reason).strip(" |")

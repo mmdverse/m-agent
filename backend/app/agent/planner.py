@@ -393,6 +393,23 @@ async def create_plan(request: str, *, selection, task_type: str = "",
         except Exception as e:
             await events.emit("planning_fallback", f"LLM planning unavailable ({str(e)[:120]}); using deterministic planner",
                               run_id=run_id, agent="planner", status="warning", component="planner")
+            # A quota/credit limit on the announced model is a PROVIDER SWITCH, not a
+            # mere planning detail: give the user the same transparent note the
+            # executor emits when it switches mid-turn.
+            from app.providers.errors import ProviderLimitError as _PLE
+            if isinstance(e, _PLE) and run_id:
+                try:
+                    from app.database.models import SessionLocal as _SL, Task as _Task
+                    with _SL() as _db:
+                        _t = _db.get(_Task, run_id)
+                        if _t:
+                            _t.fallback_reason = (
+                                (_t.fallback_reason + " | " if _t.fallback_reason else "") +
+                                f"Quota/limit exhausted on {model.model_id} — continuing on the next live provider"
+                            ).strip(" |")[:2000]
+                            _db.commit()
+                except Exception:
+                    logger.exception("planner_limit_note_failed run_id=%s", run_id)
     if not steps:
         steps = heuristic_plan(request, task_type or infer_task_type(request), budget, project_id,
                                cred=credential_summary, attachments=attachments,

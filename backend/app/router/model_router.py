@@ -156,6 +156,14 @@ def select_model(
     if prefer_low_refusal:
         intent = {**intent, "prefer_low_refusal": True}
     tt = intent.get("task_type", infer_task_type(task))
+    # Route around providers that just exhausted their quota/credit (the ledger is
+    # self-healing: one real success clears the entry). They remain a LAST resort —
+    # if every provider is limited we still answer rather than fail.
+    from app.providers import limits as _plimits
+    _closed = _plimits.limited_ids()
+    _skipped_closed = [m.model_id for m in models if m.provider_id in _closed]
+    if _closed and len(_skipped_closed) < len(models):
+        models = [m for m in models if m.provider_id not in _closed]
     scored = []
     for m in models:
         caps = m.capabilities or {}
@@ -177,8 +185,11 @@ def select_model(
         return Selection(None, None, "No model satisfies required capabilities", models)
     scored.sort(key=lambda x: x[0], reverse=True)
     s, best, reasons = scored[0]
+    reason_txt = ", ".join(reasons[:6])
+    if _closed:
+        reason_txt += f"; routed around {len(_closed)} quota-limited provider(s)"
     return Selection(best, db.get(Provider, best.provider_id),
-                     f"Auto-routed ({tt}): " + ", ".join(reasons[:6]),
+                     f"Auto-routed ({tt}): " + reason_txt,
                      [x[1] for x in scored], task_type=tt, intent=intent)
 
 
@@ -216,4 +227,17 @@ def fallback_order(db: Session, selection: Selection, *, require_tools: bool = F
                 result = ordered
     except Exception:
         logger.exception("nextgen_routing_failover_failed")
+    # The ANNOUNCED selection is always tried first: task.selected_model is what the
+    # user was told, so the executor must not silently start on another model.
+    # Performance re-ranking only orders the REST of the failover list.
+    if selection.model is not None:
+        result = [selection.model] + [m for m in result if m.id != selection.model.id]
+    # Providers that just exhausted their quota/credit sink to the very end —
+    # they stay a last resort, never the first retry (ledger self-heals on success).
+    from app.providers import limits as _flimits
+    _closed = set(_flimits.limited_ids())
+    if _closed and len(result) > 1:
+        live = [m for m in result if m.provider_id not in _closed]
+        closed = [m for m in result if m.provider_id in _closed]
+        result = live + closed
     return result

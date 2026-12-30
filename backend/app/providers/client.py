@@ -19,6 +19,9 @@ class OpenAICompatibleClient:
         adv = advanced or {}
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
+        # Set by manager.get_client; lets the client self-report quota exhaustion to
+        # the provider ledger so the router routes around a closed shop.
+        self.provider_id = ""
         self.path = adv.get("custom_api_path") or "/chat/completions"
         if not self.path.startswith("/"):
             self.path = "/" + self.path
@@ -89,9 +92,11 @@ class OpenAICompatibleClient:
                 if resp.status_code >= 400:
                     raise self._err(resp)
                 data = resp.json()
+                self._note_success()
                 return {"content": self._extract_content(data), "tool_calls": self._extract_tool_calls(data),
                         "usage": data.get("usage") or {}, "model": data.get("model", model_id), "raw": data}
             except ProviderError as e:
+                self._note_limit(e)
                 last_exc = e
                 if not e.retryable or attempt == self.retries:
                     raise
@@ -136,16 +141,19 @@ class OpenAICompatibleClient:
                 if "text/event-stream" in resp.headers.get("content-type", "").lower():
                     async for chunk in self._stream_from_response(client, resp):
                         yield chunk
+                    self._note_success()
                     return
                 # Provider ignored streaming flag: emit its full response as one chunk
                 await resp.aread()
                 data = resp.json()
                 await client.aclose()
+                self._note_success()
                 yield {"type": "delta", "content": self._extract_content(data),
                        "tool_calls": self._extract_tool_calls(data), "usage": data.get("usage") or {}}
                 return
             except ProviderError as e:
                 await client.aclose()
+                self._note_limit(e)
                 last_exc = e
                 if not e.retryable or attempt == self.retries:
                     raise
@@ -157,6 +165,21 @@ class OpenAICompatibleClient:
                     raise last_exc
                 await __import__("asyncio").sleep(0.4 * (attempt + 1))
         raise last_exc or ProviderError("Unknown provider failure")
+
+    def _note_limit(self, e: ProviderError) -> None:
+        """A quota/credit/plan exhaustion is recorded once, centrally."""
+        from app.providers.errors import ProviderLimitError
+        from app.providers import limits
+        if isinstance(e, ProviderLimitError):
+            limits.mark_limited(self.provider_id, str(e))
+
+    def _note_success(self) -> None:
+        from app.providers import limits
+        try:
+            if self.provider_id:
+                limits.clear(self.provider_id)
+        except Exception:
+            pass
 
     @staticmethod
     def _strip_think_tags(text: str) -> str:

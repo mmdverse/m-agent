@@ -197,6 +197,36 @@ class WorkerManager:
         self.model_caller: Any = None
 
     # ------------------------------------------------------------------ handlers
+    def _local_extractive_summary(self, conv: str, prev_summary: str, dialog: list,
+                                  upto: int) -> str:
+        """Emergency continuity summary with NO model: verbatim extraction.
+
+        When every provider is dead, a provider switch must still hand the next
+        provider (or the user) an accurate "state of the conversation". This
+        invents NOTHING: it quotes the most recent user intents, the latest
+        assistant state, and the newest tool evidence, most-recent-first.
+        """
+        parts: list[str] = ["CONTINUITY SUMMARY (extracted verbatim; no model available):"]
+        if prev_summary:
+            parts.append(f"Earlier: {prev_summary[:1200]}")
+        umsgs = [e for e in dialog if e["event_type"] == "user_message"]
+        amsgs = [e for e in dialog if e["event_type"] == "assistant_message"]
+        for e in reversed(umsgs[-4:]):
+            body = (e.get("content") or "").strip()[:400]
+            if body:
+                parts.append(f"[#{e['seq']} USER] {body}")
+        for e in reversed(amsgs[-3:]):
+            body = (e.get("content") or "").strip()[:500]
+            if body:
+                parts.append(f"[#{e['seq']} ASSISTANT] {body}")
+        tools = [e for e in dialog if e["event_type"] not in ("user_message", "assistant_message")]
+        for e in reversed(tools[-4:]):
+            title = (e.get("content") or "").strip()[:160]
+            if title:
+                parts.append(f"[#{e['seq']} {e['event_type']}] {title}")
+        parts.append(f"Continuity reaches event #{upto}.")
+        return "\n\n".join(parts)[:4000]
+
     def handle_summarize_extract(self, job: dict[str, Any]) -> dict[str, Any]:
         conv = str(job.get("conversation_id") or "")
         payload = store.loads(job.get("payload"), {}) or {}
@@ -242,7 +272,26 @@ class WorkerManager:
             with SessionLocal() as db:
                 res = _model_call(db, messages=messages, max_tokens=800)
         if not res.get("ok"):
-            return {"error": res.get("error"), "model": res.get("model", "")}
+            # No live provider (or it errored): continuity MUST NOT die with it.
+            # Store a verbatim extractive summary so a later provider switch (or the
+            # context engine) still carries an accurate state of the conversation.
+            fallback_summary = self._local_extractive_summary(conv, prev_summary, events, upto)
+            now = store.now()
+            con = store.connect(self.db_path)
+            try:
+                version = int(con.execute("SELECT COALESCE(MAX(version),0)+1 FROM summaries"
+                                          " WHERE conversation_id=?", (conv,)).fetchone()[0])
+                con.execute("INSERT INTO summaries(summary_id, conversation_id, upto_seq, version, text,"
+                            " tokens, model, created_at) VALUES(?,?,?,?,?,?,?,?)",
+                            (store.new_id("sum-"), conv, upto, version, fallback_summary,
+                             estimate_tokens(fallback_summary), "local-extractive", now))
+            finally:
+                con.close()
+            self.log.append(conversation_id=conv, event_type="summary_update", role="system",
+                            content=f"summary v{version} (upto #{upto}, local extractive fallback)",
+                            payload={"version": version, "upto_seq": upto, "fallback": True})
+            return {"summary_version": version, "upto_seq": upto, "model": "local-extractive",
+                    "fallback": True, "model_error": str(res.get("error") or "")[:200]}
         obj = _parse_json_object(res.get("text", ""))
         summary = str(obj.get("summary") or "").strip()
         if not summary:

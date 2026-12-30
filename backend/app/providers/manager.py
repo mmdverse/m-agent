@@ -37,10 +37,13 @@ def get_client(db: Session, provider: Provider) -> OpenAICompatibleClient:
     # stored value as authoritative.
     key = deobfuscate_key(provider.api_key_enc)
     if is_agentrouter(provider.name, provider.base_url):
-        return AgentRouterClient(provider.base_url, key, advanced=adv,
-                                 timeout=_provider_timeout(adv))
-    return OpenAICompatibleClient(provider.base_url, key, advanced=adv,
-                                  timeout=_provider_timeout(adv))
+        client = AgentRouterClient(provider.base_url, key, advanced=adv,
+                                   timeout=_provider_timeout(adv))
+    else:
+        client = OpenAICompatibleClient(provider.base_url, key, advanced=adv,
+                                        timeout=_provider_timeout(adv))
+    client.provider_id = provider.id
+    return client
 
 
 def serialize_provider(db: Session, p: Provider) -> dict:
