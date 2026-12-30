@@ -6,7 +6,7 @@ import { get, post } from '../services/api'
 import { errorText, watchTaskUntilDone, withFallbackMessage } from '../services/taskLifecycle'
 import { useApp, useLive } from '../stores/AppContext'
 import { Card, Modal } from '../components/UI'
-import { Markdown } from '../components/Markdown'
+import { Markdown, StreamingMarkdown } from '../components/Markdown'
 import { MOrbitalCore } from '../orb/MOrbitalCore'
 import { useAgentOrb } from '../orb/agentOrb'
 import { composeRichPhrases, useSteadyText } from '../orb/taskText'
@@ -23,6 +23,14 @@ export const ChatPage: React.FC = () => {
     activeConvId, setActiveConvId, messages, setMessages, providers, model, setModel,
     showActivity, setShowActivity, refreshConversations } = useApp()
   const dark = theme === 'dark' || (theme === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches)
+  // C-4: SwarmCursor cost guard. The renderer already pauses when the tab or the
+  // card is not visible (IntersectionObserver + visibilitychange) and draws via
+  // one GPU-instanced call; on small/weak devices the swarm is simply smaller.
+  const swarmCount = useMemo(() => {
+    const cores = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4
+    const smallScreen = window.matchMedia?.('(max-width: 640px)')?.matches ?? false
+    return smallScreen || cores <= 4 ? 96 : 160
+  }, [])
   const { events, streamText, reasoningText, segments } = useLive()
   const [busy, setBusy] = useState(false)
   const [runId, setRunId] = useState<string | null>(null)
@@ -529,7 +537,7 @@ export const ChatPage: React.FC = () => {
             exit={{ opacity: 0, y: -6, transition: { duration: 0.28 } }}
             className="flex flex-col gap-1.5">
             <SwarmCursor
-              count={160}
+              count={swarmCount}
               size={2.1}
               color={dark ? '#9FB3D9' : '#2852f5'}
               accentColor={dark ? '#7EC9FF' : '#2852f5'}
@@ -566,7 +574,7 @@ export const ChatPage: React.FC = () => {
                   </div>
                 </div>}
                 {streamText
-                  ? <div className="prose-agent text-sm"><Markdown content={streamText}/><span className="stream-caret"/></div>
+                  ? <div className="prose-agent text-sm"><StreamingMarkdown content={streamText}/><span className="stream-caret"/></div>
                   : <div className="text-xs muted flex items-center gap-2">
                       <span className="w-1.5 h-1.5 rounded-full pulse-dot" style={{ background: 'var(--accent)' }}/>
                       <span className="truncate">{latestEvent?.message?.slice(0, 110) || `${tr('thinking')}…`}</span>
