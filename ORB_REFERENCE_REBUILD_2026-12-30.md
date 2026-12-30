@@ -92,3 +92,18 @@ Verification: `tsc -b` clean; `vitest` **84/84** (rewritten vertical pulse suite
 spring-back), counter-drag returns, swap crest sweeps 0→15 rows monotonically;
 `scripts/orb-agent-e2e.py` `ok: true` (9/9, 4 live text changes through the new swap path,
 no console errors); `scripts/mobile-keyboard-e2e.py` `ok: true`.
+
+## Round 6b (2026-12-30) — softer-but-stronger waves, Latest-pill bump fix
+
+- **Wave feel** (user: «ملایم‌تر ولی محسوس‌تر»): pulse defaults `strength 0.55 → 0.7`,
+  `duration 1900 → 2800 ms`; `WAVE_WIDTH 0.48 → 0.6` (wider, softer crest), halo 0.22 → 0.30,
+  `SWELL_GAIN 0.055 → 0.085` (a clearly visible lift), energy gain 1.55 → 1.9. Agent-side
+  pulses retimed to the slower clock (stream waves 2.6 → 3.4 s, birth 1.3 → 1.7 s, text
+  swap 1.0 → 1.3 s, crest lift 0.085 → 0.105 + pop 1.12). Hero `pulseStrength 0.75 → 0.9`,
+  chat 0.7 → 0.85.
+- **Latest-pill bump** (user screenshot: زائده بالای باکس پرامپت): the chip was laid out in
+  flow with `-mb-9 z-10` under the composer (`z-20`) — only its top 4 px peeked out as a
+  bump. Now a height-zero wrapper (`relative h-0 z-30`) anchors the chip absolutely above
+  the bar (verified gap 16 px, `65-latest-pill-floats.png`); no layout shift, no bump.
+- Checks: `orb-wave-check` ok (crest leaves the origin row), `orb-round6-check` ok (new
+  `latest_pill_fully_above_composer` regression), `orb-agent-e2e` 9/9 ok, mobile-keyboard ok.

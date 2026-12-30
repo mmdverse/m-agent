@@ -452,7 +452,7 @@ export const ChatPage: React.FC = () => {
               size={0.92}
               spin={0.035}
               flow={-0.20}
-              pulseStrength={0.75}
+              pulseStrength={0.9}
             />
             <div className="space-y-2">
               <h1 className="text-2xl md:text-4xl display gradient-text">
@@ -619,7 +619,7 @@ export const ChatPage: React.FC = () => {
                 spin={0.0315}
                 flow={-0.20}
                 size={0.92}
-                pulseStrength={0.7}
+                pulseStrength={0.85}
                 ariaLabel={statusLabel}
               />
             </motion.div>
@@ -628,9 +628,11 @@ export const ChatPage: React.FC = () => {
         </div>
       </div>
 
-      {!atBottom && <div className="relative flex justify-center pointer-events-none -mb-9 z-10">
+      {/* Height-zero wrapper: the chip floats fully ABOVE the composer (no layout shift,
+          and it can never peek out from behind the bar as a stray bump). */}
+      {!atBottom && <div className="relative h-0 z-30 flex justify-center pointer-events-none">
         <button onClick={() => { setAtBottom(true); scrollToBottom() }}
-          className="pointer-events-auto surface-2 rounded-full px-3 py-1.5 text-xs shadow-luxury flex items-center gap-1.5 accent-text">
+          className="pointer-events-auto absolute bottom-full mb-1.5 left-1/2 -translate-x-1/2 surface-2 rounded-full px-3 py-1.5 text-xs shadow-luxury flex items-center gap-1.5 accent-text">
           <ArrowDown size={13}/>{lang === 'fa' ? 'پایین' : 'Latest'}
         </button>
       </div>}

@@ -76,7 +76,7 @@ export const DEFAULT_CONFIG: OrbitalConfig = {
 
 const MIN_FONT_PX = 1.6
 /** Duration of the row-swap wave that rolls new wording down the globe on a text change. */
-const SWAP_MS = 1000
+const SWAP_MS = 1300
 /** One soft key light from the upper left (view space) — gives the globe volume. */
 const LIGHT = { x: -0.42, y: 0.58, z: 0.7 }
 
@@ -204,7 +204,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     } else {
       // A gentle birth wave accompanies the alpha/size bloom on mount, so a newly revealed
       // globe (e.g. after the mobile keyboard closes) comes alive instead of snapping in.
-      this.pulses.add(0, this.now(), { strength: 0.28, duration: 1300 })
+      this.pulses.add(0, this.now(), { strength: 0.32, duration: 1700 })
       this.startLoop()
     }
   }
@@ -258,7 +258,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
       // a tool call is a real impact: one deterministic pulse so the globe registers it
       this.pulse(latitudeFromKey('tool:' + this.pulses.createdCount))
     }
-    if (state === 'ERROR') this.pulse(0, { strength: 0.7, duration: 900 })
+    if (state === 'ERROR') this.pulse(0, { strength: 0.85, duration: 1100 })
     if (!this.running) this.renderOnce()
   }
 
@@ -764,7 +764,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     if (target.waveInterval > 0 && now - this.lastWaveAt > target.waveInterval) {
       this.lastWaveAt = now
       const lat = ((now / 1000) % 2) - 1 // alternate sides deterministically
-      this.pulses.add(lat * 0.9, now, { strength: 0.28 * this.cfg.intensity, duration: 2600 })
+      this.pulses.add(lat * 0.9, now, { strength: 0.36 * this.cfg.intensity, duration: 3400 })
     }
 
     this.yaw += this.cfg.spin * this.motion.spinMul * dt
@@ -904,7 +904,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     const { normal: N, east: E, north: L } = frame
     // Glyphs sit at a tiny offset above the true sphere. The vertical wave lifts the row
     // it passes (pulse.swell), as does the crest of a text swap (boost).
-    const rPx = radius * (1 + 0.003 + pulse.swell + boost * 0.085)
+    const rPx = radius * (1 + 0.003 + pulse.swell + boost * 0.105)
     const pos = rotXv(
       transform({ x: N.x * rPx, y: N.y * rPx, z: N.z * rPx }, this.yaw, tiltRad),
       env.pc, env.ps)
@@ -942,7 +942,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
         alpha = Math.min(1, alpha + t * 0.5)
       }
     }
-    const energy = Math.max(pulse.energy, boost * 0.9)
+    const energy = Math.max(pulse.energy, boost)
     if (energy > 0.001) {
       if (energy > 0.3) ink = env.highlightInk
       alpha = Math.min(1, alpha + energy * 0.28)
@@ -954,7 +954,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     // spacing exactly, so a band never overlaps or gaps regardless of depth. Perspective
     // foreshortening of the tangent quad supplies the depth cue; the swap crest pops the
     // row slightly larger as it flips.
-    const drawSize = Math.max(MIN_FONT_PX, g.fontSize * radius * env.bloom * (1 + 0.10 * boost) * (g.rtl ? 0.78 : 1))
+    const drawSize = Math.max(MIN_FONT_PX, g.fontSize * radius * env.bloom * (1 + 0.12 * boost) * (g.rtl ? 0.78 : 1))
     const unit = front ? g.char : (ring ? ring.revUnits[g.unitIndex % ring.revUnits.length] : g.char)
     const sprite = this.spriteFor(unit, ink, drawSize * s, g.rtl)
     if (!sprite) return

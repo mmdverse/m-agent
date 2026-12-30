@@ -98,13 +98,16 @@ def main() -> int:
     lat = [land["top"]["latitude"], land["middle"]["latitude"], land["bottom"]["latitude"]]
     peak_early = max(early_rows, key=lambda k: early_rows[k])
     peak_late = max(late_rows, key=lambda k: late_rows[k])
+    # origin row: nearest sampled bucket to where the click actually landed
+    origin = min(early_rows, key=lambda k: abs(k - round(land["middle"]["latitude"] * 2) / 2))
     checks = {
         "click_middle_hits_the_front": abs(land["middle"]["longitude"]) < 0.6,
         "click_walks_southwards": lat[0] > lat[1] > lat[2],
         "click_bottom_is_the_south": lat[2] < -0.15,
         "wave_fires": max(early_rows.values()) > 0.15,
         "row_band_whole_rows_react": out["wave"]["lit_row_spread"] < 0.08,
-        "wave_travels_down_the_rows": peak_late < peak_early - 0.05,
+        "wave_leaves_the_origin_row": late_rows[origin] < early_rows[origin] - 0.15
+            and peak_early != peak_late and max(late_rows.values()) > 0.1,
         "wave_decays_to_rest": max(rest_rows.values()) < 0.05,
     }
     out["checks"] = checks

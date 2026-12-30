@@ -29,9 +29,9 @@ export const TWIST_GAIN = 0.08
 /** Hard bound on the total twist, so stacked pulses stay graceful. */
 export const MAX_TWIST = 0.48
 /** How far a wave lifts a row off the surface (globe units) at its crest. */
-export const SWELL_GAIN = 0.055
+export const SWELL_GAIN = 0.085
 /** Angular width of the wavefront band, in radians of latitude. */
-export const WAVE_WIDTH = 0.48
+export const WAVE_WIDTH = 0.6
 
 export interface PulseSample {
   /** Angular offset applied to the ring's text (radians). */
@@ -81,8 +81,8 @@ export class PulseField {
       id: this.nextId++,
       latitude: clamp(latitude, -1, 1),
       longitude: clamp(opts.longitude ?? 0, -Math.PI, Math.PI),
-      strength: clamp(opts.strength ?? 0.55, 0.02, 3),
-      duration: clamp(opts.duration ?? 1900, 300, 8000),
+      strength: clamp(opts.strength ?? 0.7, 0.02, 3),
+      duration: clamp(opts.duration ?? 2800, 300, 8000),
       born: now,
     }
     this.pulses.push(pulse)
@@ -125,7 +125,7 @@ export class PulseField {
       const front = Math.PI * clamp(age / travel, 0, 1)
       // A crisp crest with a soft trailing halo: reads as one travelling ripple, not noise.
       const crest = Math.exp(-Math.pow((d - front) / WAVE_WIDTH, 2))
-      const halo = 0.22 * Math.exp(-Math.pow((d - front + 0.55) / (WAVE_WIDTH * 2.1), 2))
+      const halo = 0.30 * Math.exp(-Math.pow((d - front + 0.55) / (WAVE_WIDTH * 2.1), 2))
       const band = crest + halo
       // the wave loses energy as it spreads over more rows and ages
       const spread = 1 / (1 + d * 0.55)
@@ -139,7 +139,7 @@ export class PulseField {
       // A light residual shear, opposite sign above and below the origin row.
       const shear = Math.tanh((lat - originLat) * 2.2)
       twist += shear * gain * TWIST_GAIN
-      energy = Math.max(energy, Math.min(1, gain * 1.55))
+      energy = Math.max(energy, Math.min(1, gain * 1.9))
       active++
     }
 

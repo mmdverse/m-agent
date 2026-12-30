@@ -95,10 +95,10 @@ def main() -> int:
                       " i.dispatchEvent(new Event('input', { bubbles: true })); }")
         # sample first — screenshots are slow and would let the crest run away
         samples = []
-        for _ in range(14):
+        for _ in range(20):
             samples.append(page.evaluate("() => { const s = window.__orb.bands.stats();"
                                          " return { rows: s.swapRows, rings: s.rings } }"))
-            page.wait_for_timeout(50)
+            page.wait_for_timeout(65)
         rings = samples[-1]["rings"]
         rows_seq = [x["rows"] for x in samples]
         out["swap_rows_seq"] = rows_seq
@@ -119,6 +119,35 @@ def main() -> int:
         out["swap"] = {"after": after}
         page.screenshot(path=str(OUT / "63-row-swap-done.png"), clip=box)
 
+        # Latest pill: after a scroll-up it must float fully ABOVE the composer
+        # (regression: it used to peek from behind the bar as a stray bump).
+        # Runs on the real app page (the lab page has no chat scroller).
+        app = browser.new_page(viewport={"width": 360, "height": 740}, device_scale_factor=2.6, is_mobile=True, has_touch=True)
+        app.goto(args.base, wait_until="domcontentloaded")
+        app.wait_for_selector('[data-orb-ready="1"]')
+        app.wait_for_timeout(1200)
+        page = app
+        page.evaluate("() => { const sc = document.querySelector('[data-testid=\\'chat-scroll\\']');"
+                      " const pad = document.createElement('div'); pad.style.height = '700px';"
+                      " sc.firstElementChild.appendChild(pad); sc.scrollTop = 700;"
+                      " sc.dispatchEvent(new Event('scroll')); }")
+        scbox = page.locator('[data-testid="chat-scroll"]').bounding_box()
+        page.mouse.move(scbox["x"] + scbox["width"] / 2, scbox["y"] + scbox["height"] / 2)
+        page.mouse.wheel(0, -200)
+        page.wait_for_timeout(400)
+        geo = page.evaluate("""() => {
+          const pill = [...document.querySelectorAll('button')]
+            .find(b => /پایین|Latest/.test(b.textContent || ''))
+          const ta = document.querySelector('textarea')
+          const bar = ta ? ta.closest('[class*="isolate"]')?.getBoundingClientRect() : null
+          if (!pill || !bar) return { pill: false }
+          const r = pill.getBoundingClientRect()
+          return { pill: true, gapAboveBar: Math.round(bar.top - r.bottom) }
+        }""")
+        out["latest_pill"] = geo
+        checks["latest_pill_fully_above_composer"] = bool(geo.get("pill")) and geo["gapAboveBar"] >= 2
+        page.screenshot(path=str(OUT / "65-latest-pill-floats.png"))
+        app.close()
         browser.close()
 
     out["checks"] = checks
