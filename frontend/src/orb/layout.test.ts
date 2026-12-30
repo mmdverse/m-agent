@@ -94,3 +94,37 @@ describe('buildField', () => {
     expect(buildField(cfg({ layout: 'scatter' })).layout).toBe('scatter')
   })
 })
+
+describe('continuous ring fill with real glyph metrics', () => {
+  const em = (ch: string) => (ch === 'I' ? 0.32 : ch === 'M' ? 0.92 : 0.62)
+
+  it('fills each ring edge to edge with no copy-boundary gap', () => {
+    const config = cfg({ text: 'IDEAS IN ORBIT ·', bands: 10, glyphScale: 1, uppercase: true, letterSpacing: 0.03 })
+    const field = buildBands(config, em)
+    for (const ring of field.rings) {
+      const chars = field.glyphs.filter(g => g.ring === ring.index)
+      expect(chars.length).toBe(ring.count)
+      expect(chars.length).toBeGreaterThan(15)
+      // consecutive centre-to-centre arc steps equal the sum of adjacent half-advances
+      const size = chars[0].fontSize
+      let used = 0
+      for (const g of chars) used += size * em(g.char) * 1.03
+      const circumference = 2 * Math.PI * ring.radius
+      expect(used).toBeLessThanOrEqual(circumference + 1e-6)
+      expect(circumference - used).toBeLessThan(size * 1.5)
+    }
+    // phrase runs cyclically around the ring, cut by the wrap
+    const equator = field.glyphs.filter(g => g.ring === Math.floor(config.bands / 2)).map(g => g.char).join('')
+    expect(equator).toContain('IDEAS IN ORBIT')
+  })
+
+  it('uppercases the glyph stream when requested', () => {
+    const field = buildBands(cfg({ text: 'ideas in orbit', bands: 4, uppercase: true }), em)
+    expect(field.glyphs.every(g => g.char === g.char.toUpperCase())).toBe(true)
+  })
+
+  it('caps the glyph count so a huge band count stays affordable', () => {
+    const field = buildBands(cfg({ bands: 40, glyphScale: 0.5 }), em)
+    expect(field.glyphs.length).toBeLessThanOrEqual(1100)
+  })
+})

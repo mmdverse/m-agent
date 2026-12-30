@@ -40,18 +40,20 @@ import type {
 export const DEFAULT_CONFIG: OrbitalConfig = {
   text: 'IDEAS IN ORBIT ·',
   layout: 'bands',
-  colors: { front: '#EAECF0', back: '#8A93A1', highlight: '#FFFFFF' },
-  backOpacity: 0.3,
-  rim: 0.24,
+  colors: { front: '#FFFFFF', back: '#8064E8', highlight: '#FFFFFF' },
+  backOpacity: 0.17,
+  rim: 0,
   highlight: 0.35,
-  bands: 18,
-  glyphScale: 0.72,
+  bands: 10,
+  glyphScale: 1.0,
   spacing: 1,
-  tilt: 24,
+  tilt: 8,
+  roll: 18,
+  condense: 0.72,
   spin: 0.05,
   flow: 0.3,
-  alternate: true,
-  size: 0.82,
+  alternate: false,
+  size: 0.92,
   perspective: 0.3,
   interactive: true,
   brush: 1,
@@ -60,9 +62,10 @@ export const DEFAULT_CONFIG: OrbitalConfig = {
   paused: false,
   quality: 1,
   fontFamily: '',
-  fontWeight: 600,
+  fontWeight: 700,
   fontSize: null,
   letterSpacing: 0,
+  uppercase: true,
   ringCopies: 0,
   ringText: [],
   lineHeight: 1,
@@ -148,6 +151,9 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
    */
   private sprites = new Map<string, { canvas: HTMLCanvasElement; w: number; h: number; px: number }>()
   private family = 'system-ui, sans-serif'
+  /** Advances per character in em, measured once per font — the layout places glyphs with them. */
+  private emCache = new Map<string, number>()
+  private measureCanvas: HTMLCanvasElement | null = null
   private resizeObserver: ResizeObserver | null = null
   private intersectionObserver: IntersectionObserver | null = null
   private onVisibility = () => {
@@ -282,7 +288,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
         const s = this.pulses.sample(lat, lon, now, this.cfg.intensity)
         // where that spot currently sits on screen, in units of the globe radius
         const p = project(
-          transform({ x: Math.sin(lon) * rr * radius, y: yUnit * radius, z: Math.cos(lon) * rr * radius }, this.yaw, tiltRad),
+          transform({ x: Math.sin(lon) * rr * radius, y: yUnit * radius, z: Math.cos(lon) * rr * radius }, this.yaw, tiltRad, this.rollRad()),
           { radius, perspective: this.cfg.perspective, cx: radius, cy: radius },
         )
         out.push({
@@ -372,11 +378,35 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     }
   }
 
+  /**
+   * Real advance width of one character in em units, measured with the same font the
+   * sprites are baked from. Cached per (character, font signature).
+   */
+  private emFor(ch: string): number {
+    const key = `${this.cfg.condense.toFixed(2)}|${ch}`
+    const hit = this.emCache.get(key)
+    if (hit != null) return hit
+    let em = 0.62
+    try {
+      if (typeof document !== 'undefined') {
+        if (!this.measureCanvas) this.measureCanvas = document.createElement('canvas')
+        const c = this.measureCanvas.getContext('2d')
+        if (c) {
+          c.font = `${this.cfg.fontWeight} 100px ${this.family}`
+          em = Math.max(0.05, (c.measureText(ch).width / 100) * this.cfg.condense)
+        }
+      }
+    } catch { /* headless / no canvas: keep the fallback */ }
+    this.emCache.set(key, em)
+    return em
+  }
+
   private refreshField(rebuild: boolean): void {
     const cfg = this.effCfg()
     const sig = signatureOf(this.cfg) + '@' + Math.round(this.radius()) + '#' + this.density.toFixed(2)
     if (!rebuild && sig === this.fieldSignature) return
-    this.field = buildField(cfg, this.radius())
+    this.family = this.fontStack()
+    this.field = buildField(cfg, this.radius(), ch => this.emFor(ch))
     this.fieldSignature = sig
     if (this.ringPhase.length !== this.field.rings.length) {
       this.ringPhase = this.field.rings.map((_, i) => (i * 0.78) % (Math.PI * 2))
@@ -390,6 +420,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
    */
   refreshFonts(): void {
     this.sprites.clear()
+    this.emCache.clear()
     this.family = this.fontStack()
     if (!this.running) this.renderOnce()
     else this.renderOnce()
@@ -564,13 +595,17 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     const viewY = ny / Math.max(1e-4, k)
     const viewZ = z
     const tiltRad = this.tiltRad()
-    // undo yaw (Y), then undo tilt (X)
+    // undo roll (Z), then yaw (Y), then tilt (X)
+    const cr = Math.cos(this.rollRad()), sr = Math.sin(this.rollRad())
+    const ux = viewX * cr + viewY * sr
+    const uy = -viewX * sr + viewY * cr
     const cyaw = Math.cos(this.yaw), syaw = Math.sin(this.yaw)
-    const x1 = viewX * cyaw - viewZ * syaw
-    const z1 = viewX * syaw + viewZ * cyaw
+    const x1 = ux * cyaw - viewZ * syaw
+    const z1 = ux * syaw + viewZ * cyaw
+    const viewYu = uy
     const ct = Math.cos(tiltRad), st = Math.sin(tiltRad)
-    const y0 = viewY * ct + z1 * st
-    const z0 = -viewY * st + z1 * ct
+    const y0 = viewYu * ct + z1 * st
+    const z0 = -viewYu * st + z1 * ct
     const x0 = x1
     return {
       latitude: clamp(Math.asin(clamp(y0, -1, 1)) / (Math.PI / 2), -1, 1),
@@ -588,6 +623,10 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
   /** Current tilt in radians: the configured lean plus any live drag offset. */
   private tiltRad(): number {
     return ((this.cfg.tilt * Math.PI) / 180) + this.tiltOffset
+  }
+
+  private rollRad(): number {
+    return (this.cfg.roll * Math.PI) / 180
   }
 
   private radius(): number {
@@ -760,7 +799,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
       const gx = Math.sin(theta) * ringRadius
       const gz = Math.cos(theta) * ringRadius
       // globe space is unit-length — scale to pixels before projecting
-      const rotated = transform({ x: gx * radius, y: yUnit * radius, z: gz * radius }, this.yaw, tiltRad)
+      const rotated = transform({ x: gx * radius, y: yUnit * radius, z: gz * radius }, this.yaw, tiltRad, this.rollRad())
       const p = project(rotated, {
         radius,
         perspective: this.cfg.perspective,
@@ -774,7 +813,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
       const gxT = Math.sin(theta + dTheta) * ringRadius
       const gzT = Math.cos(theta + dTheta) * ringRadius
       const pT = project(
-        transform({ x: gxT * radius, y: yUnit * radius, z: gzT * radius }, this.yaw, tiltRad),
+        transform({ x: gxT * radius, y: yUnit * radius, z: gzT * radius }, this.yaw, tiltRad, this.rollRad()),
         { radius, perspective: this.cfg.perspective, cx, cy },
       )
       // lighting: one soft key light from the upper left, like the reference globe.
@@ -793,7 +832,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
       // bright top and a grey bottom out of it.
       const lightStrength = clamp((radius - 38) / 70, 0.25, 1) * 0.3
       const frontLit = 1 - (1 - lit) * lightStrength
-      let alpha = p.front ? 0.82 + 0.18 * frontLit : this.cfg.backOpacity * (0.72 + 0.28 * depthT)
+      let alpha = p.front ? 0.98 + 0.02 * frontLit : this.cfg.backOpacity * (0.72 + 0.28 * depthT)
 
       // Facing: how squarely a letter looks at the viewer. Letters at the silhouette are
       // seen edge-on, so they dim and squeeze horizontally instead of stacking into a
@@ -801,11 +840,11 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
       const facing = clamp(nz, 0, 1)
       let squash = 1
       if (p.front) {
-        squash = 0.30 + 0.70 * Math.pow(facing, 0.5)
+        squash = 0.44 + 0.56 * Math.pow(facing, 0.45)
         // edge-on letters fade as well as squeeze, so the silhouette ends in a soft band
-        alpha *= 0.42 + 0.58 * Math.pow(facing, 0.5)
+        alpha *= Math.pow(facing, 0.9)
         // a glyph that is edge-on to the point of being a hair is pure noise: drop it
-        if (facing < 0.1 || squash < 0.34) continue
+        if (facing < 0.18 || squash < 0.44) continue
       }
 
       // silhouette rim: letters near the edge pick up tint
@@ -850,18 +889,31 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
       // Mostly squeeze the width, and trim a little height too: a full-height glyph at the
       // silhouette is rotated almost 90°, so its body pokes out past the circle and turns the
       // rim into a fringe. A mild height taper keeps every letter inside the sphere.
-      const shrink = 0.84 + 0.16 * Math.pow(facing, 0.6)
+      const shrink = 0.68 + 0.32 * Math.pow(facing, 0.45)
       // Depth grows a letter only weakly (^0.35). A linear `p.scale` blew the equator up to
       // twice the size of the polar rows, which reads as "text floating in front of a ball"
       // instead of "text wrapped around it" — the reference keeps one near-uniform type size.
-      const depthSize = Math.pow(clamp(p.scale, 0.4, 2.2), 0.35)
+      // Never *grow* a letter beyond the size the layout reserved for it: a depth factor
+      // above 1 pushed the front rows wider than their advance and the phrase ran into
+      // itself ("MAMAMAMAD"). The far hemisphere still shrinks, which is all the depth cue
+      // a text globe needs.
+      const depthSize = Math.min(1, Math.pow(clamp(p.scale, 0.4, 2.2), 0.5))
       const drawSize = Math.max(MIN_FONT_PX, g.fontSize * radius * depthSize * (p.front ? shrink : 0.88))
       const sprite = this.spriteFor(g.char, ink, drawSize * s)
       if (!sprite) continue
       const kScale = drawSize / sprite.px
       const dw = sprite.w * kScale * squash
       const dh = sprite.h * kScale
-      const ang = Math.atan2(pT.sy - p.sy, pT.sx - p.sx)
+      // Tangent-angle stability: at the silhouette the projected tangent collapses to a
+      // point, so `atan2` flips wildly and produces the jagged white fringe. Clamp the
+      // deviation from the globe's roll angle to ±55° and let the edge fade finish it.
+      let ang = Math.atan2(pT.sy - p.sy, pT.sx - p.sx)
+      const roll = this.rollRad()
+      let dev = ang - roll
+      while (dev > Math.PI) dev -= Math.PI * 2
+      while (dev < -Math.PI) dev += Math.PI * 2
+      dev = clamp(dev, -0.96, 0.96)
+      ang = roll + dev
       const ca = Math.cos(ang) * s
       const sa = Math.sin(ang) * s
       // translate to the glyph, rotate onto the tangent, then draw centred
@@ -922,7 +974,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     const need = Math.max(1, devicePx) * 1.06
     const px = BUCKETS.find(b => b >= need) ?? BUCKETS[BUCKETS.length - 1]
     const inkKey = ((ink.r >> 5) << 6) | ((ink.g >> 5) << 3) | (ink.b >> 5)
-    const key = `${ch}|${inkKey}|${px}`
+    const key = `${ch}|${inkKey}|${px}|${this.cfg.condense.toFixed(2)}`
     const hit = this.sprites.get(key)
     if (hit) return hit
     if (typeof document === 'undefined') return null
@@ -930,7 +982,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     const octx = off.getContext('2d')
     if (!octx) return null
     octx.font = `${this.cfg.fontWeight} ${px}px ${this.family}`
-    const width = Math.max(1, Math.ceil(octx.measureText(ch).width))
+    const width = Math.max(1, Math.ceil(octx.measureText(ch).width * this.cfg.condense))
     const height = Math.max(1, Math.ceil(px * 1.3))
     off.width = width + 2
     off.height = height + 2
@@ -938,6 +990,9 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     octx.textAlign = 'center'
     octx.textBaseline = 'middle'
     octx.fillStyle = rgba(ink, 1)
+    // Condensed caps: compress the letter horizontally around its own centre, so the
+    // heavy reference typeface is reproduced without bundling a display webfont.
+    octx.setTransform(this.cfg.condense, 0, 0, 1, (off.width / 2) * (1 - this.cfg.condense), 0)
     octx.fillText(ch, off.width / 2, off.height / 2)
     const sprite = { canvas: off, w: off.width, h: off.height, px }
     this.sprites.set(key, sprite)
@@ -989,5 +1044,5 @@ function stripOptions(o: EngineOptions): Partial<OrbitalConfig> {
 }
 
 function signatureOf(cfg: OrbitalConfig): string {
-  return [cfg.text, cfg.layout, cfg.bands, cfg.glyphScale, cfg.spacing, cfg.letterSpacing, cfg.lineHeight, cfg.fontSize, (cfg.ringText || []).join('~')].join('|')
+  return [cfg.text, cfg.layout, cfg.bands, cfg.glyphScale, cfg.spacing, cfg.letterSpacing, cfg.lineHeight, cfg.fontSize, (cfg.ringText || []).join('~'), cfg.uppercase, cfg.condense, cfg.roll].join('|')
 }

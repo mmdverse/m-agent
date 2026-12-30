@@ -30,7 +30,7 @@ export interface Projected {
  * Rotate a globe-space point: first lean the axis (tilt, around X),
  * then spin the globe (yaw, around Y).
  */
-export function transform(p: Vec3, yawRad: number, tiltRad: number): Vec3 {
+export function transform(p: Vec3, yawRad: number, tiltRad: number, rollRad = 0): Vec3 {
   const cy = Math.cos(tiltRad), sy = Math.sin(tiltRad)
   // tilt around X
   const y1 = p.y * cy - p.z * sy
@@ -39,7 +39,11 @@ export function transform(p: Vec3, yawRad: number, tiltRad: number): Vec3 {
   const cyaw = Math.cos(yawRad), syaw = Math.sin(yawRad)
   const x2 = p.x * cyaw + z1 * syaw
   const z2 = -p.x * syaw + z1 * cyaw
-  return { x: x2, y: y1, z: z2 }
+  // roll around the viewing axis (Z): tilts every row of type by the same angle,
+  // like the reference globe, without tilting the circular silhouette.
+  if (!rollRad) return { x: x2, y: y1, z: z2 }
+  const cr = Math.cos(rollRad), sr = Math.sin(rollRad)
+  return { x: x2 * cr - y1 * sr, y: x2 * sr + y1 * cr, z: z2 }
 }
 
 /**
