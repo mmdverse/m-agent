@@ -58,7 +58,9 @@ def decide(
                     "priority": selected_model.priority, "is_default": selected_model.is_default,
                     "system_prompt": getattr(selected_model, "system_prompt", ""),
                 }
-        except Exception:
+        except Exception as e:
+            from app.monitoring.swallowed import note as _note
+            _note("brain.router_fn", e)
             selected_model = None
     if selected_model is None and models:
         caps = intent["requirements"]
@@ -69,7 +71,7 @@ def decide(
                 -int(bool((m.get("capabilities") or {}).get("vision")) and caps["image_input"]),
                 -int(bool((m.get("capabilities") or {}).get("reasoning")) and caps["reasoning"]),
                 -int(float((m.get("capabilities") or {}).get("refusal_rate", 1.0)) < 0.25) if intent["prefer_low_refusal"] else 0,
-                int(m.get("priority", 50)),
+                -int(m.get("priority", 50)),  # higher priority first — same semantics as the router
                 float(m.get("latency_ms") or 99999),
             ),
         )
@@ -80,7 +82,9 @@ def decide(
             extra = fallback_fn(selected_model.get("id"))
             seen = {selected_model.get("id")}
             fallback_models = [x for x in list(fallback_models) + list(extra or []) if x not in seen]
-        except Exception:
+        except Exception as e:
+            from app.monitoring.swallowed import note as _note
+            _note("brain.fallback_fn", e)
             pass
 
     # Specialist agent selection (additive, based on task type and declared responsibilities)
@@ -134,8 +138,11 @@ def decide(
         with SessionLocal() as db:
             db.add(record)
             db.commit()
-    except Exception:
-        pass  # decision record is observability only; never block a chat run
+    except Exception as e:
+        # decision record is observability only; never block a chat run — but record it
+        from app.monitoring.swallowed import note as _note
+        _note("brain.decision_persist", e)
+        pass
     decision["decision_id"] = record.id
     return decision
 

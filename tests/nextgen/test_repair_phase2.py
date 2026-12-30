@@ -121,13 +121,16 @@ def _add_provider(base_url: str, name: str = "Repair Test Provider"):
                            model_id="repair-mock", display_name="Repair Mock",
                            enabled=True, is_default=True, priority=0, capabilities={}))
         db.commit()
-    return p.id
+    return p.id, f"mdl-{name.replace(' ', '')[:8]}"
 
 
 def test_repair_channel_reads_the_database_and_returns_a_patch(channel_server):
     from app.core import config
-    _add_provider(channel_server)
-    ch = repair_model.RepairChannel(str(config.DB_PATH), timeout=10)
+    # Pin the preferred model explicitly: the session DB may hold leftover mock
+    # providers from earlier suites, and the channel must answer from THIS test's
+    # provider regardless of candidate order.
+    _prov_id, _row_id = _add_provider(channel_server, name="Repair Test Provider")
+    ch = repair_model.RepairChannel(str(config.DB_PATH), timeout=10, preferred_model_id=_row_id)
     patch = ch.propose_patch(path="src/app.py", content="def broken(:\n",
                              failure_text="SyntaxError: invalid syntax", failure_kind="syntax_error")
     assert patch and "def fixed" in patch

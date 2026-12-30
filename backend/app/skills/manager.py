@@ -18,7 +18,9 @@ def _frontmatter(text: str) -> tuple[dict, str]:
         meta = yaml.safe_load(m.group(1)) or {}
         if not isinstance(meta, dict):
             meta = {}
-    except Exception:
+    except Exception as e:
+        from app.monitoring.swallowed import note as _note
+        _note("skills.frontmatter", e)
         meta = {}
     return meta, text[m.end():]
 
@@ -49,7 +51,9 @@ class SkillManager:
                 if meta_file.exists():
                     try:
                         meta = json.loads(meta_file.read_text(encoding="utf-8"))
-                    except Exception:
+                    except Exception as e:
+                        from app.monitoring.swallowed import note as _note
+                        _note(f"skills.meta:{folder.name}", e)
                         meta = {}
                 merged = {**fm, **meta}
                 sid = folder.name

@@ -294,8 +294,9 @@ class InternetGateway:
                         item["url"], title=item.get("title", ""), snippet=item.get("snippet", ""),
                         engine=item.get("source", ""), query=query, run_id=run_id,
                         project_id=project_id, status="discovered"))
-                except Exception:
-                    pass
+                except Exception as e:
+                    from app.monitoring.swallowed import note as _note
+                    _note("gateway.save_result", e)
         await events.emit("search_done",
                           f"Internet search '{query[:60]}' → {len(dedup)} results via {', '.join(used) or 'none'}",
                           run_id=run_id, tool="internet_search",

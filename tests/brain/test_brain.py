@@ -139,3 +139,21 @@ def test_autonomous_chat_with_layered_brain_prompt(client, mock_provider):
     assert plan['brain']['intent']['goal']
     assert client.get('/api/brain/decisions').json()[0]['run_id'] == run['run_id']
     assert any(s['tool_name'] == 'terminal_execute' for s in task['steps'])
+
+
+def test_brain_fallback_ranking_prefers_higher_priority():
+    """The brain's fallback ranking must agree with the router: higher priority
+    first. (Phase-6 scan found it sorted ASCENDING — the same bug class that
+    hid in repair_model.candidates.)"""
+    from app.brain.core import decide
+    models = [
+        {"id": "low", "priority": 10, "capabilities": {}, "latency_ms": 100,
+         "display_name": "low", "model_id": "low", "is_default": False},
+        {"id": "high", "priority": 90, "capabilities": {}, "latency_ms": 100,
+         "display_name": "high", "model_id": "high", "is_default": False},
+    ]
+    d = decide(message="سلام", run_id="run-prio-test", models=models,
+               agents=[], tools=[], router_fn=None, fallback_fn=None,
+               context={"compiled_request": {"artifact_type": "answer"}})
+    assert d["selected_model_id"] == "high", d["selected_model_id"]
+    assert (d["fallback_model_ids"] or [None])[0] == "low", d["fallback_model_ids"]
