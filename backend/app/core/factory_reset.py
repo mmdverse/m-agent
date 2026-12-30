@@ -201,6 +201,15 @@ def _reset_in_memory() -> list[str]:
         reset.append("eventlog")
     except Exception:
         pass
+    try:
+        # init_db() recreates empty tables but the registry only seeds at import time;
+        # without this, the still-running backend loses every system agent and the very
+        # next turn dies with "NoneType object has no attribute get" in the executor.
+        from app.agent.registry import registry as agent_registry
+        agent_registry.seed()
+        reset.append("agent_registry")
+    except Exception:
+        logger.exception("factory_reset_agent_seed_failed")
     return reset
 
 

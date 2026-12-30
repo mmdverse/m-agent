@@ -174,6 +174,9 @@ INITIAL_AGENTS = [
 ]
 
 
+INITIAL_AGENT_IDS = {row[0] for row in INITIAL_AGENTS}
+
+
 class AgentRegistry:
     def __init__(self) -> None:
         self.seed()
@@ -216,6 +219,13 @@ class AgentRegistry:
     def get(self, agent_id: str) -> dict | None:
         with SessionLocal() as db:
             a = db.get(Agent, agent_id)
+            if a is None and agent_id in INITIAL_AGENT_IDS:
+                # A factory reset (or any wiped DB) under a live process must never leave
+                # the executor without a system agent: seed() is idempotent, so re-seed
+                # once and retry before giving up.
+                self.seed()
+                db.expire_all()
+                a = db.get(Agent, agent_id)
             return self.serialize(a) if a else None
 
     def create(self, *, name: str, description: str = "", system_prompt: str = "",

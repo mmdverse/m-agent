@@ -258,11 +258,27 @@ def _compact_evidence(prior_results: list[dict]) -> str:
     return "\n\n".join(lines)
 
 
+def agent_or_fallback(agent_id: str) -> dict:
+    """Resolve an agent from the registry, never returning None.
+
+    The registry self-heals (re-seeds system agents after a DB wipe); this last-resort
+    fallback keeps a turn alive even if that somehow fails, instead of dying with
+    'NoneType' object has no attribute 'get' in the middle of a user request.
+    """
+    agent = agent_registry.get(agent_id) or agent_registry.get("main")
+    if agent is None:
+        return {"id": agent_id, "name": "Main Agent", "system_prompt": "",
+                "available_tools": ["*"], "execution_policy": {},
+                "resource_budget": {"max_tool_calls": 8, "max_tokens": 4096},
+                "timeout": 90, "enabled": True, "is_system": True}
+    return agent
+
+
 async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
                        agent_id: str, request: str, prior_results: list[dict]) -> dict:
     started = time.perf_counter()
     tool_name = step.get("tool_name")
-    agent = agent_registry.get(agent_id) or agent_registry.get("main")
+    agent = agent_or_fallback(agent_id)
     plan_args = step.get("args") or {}
     ctx = {**ctx, "run_id": run_id, "agent_id": agent_id}
     _counters = ctx.setdefault("_counters", {"model_calls": 0, "recovery_calls": 0, "streamed": ""})
