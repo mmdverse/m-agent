@@ -233,8 +233,9 @@ class OpenAICompatibleClient:
         try:
             if self.provider_id:
                 limits.clear(self.provider_id)
-        except Exception:
-            pass
+        except Exception as e:
+            from app.monitoring.swallowed import note as _note
+            _note("provider_client.clear_limit", e)
 
     @staticmethod
     def _strip_think_tags(text: str) -> str:

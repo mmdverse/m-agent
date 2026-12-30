@@ -53,7 +53,9 @@ class EventBus:
         for q in targets:
             try:
                 q.put_nowait(event)
-            except Exception:
+            except Exception as e:
+                from app.monitoring.swallowed import note as _note
+                _note("events.subscriber_queue", e)
                 pass
         return event
 
@@ -86,16 +88,18 @@ class EventBus:
         if persist:
           try:
               await asyncio.to_thread(_persist_event, level, component, run_id, event["message"], event["data"])
-          except Exception:
-              pass
+          except Exception as e:
+              from app.monitoring.swallowed import note as _note
+              _note("events.persist", e)
         targets = set(self._subs.get("global", set()))
         if run_id:
             targets |= self._subs.get(run_id, set())
         for q in targets:
             try:
                 q.put_nowait(event)
-            except asyncio.QueueFull:
-                pass
+            except asyncio.QueueFull as e:
+                from app.monitoring.swallowed import note as _note
+                _note("events.queue_full", e)
         return event
 
     def emit_threadsafe(self, *args, **kwargs) -> None:
@@ -113,8 +117,9 @@ class EventBus:
                                         message=__import__("app.core.credentials", fromlist=["credentials"]).credentials.redact(args[1] if len(args) > 1 else args[0] if args else ""),
                                         data=kwargs.get("data") or {}))
                     db.commit()
-            except Exception:
-                pass
+            except Exception as e:
+                from app.monitoring.swallowed import note as _note
+                _note("events.thread_persist", e)
 
 
 def _persist_event(level: str, component: str, run_id: str | None, message: str, data: dict) -> None:

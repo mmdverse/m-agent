@@ -91,6 +91,7 @@ class ResourceMonitor:
             "healthy_models": healthy_models,
             "agents": len(agent_registry.list()),
             "provider_limits": __import__("app.providers.limits", fromlist=["status"]).status(),
+            "swallowed_errors": __import__("app.monitoring.swallowed", fromlist=["status"]).status(),
             "tools": len(tool_registry.list()),
             "mcp_servers": len(mcp.list()),
             "skills": len([s for s in skills.list() if s["enabled"]]),

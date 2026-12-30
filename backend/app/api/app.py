@@ -55,8 +55,9 @@ async def lifespan(app: FastAPI):
     try:
         from app.nextgen.workers import get_workers
         get_workers(str(config.DB_PATH)).stop()
-    except Exception:
-        pass
+    except Exception as e:
+        from app.monitoring.swallowed import note as _note
+        _note("lifespan.workers_stop", e)
     from app.internet.searxng import searxng
     searxng.stop()
     from app.mcp.client import mcp
@@ -65,8 +66,9 @@ async def lifespan(app: FastAPI):
     try:
         from app.providers.client import close_pools
         await close_pools()
-    except Exception:
-        pass
+    except Exception as e:
+        from app.monitoring.swallowed import note as _note
+        _note("lifespan.close_pools", e)
     await events.emit("system_shutdown", "m-agent shutting down gracefully", status="info", component="system")
 
 

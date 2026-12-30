@@ -39,8 +39,10 @@ def _save(state: dict[str, Any]) -> None:
         tmp = _file().with_suffix(".tmp")
         tmp.write_text(json.dumps(state, indent=1))
         os.replace(tmp, _file())
-    except Exception:
-        pass  # ledger is best-effort; never break a turn over bookkeeping
+    except Exception as e:
+        # ledger is best-effort; never break a turn over bookkeeping — but record it
+        from app.monitoring.swallowed import note as _note
+        _note("provider_limits.save", e)
 
 
 def mark_limited(provider_id: str, reason: str = "", cooldown_s: int = DEFAULT_COOLDOWN_S) -> None:
