@@ -30,17 +30,35 @@ describe('PulseField vertical wavefront', () => {
     expect(pole).toBeGreaterThan(f.sample(0, 0, T0 + late).swell)
   })
 
-  it('a tap on the top row sends the wave straight down', () => {
+  it('a tap on the top row travels down row by row', () => {
     const f = new PulseField()
-    f.add(1, T0, { strength: 1, duration: 2200 })
-    const mid = 2200 * TRAVEL_FRACTION * 0.5
-    const top = f.sample(1, 0, T0 + mid).swell
-    const equator = f.sample(0, 0, T0 + mid).swell
-    const bottom = f.sample(-1, 0, T0 + mid).swell
-    expect(top).toBeGreaterThan(0)
-    // the front has moved down: the equator reacts, the bottom has not been reached yet
-    expect(equator).toBeGreaterThan(0)
-    expect(bottom).toBeLessThan(equator)
+    const duration = 2200
+    f.add(1, T0, { strength: 1, duration })
+    const travel = duration * TRAVEL_FRACTION
+    // halfway: the crest is on the equator — the bottom row is still quiet
+    const equatorMid = f.sample(0, 0, T0 + travel * 0.5).swell
+    const bottomMid = f.sample(-1, 0, T0 + travel * 0.5).swell
+    expect(equatorMid).toBeGreaterThan(0.02)
+    expect(bottomMid).toBeLessThan(equatorMid * 0.3)
+    // later the same crest has arrived at the bottom row
+    const bottomLate = f.sample(-1, 0, T0 + travel * 0.95).swell
+    expect(bottomLate).toBeGreaterThan(bottomMid * 5)
+    expect(bottomLate).toBeGreaterThan(0.004)
+  })
+
+  it('lifts rows one by one: the neighbouring row stays quiet under the crest', () => {
+    const f = new PulseField()
+    const duration = 2800
+    f.add(0, T0, { strength: 1, duration })
+    const travel = duration * TRAVEL_FRACTION
+    const t = T0 + travel * 0.5
+    // the crest is at the pole; one row step away it has already fallen off
+    const pole = f.sample(1, 0, t).swell
+    const oneRowAway = f.sample(1 - (Math.PI / 12) / (Math.PI / 2), 0, t).swell
+    const originRow = f.sample(0, 0, t).swell
+    expect(pole).toBeGreaterThan(0.02)
+    expect(oneRowAway).toBeLessThan(pole * 0.5)
+    expect(originRow).toBeLessThan(oneRowAway)
   })
 
   it('a tap on a middle row reaches up and down at the same time', () => {
@@ -57,11 +75,13 @@ describe('PulseField vertical wavefront', () => {
     const f = new PulseField()
     const duration = 2000
     f.add(0.25, 0, { strength: 1, duration })
-    const tMid = duration * TRAVEL_FRACTION * 0.5
-    const a = f.sample(0.25, 0, tMid)
-    const b = f.sample(0.25, Math.PI / 2, tMid)
-    const c = f.sample(0.25, Math.PI, tMid)
-    expect(a.energy).toBeGreaterThan(0)
+    const travel = duration * TRAVEL_FRACTION
+    // the moment the crest is exactly on the 0.25 row
+    const t = travel * ((0.25 * Math.PI / 2) / Math.PI)
+    const a = f.sample(0.25, 0, t)
+    const b = f.sample(0.25, Math.PI / 2, t)
+    const c = f.sample(0.25, Math.PI, t)
+    expect(a.energy).toBeGreaterThan(0.5)
     expect(a.swell).toBe(b.swell)
     expect(a.swell).toBe(c.swell)
     expect(a.energy).toBe(b.energy)
@@ -102,10 +122,11 @@ describe('PulseField vertical wavefront', () => {
   it('decays to rest after its lifetime', () => {
     const f = new PulseField()
     f.add(0, T0, { strength: 1, duration: 1000 })
-    expect(f.sample(0.05, 0.05, T0 + 300).twist).not.toBe(0)
-    expect(f.sample(0.05, 0.05, T0 + 1001).twist).toBe(0)
-    expect(f.sample(0.05, 0.05, T0 + 1001).swell).toBe(0)
-    expect(f.sample(0.05, 0.05, T0 + 1001).energy).toBe(0)
+    // alive while the crest is travelling (sample near the front), silent after
+    expect(f.sample(1, 0.05, T0 + 300).twist).not.toBe(0)
+    expect(f.sample(1, 0.05, T0 + 1001).twist).toBe(0)
+    expect(f.sample(1, 0.05, T0 + 1001).swell).toBe(0)
+    expect(f.sample(1, 0.05, T0 + 1001).energy).toBe(0)
   })
 
   it('reports energy and how many pulses contribute', () => {

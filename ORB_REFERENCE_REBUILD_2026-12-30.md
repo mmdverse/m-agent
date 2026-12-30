@@ -129,3 +129,15 @@ no console errors); `scripts/mobile-keyboard-e2e.py` `ok: true`.
 - Verification: `tsc` clean; `vitest` **87/87** (3 new latitude-spacing tests);
   `orb-wave-check` ok; `orb-round6-check` ok; `orb-agent-e2e` 9/9 ok; mobile-keyboard ok;
   screenshots `70-hero-even-spacing.png`, `71-back-hemisphere-upright.png`.
+
+## Round 7b (2026-12-30) — the wave lifts rows one by one
+
+User correction: the crest used to cover a wide band, so whole rows rose together. Now
+`WAVE_WIDTH 0.6 → 0.16` rad (~half a row step): the crest lifts **one row** (at most two
+adjacent ones at a row boundary), hands the lift to the next row as it travels, and a close
+trailing glow (halo centre 0.55 → 0.35 rad behind the crest, spread 2.1 → 2.8) keeps the
+motion continuous instead of a lonely point hopping. Verified: `crest_rows_early/late = 2`
+(sampled at 0.2 steps — at most one/two adjacent rows carry energy), `lit_row_spread 0.0`
+(a row still moves as one band along its longitude). Pulse tests 17/17 (two new: sequential
+travel down rows, neighbouring-row falloff), `orb-wave-check` ok with a new
+`crest_lifts_one_row_at_a_time` assertion; app e2e 9/9, round6 checks, build clean.

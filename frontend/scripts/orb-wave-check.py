@@ -41,6 +41,15 @@ def rows_energy(raw: list[dict]) -> dict[float, float]:
     return {k: sum(v) / len(v) for k, v in sorted(rows.items())}
 
 
+def crest_width_rows(raw: list[dict]) -> int:
+    """How many sampled rows carry real energy (>0.5) at once — the sequential wave
+    lifts one row (at most two adjacent) instead of a wide band all together."""
+    rows: dict[float, list[float]] = {}
+    for r in raw:
+        rows.setdefault(round(r["lat"], 2), []).append(r["energy"])
+    return sum(1 for v in rows.values() if max(v) > 0.5)
+
+
 def lit_row_spread(raw: list[dict]) -> float:
     """Max energy spread *inside* any lit row — ~0 when the whole row moves together."""
     rows: dict[float, list[float]] = {}
@@ -90,6 +99,8 @@ def main() -> int:
         out["wave"] = {
             "early": early_rows, "late": late_rows, "rest": rest_rows,
             "lit_row_spread": round(lit_row_spread(late_raw), 3),
+            "crest_rows_early": crest_width_rows(early_raw),
+            "crest_rows_late": crest_width_rows(late_raw),
         }
         page.screenshot(path=str(OUT / "40-wave-still.png"), clip=box)
         browser.close()
@@ -108,6 +119,8 @@ def main() -> int:
         "row_band_whole_rows_react": out["wave"]["lit_row_spread"] < 0.08,
         "wave_leaves_the_origin_row": late_rows[origin] < early_rows[origin] - 0.15
             and peak_early != peak_late and max(late_rows.values()) > 0.1,
+        "crest_lifts_one_row_at_a_time": out["wave"]["crest_rows_early"] <= 2
+            and out["wave"]["crest_rows_late"] <= 2,
         "wave_decays_to_rest": max(rest_rows.values()) < 0.05,
     }
     out["checks"] = checks

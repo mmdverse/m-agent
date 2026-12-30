@@ -30,8 +30,9 @@ export const TWIST_GAIN = 0.08
 export const MAX_TWIST = 0.48
 /** How far a wave lifts a row off the surface (globe units) at its crest. */
 export const SWELL_GAIN = 0.085
-/** Angular width of the wavefront band, in radians of latitude. */
-export const WAVE_WIDTH = 0.6
+/** Angular width of the wavefront crest, in radians of latitude — about half a row step,
+ * so the crest covers a single row and hands the lift to the next one as it travels. */
+export const WAVE_WIDTH = 0.16
 
 export interface PulseSample {
   /** Angular offset applied to the ring's text (radians). */
@@ -125,7 +126,9 @@ export class PulseField {
       const front = Math.PI * clamp(age / travel, 0, 1)
       // A crisp crest with a soft trailing halo: reads as one travelling ripple, not noise.
       const crest = Math.exp(-Math.pow((d - front) / WAVE_WIDTH, 2))
-      const halo = 0.30 * Math.exp(-Math.pow((d - front + 0.55) / (WAVE_WIDTH * 2.1), 2))
+      // A close trailing glow (≈2 rows behind the crest) keeps the lift continuous
+      // from row to row instead of a lonely point hopping across the globe.
+      const halo = 0.30 * Math.exp(-Math.pow((d - front + 0.35) / (WAVE_WIDTH * 2.8), 2))
       const band = crest + halo
       // the wave loses energy as it spreads over more rows and ages
       const spread = 1 / (1 + d * 0.55)
