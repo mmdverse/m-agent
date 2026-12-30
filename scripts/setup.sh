@@ -67,4 +67,7 @@ if [[ -f "$ROOT/frontend/package.json" ]] && command -v npm >/dev/null 2>&1; the
     (cd "$ROOT/frontend" && npm run build)
   fi
 fi
-echo "◆ Setup complete. Run: ./scripts/start.sh"
+# Global `agent` command (idempotent; never fatal during setup)
+"$ROOT/scripts/install-agent.sh" || echo "  (skipped: could not install agent command)"
+
+echo "◆ Setup complete. Run: ./scripts/start.sh   —   or simply:  agent"

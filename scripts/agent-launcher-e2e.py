@@ -28,6 +28,7 @@ if VENV_PY.exists():
 
 SHOT_DIR = Path("/tmp/agent-e2e-records")
 RESULTS: list[tuple[str, bool, str]] = []
+LOCAL_BIN = str(Path.home() / ".local" / "bin")
 
 
 def check(name: str, ok: bool, detail: str = "") -> None:
@@ -37,8 +38,8 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 
 def run_agent(args: list[str], env_extra: dict, timeout: float = 120,
               cwd: str = "/home/user") -> subprocess.CompletedProcess:
-    env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/home/user",
-           "TERM": "dumb"}
+    env = {"PATH": f"/usr/local/bin:{LOCAL_BIN}:/usr/bin:/bin",
+           "HOME": "/home/user", "TERM": "dumb"}
     env.update(env_extra)
     return subprocess.run([AGENT] + args, env=env, capture_output=True,
                           text=True, timeout=timeout, cwd=cwd)
@@ -97,7 +98,23 @@ def backend_alive() -> tuple[bool, int, int]:
 def main() -> int:
     import shutil
     print("m-agent launcher e2e —", time.strftime("%Y-%m-%d %H:%M:%S"))
-    assert shutil.which("agent"), "global `agent` command not on PATH (install symlink)"
+
+    # 0 ── installer (the bridge that makes `agent` resolvable) ---------------
+    inst = subprocess.run([str(ROOT / "scripts" / "install-agent.sh")],
+                          capture_output=True, text=True, timeout=60,
+                          env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                               "HOME": str(Path.home())})
+    check("installer exits 0", inst.returncode == 0, inst.stderr[-150:])
+    check("installer reports link", "installed:" in inst.stdout)
+    check("installer is idempotent (double-run)",
+          subprocess.run([str(ROOT / "scripts" / "install-agent.sh")],
+                         capture_output=True, timeout=60,
+                         env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                              "HOME": str(Path.home())}).returncode == 0)
+    env_probe = dict(os.environ)
+    env_probe["PATH"] = f"/usr/local/bin:{LOCAL_BIN}:/usr/bin:/bin"
+    assert shutil.which("agent", path=env_probe["PATH"]), (
+        "global `agent` command not on PATH after installer")
     stop_all()
     SHOT_DIR.mkdir(parents=True, exist_ok=True)
 

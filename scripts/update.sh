@@ -38,6 +38,9 @@ else
   echo "  No dependency changes; keeping existing .venv and data."
 fi
 
+# re-ensure the global `agent` command after updates
+"$ROOT/scripts/install-agent.sh" >/dev/null 2>&1 || true
+
 echo "◆ Restarting m-agent"
 ./scripts/restart.sh
 ./scripts/status.sh || true

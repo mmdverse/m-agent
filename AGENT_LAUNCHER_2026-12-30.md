@@ -10,9 +10,17 @@ agent            # full cinematic boot → M-AGENT ONLINE → live dashboard
 agent status     # one-shot, no animations: real service status
 ```
 
-On Termux the first run symlinks itself into `$PREFIX/bin/agent`, making the command
-global. The shim (`scripts/agent`) resolves the repo through the symlink, prefers
+Global install is done by `scripts/install-agent.sh` (idempotent): it symlinks the
+shim into `$PREFIX/bin/agent` on Termux (`/usr/local/bin` as root,
+`~/.local/bin` otherwise) and verifies the command resolves. `scripts/setup.sh` and
+`scripts/update.sh` both run it automatically. The shim additionally self-links when
+it runs under Termux. It resolves the repo through the symlink, prefers
 `.venv/bin/python`, and installs Rich (`MIT, free`) on first run if missing.
+
+First-time setup on a device:
+
+    cd ~/m-agent && git pull && ./scripts/install-agent.sh
+    agent          # new shell if the current one can't see it yet (hash -r)
 
 ## Boot sequence (9 stages, each with its own design)
 
@@ -43,7 +51,7 @@ animations are visual only.
 
 ## QA / real-environment tests
 
-`scripts/agent-launcher-e2e.py` — **29/29 checks** (2026-12-30): cold boot, all
+`scripts/agent-launcher-e2e.py` — **32/32 checks** (2026-12-30): cold boot, all
 stages recorded, real pid/url on dashboard, warm adopt (same pid), duplicate-launcher
 refusal, SIGINT safety (backend survives, lock released), 44/56-column layouts
 (emblem logo + stacked dashboard), `status` online/offline, path independence,
