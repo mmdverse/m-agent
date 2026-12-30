@@ -1,6 +1,6 @@
 """Real OpenAI-compatible HTTP client: chat, streaming, tool calling, discovery, testing."""
 from __future__ import annotations
-import json, time
+import asyncio, json, time
 from typing import Any, AsyncIterator
 import httpx
 
@@ -72,7 +72,8 @@ class OpenAICompatibleClient:
 
     async def chat(self, model_id: str, messages: list[dict], *, tools: list[dict] | None = None,
                    temperature: float | None = None, max_tokens: int | None = None,
-                   stream: bool = False, extra: dict | None = None) -> Any:
+                   stream: bool = False, extra: dict | None = None,
+                   _client: httpx.AsyncClient | None = None) -> Any:
         """Non-streaming chat completion with real retries and HTTP error handling."""
         url = self.base_url + self.path
         body = self._body(model_id, messages, tools=tools, temperature=temperature,
@@ -80,8 +81,11 @@ class OpenAICompatibleClient:
         last_exc: Exception | None = None
         for attempt in range(self.retries + 1):
             try:
-                async with self._client() as client:
-                    resp = await client.post(url, headers=self.headers, json=body)
+                if _client is not None:
+                    resp = await _client.post(url, headers=self.headers, json=body)
+                else:
+                    async with self._client() as client:
+                        resp = await client.post(url, headers=self.headers, json=body)
                 if resp.status_code >= 400:
                     raise self._err(resp)
                 data = resp.json()
@@ -93,10 +97,14 @@ class OpenAICompatibleClient:
                     raise
                 await __import__("asyncio").sleep(0.4 * (attempt + 1))
             except httpx.HTTPError as e:
-                last_exc = ProviderError(f"Network error: {type(e).__name__}: {e}", retryable=True)
-                if attempt == self.retries:
-                    raise last_exc
-                await __import__("asyncio").sleep(0.4 * (attempt + 1))
+                # A timeout means the upstream is slow, not transiently broken: retrying
+                # would just double the wait for the user on an already congested provider.
+                err = ProviderError(f"Network error: {type(e).__name__}: {e}",
+                                    retryable=not isinstance(e, httpx.TimeoutException))
+                last_exc = err
+                if not err.retryable or attempt == self.retries:
+                    raise err
+                await asyncio.sleep(0.4 * (attempt + 1))
         raise last_exc or ProviderError("Unknown provider failure")
 
     async def stream_chat(self, model_id: str, messages: list[dict], *, tools: list[dict] | None = None,
@@ -259,12 +267,15 @@ class OpenAICompatibleClient:
             return []
         return (choices[0].get("message") or {}).get("tool_calls") or []
 
-    async def list_models(self) -> tuple[bool, list[str], str]:
+    async def list_models(self, _client: httpx.AsyncClient | None = None) -> tuple[bool, list[str], str]:
         """GET /models discovery. Returns (supported, model_ids, error_message)."""
         url = self.base_url + "/models"
         try:
-            async with self._client() as client:
-                resp = await client.get(url, headers=self.headers)
+            if _client is not None:
+                resp = await _client.get(url, headers=self.headers)
+            else:
+                async with self._client() as client:
+                    resp = await client.get(url, headers=self.headers)
             if resp.status_code == 404:
                 return False, [], "Provider does not expose /models; manual Model ID entry is available"
             if resp.status_code >= 400:
@@ -279,13 +290,24 @@ class OpenAICompatibleClient:
         except httpx.HTTPError as e:
             return False, [], f"Model discovery failed: {type(e).__name__}: {e}"
 
+    async def _test_chat(self, client: httpx.AsyncClient, model_id: str) -> Any:
+        return await self.chat(model_id, [{"role": "user", "content": "Reply with exactly: ok"}],
+                               max_tokens=16, temperature=0, stream=False, _client=client)
+
     async def test_connection(self, model_id: str) -> dict:
         """Real test: reachability + auth + model availability + actual model response."""
         t0 = time.perf_counter()
         result = {"reachable": False, "authenticated": False, "model_available": False,
                   "model_responded": False, "latency_ms": 0.0, "models_discovery": False,
                   "discovered_models": [], "error": "", "sample": ""}
-        discovery_ok, discovered, discovery_err = await self.list_models()
+        # One TCP/TLS connection and two concurrent requests: on slow providers the test
+        # costs max(models, chat) instead of models + chat + a second handshake.
+        async with self._client() as client:
+            (discovery_ok, discovered, discovery_err), reply_or_err = await asyncio.gather(
+                self.list_models(_client=client),
+                self._test_chat(client, model_id),
+                return_exceptions=True,
+            )
         result["models_discovery"] = discovery_ok
         result["discovered_models"] = discovered[:100]
         result["reachable"] = discovery_ok or ("404" not in discovery_err and bool(discovery_err) and "Network error" not in discovery_err and "ConnectError" not in discovery_err)
@@ -295,8 +317,9 @@ class OpenAICompatibleClient:
             if discovered and model_id not in discovered:
                 result["error"] = f"Model '{model_id}' was not found in provider's /models list"
         try:
-            reply = await self.chat(model_id, [{"role": "user", "content": "Reply with exactly: ok"}],
-                                    max_tokens=16, temperature=0, stream=False)
+            reply = reply_or_err
+            if isinstance(reply, BaseException):
+                raise reply
             content = (reply.get("content") or "").strip()
             result["model_responded"] = True
             result["authenticated"] = True

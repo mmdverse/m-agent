@@ -16,6 +16,8 @@ export const ProvidersPage: React.FC = () => {
   const [modelForm, setModelForm] = useState({ model_id: '', display_name: '' })
   const [testResult, setTestResult] = useState<any>(null)
   const [busy, setBusy] = useState(false)
+  const [testingId, setTestingId] = useState<string | null>(null)
+  const [testElapsed, setTestElapsed] = useState(0)
 
   const load = () => get('/providers').then(r => setProviders(r.providers || [])).catch(e => toast(e.message, 'err'))
   React.useEffect(() => { load() }, [])
@@ -29,10 +31,15 @@ export const ProvidersPage: React.FC = () => {
     } catch (e: any) { toast(e.message, 'err') } finally { setBusy(false) }
   }
   const testProvider = async (p: Provider) => {
-    setBusy(true); setTestResult(null)
+    setBusy(true); setTestResult(null); setTestingId(p.id); setTestElapsed(0)
+    const start = Date.now()
+    const tick = window.setInterval(() => setTestElapsed(Math.floor((Date.now() - start) / 1000)), 250)
     try { const r = await post(`/providers/${p.id}/test`); setTestResult(r);
-      toast(r.healthy ? (lang === 'fa' ? 'اتصال و پاسخ مدل تأیید شد' : 'Connection & model response verified') : (r.error || 'Test failed'), r.healthy ? 'ok' : 'err'); load()
-    } catch (e: any) { toast(e.message, 'err') } finally { setBusy(false) }
+      const label = lang === 'fa' ? 'اتصال و پاسخ مدل تأیید شد' : 'Connection & model response verified'
+      toast(r.healthy ? `${label} · ${Math.round(r.latency_ms || 0)} ms` : (r.error || 'Test failed'), r.healthy ? 'ok' : 'err'); load()
+    } catch (e: any) { toast(e.message, 'err') } finally {
+      window.clearInterval(tick); setTestingId(null); setBusy(false)
+    }
   }
   const fetchModels = async (p: Provider) => {
     try {
@@ -88,7 +95,11 @@ export const ProvidersPage: React.FC = () => {
         </div>
         <div className="flex flex-wrap gap-2 pt-1">
           <Btn size="sm" onClick={() => setAddModelFor(p.id)}><Plus size={13}/>{tr('addModel')}</Btn>
-          <Btn size="sm" onClick={() => testProvider(p)} disabled={busy}><PlugZap size={13}/>{tr('testConnection')}</Btn>
+          <Btn size="sm" onClick={() => testProvider(p)} disabled={busy}>
+            {testingId === p.id
+              ? <><RefreshCw size={13} className="animate-spin"/>{lang === 'fa' ? 'در حال تست' : 'Testing'}… {testElapsed}s</>
+              : <><PlugZap size={13}/>{tr('testConnection')}</>}
+          </Btn>
           <Btn size="sm" variant="ghost" onClick={() => patch(`/providers/${p.id}`, { enabled: !p.enabled }).then(load)}>
             {p.enabled ? tr('disable') : tr('enable')}</Btn>
         </div>
