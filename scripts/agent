@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# `agent` — the one-command entry point for M-AGENT.
+#
+# Works from any directory; resolves the repo from this script's real path
+# (even through the Termux $PREFIX/bin symlink), picks the venv python when
+# present, and makes sure Rich is available before handing over to the
+# cinematic launcher (scripts/agent.py).
+set -euo pipefail
+
+SRC="${BASH_SOURCE[0]:-$0}"
+if command -v readlink >/dev/null 2>&1; then
+  RESOLVED="$(readlink -f "$SRC" 2>/dev/null || true)"
+  [[ -n "$RESOLVED" ]] && SRC="$RESOLVED"
+fi
+ROOT="$(cd "$(dirname "$SRC")/.." && pwd)"
+
+PY=""
+for cand in "$ROOT/.venv/bin/python" "$ROOT/.venv/bin/python3" python3 python; do
+  if command -v "$cand" >/dev/null 2>&1 || [[ -x "$cand" ]]; then
+    PY="$cand"
+    break
+  fi
+done
+if [[ -z "$PY" ]]; then
+  echo "agent: no python found (install python in Termux: pkg install python)" >&2
+  exit 1
+fi
+
+if ! "$PY" -c 'import rich' >/dev/null 2>&1; then
+  echo "◆ installing Rich (free/open-source, MIT) — one time…"
+  "$PY" -m pip install --quiet 'rich>=13,<16' || {
+    echo "agent: Rich is required — run: $PY -m pip install 'rich>=13,<16'" >&2
+    exit 1
+  }
+fi
+
+# Termux: make `agent` global on first run (idempotent).
+if [[ -n "${TERMUX_VERSION:-}" ]]; then
+  LINK="$PREFIX/bin/agent"
+  if [[ ! -e "$LINK" ]] && mkdir -p "$PREFIX/bin" 2>/dev/null; then
+    ln -sf "$SRC" "$LINK" 2>/dev/null || true
+  fi
+fi
+
+exec env PYTHONPATH="$ROOT/backend" "$PY" "$ROOT/scripts/agent.py" "$@"

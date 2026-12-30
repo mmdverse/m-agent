@@ -26,3 +26,6 @@ PySocks>=1.7,<2
 # cryptography, all of which need native builds on Android; see
 # scripts/install-termux-ssh.sh if SSH tools are needed.
 # m-agent uses a pure-Python /proc fallback for psutil and html.parser when lxml is missing.
+
+# m-agent launcher UI
+rich>=13,<16
