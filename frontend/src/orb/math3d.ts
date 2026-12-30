@@ -31,7 +31,7 @@ export interface Projected {
  * then spin the globe (yaw, around Y).
  */
 /** Fixed depth lean (radians) of the polar axis out of the screen plane. */
-export const AXIS_LEAN = 0.40
+export const AXIS_LEAN = 0.36
 /** Reference `tilt` is a screen-plane lean of the rows; 57° maps to a ~23° visual slope. */
 export const TILT_GAIN = 0.34
 

@@ -29,20 +29,20 @@ const App = () => {
         fontWeight={num('fontWeight', 600)}
         layout="bands"
         state={'IDLE' as OrbitalAgentState}
-        bands={num('bands', hero ? 15 : 9)}
-        glyphScale={num('glyphScale', 0.59)}
-        spacing={num('spacing', 0.8)}
-        letterSpacing={num('letterSpacing', 0.16)}
+        bands={num('bands', hero ? 13 : 9)}
+        glyphScale={num('glyphScale', hero ? 0.54 : 0.58)}
+        spacing={num('spacing', hero ? 0.82 : 0.85)}
+        letterSpacing={num('letterSpacing', 0.10)}
         colors={[qs.get('front') || '#FFFFFF', qs.get('back') || '#7C5CFF']}
         lineHeight={num('lineHeight', 1)}
-        backOpacity={num('backOpacity', 0.34)}
+        backOpacity={num('backOpacity', 0.28)}
         perspective={num('perspective', 0.3)}
-        rim={num('rim', 0.71)}
+        rim={num('rim', 0.35)}
         highlight={num('highlight', 0)}
-        tilt={num('tilt', 57)}
+        tilt={num('tilt', 55)}
         spin={num('spin', hero ? 0.035 : 0.0315)}
-        flow={num('flow', -0.25)}
-        size={num('size', 0.9)}
+        flow={num('flow', -0.20)}
+        size={num('size', 0.92)}
         autoQuality={qs.get('autoQuality') !== '0'}
         quality={num('quality', 1)}
       />

@@ -1,71 +1,58 @@
-# Orb — reference-angle rebuild, waves, RTL, chat content & entrance (2026-12-30, round 3)
+# Orb — surface-tangent glyphs + visual reference match (2026-12-30, round 4)
 
-Side-by-side (three reference angles + our hero and three rotation moments):
+Side-by-side (reference vs hero, plus three reference angles vs three rotation moments):
 `ORB_REFERENCE_COMPARISON_2026-12-30.png`.
 
-## What the three new reference screenshots revealed
+## What the user clarified
 
-The Customize panel exposed the actual reference defaults, which we adopted:
-`Bands 15 · Glyph Scale 0.59 · Spacing 0.80 · Letter Spacing 0.115em · Font Weight 600 ·
-Tilt 57 · Size 0.90 · Perspective 0.30 · Rim 0.71 · Back #7C5CFF · Back Opacity 0.34 ·
-Flow −0.25 · Spin 0.05`.
+The three angle screenshots were to study the **shape of the globe and how letters lie on it
+from different angles** — their Customize-panel numbers were *not* a config to copy. The
+previous round mistakenly adopted those numbers verbatim; this round tunes by visual
+comparison instead, and keeps the user's `mamad , just.a.dev ·` hero text.
 
-More importantly, the *geometry* was wrong in earlier rounds: our `tilt` leaned the polar
-axis toward the viewer (with yaw that produced a bullseye hole in the middle), and we had
-pasted a flat 18° `roll` on top. In `math3d.ts` the transform is now:
-spin around the globe's own polar axis (Y) → small fixed depth lean (X) → screen-plane tilt
-(Z, `tilt * 0.34`). The pole never points at the camera, so parallel rows fill the whole
-sphere and slope uniformly, matching every reference angle without any artificial roll.
+## The real cause of "letters standing on the globe"
 
-## Fixes explicitly requested
+In the reference every glyph is **painted flat onto the sphere**: its angle follows the true
+projected tangent of its latitude circle at that exact longitude, and its width is
+foreshortened by that tangent's projection onto the screen — `sqrt(1 − tz²)`. At the limb
+the tangent points away from the viewer, so the letter collapses into a sliver lying along
+the silhouette, never a full-width rotated glyph sticking up like a fence.
 
-1. **No 90° flip / no reversed back words.** Removed the `roll` hack and the raw per-glyph
-   `atan2` tangent (which degenerates at the silhouette and flips 180° on the back).
-   Each ring now has an analytic, phase-independent front-tangent angle (`ringBaseAngles`);
-   per-glyph deviation is smoothly bounded with `1.15·tanh(dev/1.15)` and mirrored on the
-   far hemisphere. Back-face glyphs use `ring.revUnits` (reversed phrase units), so words
-   on the purple hemisphere read forward instead of backwards, and a soft limb fade hides
-   the front/back hand-off.
-2. **Globe rotation 30% slower.** `spin 0.05 → 0.035` on the hero, `0.045 → 0.0315` in chat.
-3. **Persian/Arabic in the chat globe.** `tokenizeStream` keeps each RTL *word* as one unit
-   and reverses contiguous RTL runs for visual left-to-right order. Sprites are baked with
-   `ctx.direction = 'rtl'` and `fillText` on the whole word, so joining/shaping is intact
-   (`اخبار` no longer falls apart into `ر ا ب خ ا`). RTL units are trimmed 0.78× so tall
-   Persian ascenders stay inside their band. New unit tests cover this.
-4. **Richer dynamic chat content.** `composeRichPhrases` harvests the user's request, segment
-   titles/tools/bodies/payloads, backend events, reasoning headline, answer headings/bullets,
-   file names, URLs/domains, numeric metrics, model and localized status; ranks and dedupes
-   them into one short phrase per ring (15 bands), debounced with `useSteadyText`.
-5. **Redesigned waves.** `pulses.ts`: a crisp Gaussian crest with a soft trailing halo,
-   continuous shear across the impact latitude (no ±1 sign jump), lower twist/swell bounds.
-   Cleaner motion targets and a gentle birth wave on mount.
-6. **Dynamic orb entrance after keyboard close.** The live card and orb enter with staggered
-   easing (card first, then orb springing from scale 0.48 / y 20 / −6° to rest) while the
-   engine adds its own alpha + size bloom and a birth wave — no abrupt pop.
-7. **Auto-scroll with card growth.** A `ResizeObserver` on the messages column drives an rAF
-   lerp on `scrollTop` while the live card grows, so the expanding answer never pushes the
-   orb out of focus with a jump. Scrolling up cancels the follow.
+Our previous code used a rough `squash` based on surface normal `nz` and clamped the tangent
+angle with `tanh`. That left letters at 60° of rotation still at ~75% of their width, which
+is exactly the "standing on their heads" look. Now `engine.ts` computes the analytic 3D
+tangent `T = (cosθ, 0, −sinθ)` rotated by the same transform as the glyph, and:
 
-## Performance (unchanged guarantees)
+- `angle = atan2(−Tv.y, Tv.x)` (front) — genuinely continuous with the curved ring, no clamp;
+- `squash = 0.24 + 0.76 · sqrt(1 − (Tv.z/|Tv|)²)` — physical foreshortening along the letter's
+  reading direction, plus a soft limb fade for hair-thin slivers;
+- far hemisphere folds the tangent back by π, mirrors the deviation and uses `ring.revUnits`,
+  so back words stay flat, upright and forward-reading (no 180° flip or reversed letters).
 
-Sprite buckets stay bounded (12–106 canvases, constant after warm-up), `dpr` remains at full
-device resolution, and adaptive density thins rows at *constant type size* (the old
-`effCfg` multiplied `glyphScale` inversely and doubled the letters — fixed). Headless
-software Chromium at 390×844 @3×, autoQuality on: ~424–670 glyphs, `drawMs ≈ 2.7–3.1 ms`,
-`fps 29–33` (software renderer; real phones with GPU are significantly faster).
+`math3d.ts` keeps the pole out of the viewing cone (`AXIS_LEAN = 0.36`) so rings never turn
+into a bullseye with a hole, while the screen-plane tilt gives the reference's ~19° row slope.
 
-## Honest remaining differences
+## Visually tuned parameters (not copied from the panel)
 
-The reference uses a dedicated condensed display face and its own latitude spacing; we use
-the system 600-weight face with measured advances, so letter bowls and rim curvature differ
-slightly (visible in the side-by-side). The hero keeps the user's `mamad , just.a.dev ·`
-identity rather than swapping in `IDEAS IN ORBIT ·`.
+Hero: `bands 13 · glyphScale 0.54 · spacing 0.82 · letterSpacing 0.10 · tilt 55 ·
+size 0.92 · perspective 0.30 · rim 0.35 · front #FFFFFF · back #7C5CFF ·
+backOpacity 0.28 · fontWeight 600 · spin 0.035 (30% slower) · flow −0.20`.
+Chat globe: same with `bands 9 · glyphScale 0.58 · spin 0.0315`.
+Adaptive density thins rows at *constant type size*, so a slow device never gets oversized,
+overlapping letters.
+
+## Other requested work (still in place from the previous round)
+
+- Persian/Arabic words stay whole and properly shaped (`ctx.direction = 'rtl'`), with RTL word
+  order reversed for visual left-to-right reading — `اخبار` no longer splits into `ر ا ب خ ا`.
+- Chat globe phrases are distilled from the whole turn (request, tool names, files, URLs,
+  numbers, reasoning/answer headings, events, status), not just titles.
+- Waves: crisp Gaussian crest + soft trailing halo, continuous shear across the impact point.
+- After keyboard close: staggered card/orb bloom (scale, y, rotation + engine alpha/size bloom
+  and birth wave); `ResizeObserver`-driven smooth `scrollTop` follow as the answer card grows.
 
 ## Verification
 
-- `npx tsc -b` clean; `npx vitest run` **79/79** (new tests: RTL word units, rich phrase
-  extraction, transform contract, continuous ring budget).
-- `npm run build` 796.54 kB / 252.37 kB gz.
-- `scripts/orb-agent-e2e.py` `ok: true` (5/5, no console errors, `mobile_orb_box 257×257`,
-  `globe_implodes_when_the_turn_ends`).
-- `scripts/mobile-keyboard-e2e.py` `ok: true`.
+- `npx tsc -b` clean; `npx vitest run` 79/79.
+- `npm run build`, `scripts/orb-agent-e2e.py` `ok: true`, `scripts/mobile-keyboard-e2e.py` `ok: true`.
+- Sprite buckets stay bounded after warm-up; full device `dpr` retained (no blur traded for speed).

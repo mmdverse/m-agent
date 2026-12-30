@@ -122,7 +122,7 @@ export function tokenizeStream(text: string, uppercase = false): GlyphUnit[] {
 export function fontSizeFor(cfg: OrbitalConfig): number {
   if (cfg.fontSize && cfg.fontSize > 0) return cfg.fontSize / 100 // treated as % of radius
   const bandHeight = 2 / Math.max(1, cfg.bands)
-  return clamp((bandHeight * cfg.glyphScale * 1.30) / Math.max(0.2, cfg.lineHeight), 0.012, 0.24)
+  return clamp((bandHeight * cfg.glyphScale * 1.35) / Math.max(0.2, cfg.lineHeight), 0.012, 0.24)
 }
 
 /** Average advance of one glyph in globe units (Latin-ish approximation, used without a measurer). */
@@ -155,7 +155,7 @@ export function buildBands(cfg: OrbitalConfig, measure?: Measurer): GlyphField {
   for (let i = 0; i < bands; i++) {
     // Bands are spaced evenly in *screen* height (equal steps of sin φ), not in latitude,
     // so polar and equatorial rows get the same slice of the sphere.
-    const span = 0.985
+    const span = 1.0
     const latitude = Math.asin(clamp(span * (-1 + (2 * (i + 0.5)) / bands), -1, 1))
     const radius = Math.cos(latitude)
     const y = Math.sin(latitude)

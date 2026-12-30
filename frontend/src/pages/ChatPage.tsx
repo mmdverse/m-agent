@@ -405,20 +405,20 @@ export const ChatPage: React.FC = () => {
               state={orb.state}
               pulseSignal={orb.pulseSignal}
               pulseLatitude={orb.pulseLatitude}
-              bands={15}
-              glyphScale={0.59}
-              spacing={0.8}
-              letterSpacing={0.16}
+              bands={13}
+              glyphScale={0.54}
+              spacing={0.82}
+              letterSpacing={0.10}
               lineHeight={1}
               perspective={0.3}
-              rim={0.71}
+              rim={0.35}
               highlight={0}
-              backOpacity={0.34}
-              tilt={57}
+              backOpacity={0.28}
+              tilt={55}
               uppercase
-              size={0.9}
+              size={0.92}
               spin={0.035}
-              flow={-0.25}
+              flow={-0.20}
               pulseStrength={0.75}
             />
             <div className="space-y-2">
@@ -584,19 +584,19 @@ export const ChatPage: React.FC = () => {
                 pulseSignal={orb.pulseSignal}
                 pulseLatitude={orb.pulseLatitude}
                 bands={9}
-                glyphScale={0.59}
-                spacing={0.8}
-                letterSpacing={0.16}
+                glyphScale={0.58}
+                spacing={0.85}
+                letterSpacing={0.10}
                 lineHeight={1}
                 perspective={0.3}
-                rim={0.71}
+                rim={0.35}
                 highlight={0}
-                backOpacity={0.34}
-                tilt={57}
+                backOpacity={0.28}
+                tilt={55}
                 uppercase
                 spin={0.0315}
-                flow={-0.25}
-                size={0.9}
+                flow={-0.20}
+                size={0.92}
                 pulseStrength={0.7}
                 ariaLabel={statusLabel}
               />

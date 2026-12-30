@@ -43,17 +43,17 @@ export const DEFAULT_CONFIG: OrbitalConfig = {
   text: 'IDEAS IN ORBIT · ',
   layout: 'bands',
   colors: { front: '#FFFFFF', back: '#7C5CFF', highlight: '#FFFFFF' },
-  backOpacity: 0.34,
-  rim: 0.71,
+  backOpacity: 0.28,
+  rim: 0.35,
   highlight: 0,
-  bands: 15,
-  glyphScale: 0.59,
-  spacing: 0.8,
-  tilt: 57,
+  bands: 13,
+  glyphScale: 0.54,
+  spacing: 0.82,
+  tilt: 55,
   spin: 0.035,
-  flow: -0.25,
+  flow: -0.20,
   alternate: false,
-  size: 0.9,
+  size: 0.92,
   perspective: 0.3,
   interactive: true,
   brush: 1,
@@ -64,7 +64,7 @@ export const DEFAULT_CONFIG: OrbitalConfig = {
   fontFamily: '',
   fontWeight: 600,
   fontSize: null,
-  letterSpacing: 0.16,
+  letterSpacing: 0.10,
   uppercase: true,
   ringCopies: 0,
   ringText: [],
@@ -824,16 +824,19 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
         cx,
         cy,
       })
-      // Tangent at this point of the ring → the letter leans with the surface instead of
-      // standing bolt upright. This is what makes the globe read as a ball of text rather
-      // than a flat disc with rows on it.
-      const dTheta = 0.02
-      const gxT = Math.sin(theta + dTheta) * ringRadius
-      const gzT = Math.cos(theta + dTheta) * ringRadius
-      const pT = project(
-        transform({ x: gxT * radius, y: yUnit * radius, z: gzT * radius }, this.yaw, tiltRad),
-        { radius, perspective: this.cfg.perspective, cx, cy },
+      // True 3D tangent of the latitude circle at this exact longitude. A letter glued to
+      // the sphere is oriented along this tangent and foreshortened by its projection onto
+      // the screen: sqrt(1 - (tangent.z/|tangent|)²). Near the silhouette the tangent points
+      // away from the viewer, so the letter's *width* collapses into a sliver lying flat on
+      // the surface instead of standing up as a full-width rotated glyph.
+      const tv = transform(
+        { x: Math.cos(theta) * ringRadius, y: 0, z: -Math.sin(theta) * ringRadius },
+        this.yaw,
+        tiltRad,
       )
+      const tLen = Math.hypot(tv.x, tv.y, tv.z) || 1
+      const tangentProjection = Math.sqrt(Math.max(0, 1 - Math.pow(tv.z / tLen, 2)))
+      const rawAng = Math.atan2(-tv.y, tv.x)
       // lighting: one soft key light from the upper left, like the reference globe.
       const nx = rotated.x / radius, ny = rotated.y / radius, nz = rotated.z / radius
       const lit = clamp(nx * LIGHT.x + ny * LIGHT.y + nz * LIGHT.z, 0, 1)
@@ -850,8 +853,11 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
       const facing = clamp(Math.abs(nz) / Math.max(0.2, ringRadius), 0, 1)
       const edgeFade = smoothstep(0.04, 0.26, facing)
       if (edgeFade <= 0.02) continue
-      const squash = 0.20 + 0.80 * Math.pow(facing, 0.45)
-      alpha *= p.front ? (0.50 + 0.50 * facing) * edgeFade : edgeFade
+      const squash = 0.24 + 0.76 * tangentProjection
+      // Hair-thin slivers at the extreme limb read as white noise; fade them out.
+      const limbFade = smoothstep(0.08, 0.32, tangentProjection)
+      if (limbFade <= 0.02) continue
+      alpha *= (p.front ? (0.55 + 0.45 * facing) : 1) * edgeFade * limbFade
 
       // silhouette rim: letters near the edge pick up the bright rim tint (reference rim 0.71)
       const edge = edgeFactor(gx * p.scale, yUnit * p.scale, 1)
@@ -891,7 +897,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
         sy += Math.cos(now * 0.043 + k * 1.7) * 0.7 * jitter
       }
 
-      const shrink = 0.80 + 0.20 * Math.pow(facing, 0.45)
+      const shrink = 0.82 + 0.18 * facing
       // depthSize never exceeds 1: growing front letters past their reserved advance makes
       // the phrase collide with itself. The far hemisphere still shrinks for depth.
       const depthSize = Math.min(1, Math.pow(clamp(p.scale, 0.4, 2.2), 0.5))
@@ -906,11 +912,11 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
       const kScale = drawSize / sprite.px
       const dw = sprite.w * kScale * squash
       const dh = sprite.h * kScale
-      // Smoothly bounded tangent deviation: no 90°/180° flip at the silhouette or on the back.
+      // Follow the true surface tangent on the near hemisphere (no artificial clamp, so
+      // letters curve with the sphere). On the far hemisphere the tangent reverses; fold
+      // it back by π and mirror so back words stay upright and read forward.
       const baseAng = ring ? baseAngles[g.ring] : 0
-      const rawAng = Math.atan2(pT.sy - p.sy, pT.sx - p.sx)
-      let dev = wrapPi(rawAng - baseAng)
-      dev = 1.15 * Math.tanh(dev / 1.15)
+      const dev = wrapPi(rawAng - baseAng - (p.front ? 0 : Math.PI))
       const ang = baseAng + (p.front ? dev : -dev)
       const ca = Math.cos(ang) * s
       const sa = Math.sin(ang) * s
