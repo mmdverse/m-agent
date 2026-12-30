@@ -18,7 +18,7 @@ from app.core import config
 METRICS_FILE = config.DATA_DIR / "runtime_metrics.json"
 LATENCY_FILE = config.DATA_DIR / "runtime_latency.json"
 KEYS = ("askRate", "refusalRate", "stubRate", "formatViolationRate", "legalityHedgeRate")
-STAGES = ("resolve", "compile", "plan", "probe", "first_token", "total")
+STAGES = ("resolve", "compile", "plan", "probe", "first_token", "checkpoint_gap", "total")
 
 # Local decision-stage budget only. 0 = unlimited (default): real providers can be
 # slow, so no artificial per-turn cutoff may ever interrupt an in-flight model call.

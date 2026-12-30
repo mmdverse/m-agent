@@ -1,10 +1,53 @@
 """Real OpenAI-compatible HTTP client: chat, streaming, tool calling, discovery, testing."""
 from __future__ import annotations
-import asyncio, json, time
+import asyncio, json, threading, time
 from typing import Any, AsyncIterator
 import httpx
 
 from app.core.config import redact_secrets
+
+# --- Connection pool (A1') -------------------------------------------------
+# Like keeping a friend's phone number and leaving the line open, instead of
+# looking up their house and ringing the doorbell for every single sentence.
+# One long-lived httpx.AsyncClient per (base_url, api_key), reused across all
+# requests; TLS handshakes happen once per connection, not once per call.
+# The pool is per event loop: TestClient/uvicorn run different loops, and an
+# httpx client must not hop loops. A dead loop's client is simply dropped.
+_POOLS: dict[tuple[str, str], tuple[asyncio.AbstractEventLoop, httpx.AsyncClient]] = {}
+_POOL_LOCK = threading.Lock()
+
+# --- Liveness timeouts (A1'') ----------------------------------------------
+# connect: only the moment of dialing — 5s. A dead provider fails FAST and the
+# retry/fallback machinery takes over.
+CONNECT_TIMEOUT_S = 5.0
+# stream read: the MAXIMUM GAP BETWEEN TWO CHUNKS, not a total-duration cap.
+# A half-hour answer that keeps streaming tokens is never interrupted; only
+# absolute silence (no byte for 90s) is treated as a dead stream.
+STREAM_IDLE_TIMEOUT_S = 90.0
+
+
+def _get_pool(base_url: str, api_key: str, timeout: httpx.Timeout) -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    key = (base_url, api_key)
+    entry = _POOLS.get(key)
+    if entry is not None and entry[0] is loop and not entry[1].is_closed:
+        return entry[1]
+    client = httpx.AsyncClient(timeout=timeout, follow_redirects=True)
+    with _POOL_LOCK:
+        _POOLS[key] = (loop, client)
+    return client
+
+
+async def close_pools() -> None:
+    """Close every pooled connection (used on graceful shutdown)."""
+    with _POOL_LOCK:
+        entries = list(_POOLS.values())
+        _POOLS.clear()
+    for _loop, client in entries:
+        try:
+            await client.aclose()
+        except Exception:
+            pass
 
 
 class ProviderError(Exception):
@@ -27,6 +70,17 @@ class OpenAICompatibleClient:
             self.path = "/" + self.path
         _t = adv.get("timeout", timeout)
         self.timeout = float(_t) if _t and float(_t) > 0 else None  # None = unlimited
+        # Liveness philosophy: the ONLY hard timeout is the dial (connect). A read
+        # timeout on a NON-STREAMING call would cap the model's total thinking time,
+        # which contradicts "the system should grow, not be moderated" — so it stays
+        # None unless the user explicitly set one. Streaming uses an IDLE timeout:
+        # the max silence between two chunks, never a cap on the whole answer.
+        self.connect_timeout = float(adv.get("connect_timeout", 0) or 0) or CONNECT_TIMEOUT_S
+        self.stream_idle_timeout = float(adv.get("stream_idle_timeout", 0) or 0) or STREAM_IDLE_TIMEOUT_S
+        self._nonstream_timeout = httpx.Timeout(connect=self.connect_timeout, read=self.timeout,
+                                                write=None, pool=None)
+        self._stream_timeout = httpx.Timeout(connect=self.connect_timeout, read=self.stream_idle_timeout,
+                                             write=None, pool=None)
         self.retries = max(0, min(3, int(adv.get("retry_count", 1))))
         self.headers = {"Content-Type": "application/json"}
         if api_key:
@@ -40,7 +94,8 @@ class OpenAICompatibleClient:
         self.extra_body = compat.get("extra_body") if isinstance(compat, dict) else None
 
     def _client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(timeout=self.timeout, follow_redirects=True)
+        """Long-lived pooled client (never closed by callers; shared per URL+key)."""
+        return _get_pool(self.base_url, self.api_key, self._nonstream_timeout)
 
     @staticmethod
     def _err(resp: httpx.Response) -> ProviderError:
@@ -87,8 +142,7 @@ class OpenAICompatibleClient:
                 if _client is not None:
                     resp = await _client.post(url, headers=self.headers, json=body)
                 else:
-                    async with self._client() as client:
-                        resp = await client.post(url, headers=self.headers, json=body)
+                    resp = await self._client().post(url, headers=self.headers, json=body)
                 if resp.status_code >= 400:
                     raise self._err(resp)
                 data = resp.json()
@@ -127,12 +181,15 @@ class OpenAICompatibleClient:
                 # first token is emitted the moment it arrives. A plain `client.post`
                 # downloads the entire SSE body before returning, which turned "streaming"
                 # into one big dump at the end and left nothing to preserve on cancel.
+                # The read timeout here is an IDLE guard: max gap between two chunks —
+                # a long answer that keeps streaming is never cut off.
                 resp = await client.send(client.build_request(
-                    "POST", url, headers=self.headers, json=body), stream=True)
+                    "POST", url, headers=self.headers, json=body,
+                    timeout=self._stream_timeout), stream=True)
                 if resp.status_code >= 400:
                     await resp.aread()  # error bodies need the content for the message
                     err = self._err(resp)
-                    await client.aclose()
+                    await resp.aclose()
                     if err.retryable and attempt < self.retries:
                         last_exc = err
                         await __import__("asyncio").sleep(0.4 * (attempt + 1))
@@ -146,20 +203,18 @@ class OpenAICompatibleClient:
                 # Provider ignored streaming flag: emit its full response as one chunk
                 await resp.aread()
                 data = resp.json()
-                await client.aclose()
+                await resp.aclose()
                 self._note_success()
                 yield {"type": "delta", "content": self._extract_content(data),
                        "tool_calls": self._extract_tool_calls(data), "usage": data.get("usage") or {}}
                 return
             except ProviderError as e:
-                await client.aclose()
                 self._note_limit(e)
                 last_exc = e
                 if not e.retryable or attempt == self.retries:
                     raise
                 await __import__("asyncio").sleep(0.4 * (attempt + 1))
             except httpx.HTTPError as e:
-                await client.aclose()
                 last_exc = ProviderError(f"Network error: {type(e).__name__}: {e}", retryable=True)
                 if attempt == self.retries:
                     raise last_exc
@@ -232,7 +287,8 @@ class OpenAICompatibleClient:
             visible += text
         return reasoning, visible, in_think
 
-    async def _stream_from_response(self, client: httpx.AsyncClient, resp: httpx.Response) -> AsyncIterator[dict]:
+    async def _stream_from_response(self, client: httpx.AsyncClient, resp: httpx.Response,
+                                    *, close_client: bool = False) -> AsyncIterator[dict]:
         tool_acc: dict[int, dict] = {}
         in_think = False
         try:
@@ -274,8 +330,13 @@ class OpenAICompatibleClient:
                 if chunk.get("usage"):
                     yield {"type": "usage", "usage": chunk["usage"]}
         finally:
+            # Only release the RESPONSE back to the pool; the pooled client stays
+            # open for the next request (no repeated TLS handshakes). Subclasses
+            # with their own per-request client (AgentRouter WAF guard) ask for
+            # it to be closed explicitly.
             await resp.aclose()
-            await client.aclose()
+            if close_client:
+                await client.aclose()
 
     @staticmethod
     def _extract_content(data: dict) -> str:
@@ -304,8 +365,7 @@ class OpenAICompatibleClient:
             if _client is not None:
                 resp = await _client.get(url, headers=self.headers)
             else:
-                async with self._client() as client:
-                    resp = await client.get(url, headers=self.headers)
+                resp = await self._client().get(url, headers=self.headers)
             if resp.status_code == 404:
                 return False, [], "Provider does not expose /models; manual Model ID entry is available"
             if resp.status_code >= 400:
@@ -330,14 +390,14 @@ class OpenAICompatibleClient:
         result = {"reachable": False, "authenticated": False, "model_available": False,
                   "model_responded": False, "latency_ms": 0.0, "models_discovery": False,
                   "discovered_models": [], "error": "", "sample": ""}
-        # One TCP/TLS connection and two concurrent requests: on slow providers the test
+        # One pooled connection and two concurrent requests: on slow providers the test
         # costs max(models, chat) instead of models + chat + a second handshake.
-        async with self._client() as client:
-            (discovery_ok, discovered, discovery_err), reply_or_err = await asyncio.gather(
-                self.list_models(_client=client),
-                self._test_chat(client, model_id),
-                return_exceptions=True,
-            )
+        client = self._client()
+        (discovery_ok, discovered, discovery_err), reply_or_err = await asyncio.gather(
+            self.list_models(_client=client),
+            self._test_chat(client, model_id),
+            return_exceptions=True,
+        )
         result["models_discovery"] = discovery_ok
         result["discovered_models"] = discovered[:100]
         result["reachable"] = discovery_ok or ("404" not in discovery_err and bool(discovery_err) and "Network error" not in discovery_err and "ConnectError" not in discovery_err)

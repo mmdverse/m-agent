@@ -379,13 +379,23 @@ class Orchestrator:
             ctx["_pending"] = pending
             ctx["_planner_db"] = str(config.DB_PATH)
 
+            _last_checkpoint = time.perf_counter()
+
             async def run_one(s: dict) -> None:
+                nonlocal _last_checkpoint
                 async with sem:
                     if run_id in self._cancel_flags:
                         raise asyncio.CancelledError()
                     await self._execute_and_persist(s, selection, run_id=run_id, req=req,
                                                     results=results, ctx=ctx)
                     pending.pop(s["id"], None)
+                    # A1‴ liveness WITHOUT any wall-clock kill: each completed step is
+                    # a checkpoint; the SILENCE BETWEEN checkpoints is recorded as a
+                    # metric (warning only) — a long thinking step is legitimate and
+                    # is never interrupted because of it.
+                    _gap = (time.perf_counter() - _last_checkpoint) * 1000.0
+                    _last_checkpoint = time.perf_counter()
+                    uer_metrics.record_stage("checkpoint_gap", _gap)
 
             while pending:
                 ready = [s for s in pending.values()

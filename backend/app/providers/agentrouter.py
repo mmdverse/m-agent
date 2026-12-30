@@ -204,7 +204,7 @@ class AgentRouterClient(OpenAICompatibleClient):
                         continue
                     raise err
                 if "text/event-stream" in resp.headers.get("content-type", "").lower():
-                    async for chunk in self._stream_from_response(client, resp):
+                    async for chunk in self._stream_from_response(client, resp, close_client=True):
                         yield chunk
                     return
                 data = resp.json()

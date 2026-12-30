@@ -62,6 +62,11 @@ async def lifespan(app: FastAPI):
     from app.mcp.client import mcp
     for sid in list(mcp._actors.keys()):
         await mcp.disconnect(sid)
+    try:
+        from app.providers.client import close_pools
+        await close_pools()
+    except Exception:
+        pass
     await events.emit("system_shutdown", "m-agent shutting down gracefully", status="info", component="system")
 
 
