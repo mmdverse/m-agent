@@ -48,3 +48,5 @@ gh_config.py
 frontend/public/fonts/spuntino-preview.png
 frontend/dist/fonts/spuntino-preview.png
 data/*.pid
+data/provider_limits.json
+data/provider_limits.json.tmp

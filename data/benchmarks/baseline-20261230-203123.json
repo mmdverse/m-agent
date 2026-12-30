@@ -1,0 +1,22 @@
+{
+  "stamp": "2026-12-30T20:31:13",
+  "cold_start_s": 5.35,
+  "rss_mb_after_cold": 127.1,
+  "api_health": {
+    "p50_ms": 1.5,
+    "p95_ms": 1.8
+  },
+  "api_conversations": {
+    "p50_ms": 2.6,
+    "p95_ms": 3.2
+  },
+  "api_resources": {
+    "p50_ms": 106.7,
+    "p95_ms": 107.9
+  },
+  "messages_500_list": {
+    "p50_ms": 3.4,
+    "p95_ms": 4.1
+  },
+  "rss_mb_after_load": 128.0
+}
