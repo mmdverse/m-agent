@@ -27,6 +27,8 @@ export interface RingDef {
   dir: 1 | -1
   /** Units in visual (left-to-right) order for the far hemisphere. */
   revUnits: string[]
+  /** Units in the original stream order (used when a glyph is rotated 180° upright). */
+  fwdUnits: string[]
 }
 
 export interface GlyphDef {
@@ -121,8 +123,10 @@ export function tokenizeStream(text: string, uppercase = false): GlyphUnit[] {
  */
 export function fontSizeFor(cfg: OrbitalConfig): number {
   if (cfg.fontSize && cfg.fontSize > 0) return cfg.fontSize / 100 // treated as % of radius
-  const bandHeight = 2 / Math.max(1, cfg.bands)
-  return clamp((bandHeight * cfg.glyphScale * 1.35) / Math.max(0.2, cfg.lineHeight), 0.012, 0.24)
+  // Rows are spaced evenly in latitude, so one band is an arc of π/bands on the unit
+  // sphere — the same physical height at the equator and at the poles.
+  const bandHeight = Math.PI / Math.max(1, cfg.bands)
+  return clamp((bandHeight * cfg.glyphScale * 1.35) / Math.max(0.2, cfg.lineHeight), 0.012, 0.36)
 }
 
 /** Average advance of one glyph in globe units (Latin-ish approximation, used without a measurer). */
@@ -153,10 +157,10 @@ export function buildBands(cfg: OrbitalConfig, measure?: Measurer): GlyphField {
   const perRingBudget = Math.max(8, Math.floor(MAX_GLYPHS / bands))
 
   for (let i = 0; i < bands; i++) {
-    // Bands are spaced evenly in *screen* height (equal steps of sin φ), not in latitude,
-    // so polar and equatorial rows get the same slice of the sphere.
-    const span = 1.0
-    const latitude = Math.asin(clamp(span * (-1 + (2 * (i + 0.5)) / bands), -1, 1))
+    // Bands are spaced evenly in LATITUDE (equal arc steps along a meridian), so the gap
+    // between neighbouring rows is identical from the equator to the poles, and the last
+    // rows sit half a step from each pole — their letter height covers the caps.
+    const latitude = -Math.PI / 2 + ((i + 0.5) * Math.PI) / bands
     const radius = Math.cos(latitude)
     const y = Math.sin(latitude)
     const circumference = 2 * Math.PI * radius
@@ -164,9 +168,7 @@ export function buildBands(cfg: OrbitalConfig, measure?: Measurer): GlyphField {
       ? tokenizeStream(perRing[i % perRing.length], cfg.uppercase)
       : tokenizeStream(cfg.text, cfg.uppercase)
     const phrase = stream.length
-    // Foreshortening near the caps: a small taper keeps polar letters from poking out.
-    const capFalloff = 0.88 + 0.12 * Math.pow(Math.max(0, radius), 0.5)
-    const glyphSize = fontSize * capFalloff
+    const glyphSize = fontSize
 
     const advanceFor = (u: GlyphUnit): number => {
       const tracking = u.rtl ? 0 : cfg.letterSpacing
@@ -212,8 +214,10 @@ export function buildBands(cfg: OrbitalConfig, measure?: Measurer): GlyphField {
       count,
       dir,
       // Far side of the sphere is seen through the near one; substituting the reversed unit
-      // sequence there keeps words reading forward instead of backwards.
+      // sequence there keeps words reading forward instead of backwards. fwdUnits serves
+      // the same trick when the upright rule has rotated a glyph 180° (direction flips).
       revUnits: stream.map(u => u.text).reverse(),
+      fwdUnits: stream.map(u => u.text),
     })
     for (const p of placed) {
       glyphs.push({

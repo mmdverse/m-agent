@@ -955,30 +955,48 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     // foreshortening of the tangent quad supplies the depth cue; the swap crest pops the
     // row slightly larger as it flips.
     const drawSize = Math.max(MIN_FONT_PX, g.fontSize * radius * env.bloom * (1 + 0.12 * boost) * (g.rtl ? 0.78 : 1))
-    const unit = front ? g.char : (ring ? ring.revUnits[g.unitIndex % ring.revUnits.length] : g.char)
+
+    // ---- orientation: unit choice → sprite → exact tangent quad -----------------------
+    // The projected up-axis sign is size-independent, so decide the 180° upright rule
+    // (rows seen past the poles, or after a free pitch) before fetching the sprite.
+    const perspScale = p.scale
+    const perspK = this.cfg.perspective / radius
+    const lV0 = rotXv(transform(L, this.yaw, tiltRad), env.pc, env.ps)
+    const vy0 = perspScale * lV0.y + perspK * lV0.z * pos.y
+    const flipped = vy0 < 0
+
+    // Text unit follows the orientation: the baseline mapping (front → stream order,
+    // back → reversed sequence) keeps rows reading left-to-right; a glyph the upright
+    // rule has rotated by 180° runs the other way on screen, so it takes the opposite
+    // sequence. The hand-off sits in the limb fade, so no seam is visible.
+    let unit: string
+    if (flipped) unit = front ? (ring ? ring.fwdUnits[g.unitIndex % ring.fwdUnits.length] : g.char) : g.char
+    else unit = front ? g.char : (ring ? ring.revUnits[g.unitIndex % ring.revUnits.length] : g.char)
     const sprite = this.spriteFor(unit, ink, drawSize * s, g.rtl)
     if (!sprite) return
     const kScale = drawSize / sprite.px
     const halfW = sprite.w * kScale * 0.5
     const halfH = sprite.h * kScale * 0.5
 
-    // On the far hemisphere rotate the local frame 180° around the radial normal
-    // (−E, −L) so back words stay upright and read forward; the limb fade hides the
-    // hand-off where the tangent plane turns edge-on.
-    const flip = front ? 1 : -1
-    const ePx = { x: E.x * halfW * flip, y: E.y * halfW * flip, z: E.z * halfW * flip }
-    const lPx = { x: L.x * halfH * flip, y: L.y * halfH * flip, z: L.z * halfH * flip }
+    // Back-hemisphere glyphs mirror the frame's east axis: seen through the globe,
+    // +theta runs right-to-left on screen, so negating E makes words read left-to-right.
+    // North stays as-is; the upright rule above handles the 180° cases.
+    const readFlip = front ? 1 : -1
+    const ePx = { x: E.x * halfW * readFlip, y: E.y * halfW * readFlip, z: E.z * halfW * readFlip }
+    const lPx = { x: L.x * halfH, y: L.y * halfH, z: L.z * halfH }
     const eV = rotXv(transform(ePx, this.yaw, tiltRad), env.pc, env.ps)
     const lV = rotXv(transform(lPx, this.yaw, tiltRad), env.pc, env.ps)
     // Exact projected half-axes (analytic difference of perspective projection):
     // proj(P+v) − proj(P−v) = 2·(k·v.x + α·P.x, −(k·v.y + α·P.y)), α = persp·v.z/radius.
     // This is the *exact* tangent quad, with zero extra allocations per glyph.
-    const perspScale = p.scale
-    const perspK = this.cfg.perspective / radius
-    const ex = perspScale * eV.x + perspK * eV.z * pos.x
-    const ey = perspScale * eV.y + perspK * eV.z * pos.y
-    const vx = perspScale * lV.x + perspK * lV.z * pos.x
-    const vy = perspScale * lV.y + perspK * lV.z * pos.y
+    let ex = perspScale * eV.x + perspK * eV.z * pos.x
+    let ey = perspScale * eV.y + perspK * eV.z * pos.y
+    let vx = perspScale * lV.x + perspK * lV.z * pos.x
+    let vy = perspScale * lV.y + perspK * lV.z * pos.y
+    // A 180° rotation preserves the quad's determinant, so this never mirrors.
+    if (flipped) {
+      ex = -ex; ey = -ey; vx = -vx; vy = -vy
+    }
 
     // Affine map from sprite pixels onto the projected tangent quad. Both axes follow the
     // true surface curvature continuously — no artificial rotation, squash or stand-up.

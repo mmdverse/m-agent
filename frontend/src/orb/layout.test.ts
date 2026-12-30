@@ -88,6 +88,29 @@ describe('typography', () => {
   })
 })
 
+describe('latitude-even spacing', () => {
+  it('spaces neighbouring rings one identical latitude step apart', () => {
+    const field = buildBands(cfg({ bands: 12 }))
+    const lats = field.rings.map(r => r.latitude)
+    for (let i = 1; i < lats.length; i++) {
+      expect(lats[i] - lats[i - 1]).toBeCloseTo(Math.PI / 12, 6)
+    }
+  })
+
+  it('keeps the first and last rows half a step from the poles', () => {
+    const field = buildBands(cfg({ bands: 12 }))
+    expect(field.rings[0].latitude).toBeCloseTo(-Math.PI / 2 + Math.PI / 24, 6)
+    expect(field.rings[11].latitude).toBeCloseTo(Math.PI / 2 - Math.PI / 24, 6)
+  })
+
+  it('maps latitude01 to the normalized latitude angle (pulse/click space)', () => {
+    const field = buildBands(cfg({ bands: 12 }))
+    for (const r of field.rings) {
+      expect(r.latitude01).toBeCloseTo(r.latitude / (Math.PI / 2), 6)
+    }
+  })
+})
+
 describe('buildField', () => {
   it('switches mode with the layout', () => {
     expect(buildField(cfg({ layout: 'bands' })).layout).toBe('bands')
@@ -104,7 +127,10 @@ describe('continuous ring fill with real glyph metrics', () => {
     for (const ring of field.rings) {
       const chars = field.glyphs.filter(g => g.ring === ring.index)
       expect(chars.length).toBe(ring.count)
-      expect(chars.length).toBeGreaterThan(15)
+      // Latitude-even spacing gives polar rings a tiny circumference: only assert the
+      // dense-fill expectation on rings wide enough to carry a phrase.
+      if (ring.radius > 0.5) expect(chars.length).toBeGreaterThan(15)
+      else expect(chars.length).toBeGreaterThanOrEqual(1)
       // consecutive centre-to-centre arc steps equal the sum of adjacent half-advances
       const size = chars[0].fontSize
       let used = 0

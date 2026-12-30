@@ -107,3 +107,25 @@ no console errors); `scripts/mobile-keyboard-e2e.py` `ok: true`.
   the bar (verified gap 16 px, `65-latest-pill-floats.png`); no layout shift, no bump.
 - Checks: `orb-wave-check` ok (crest leaves the origin row), `orb-round6-check` ok (new
   `latest_pill_fully_above_composer` regression), `orb-agent-e2e` 9/9 ok, mobile-keyboard ok.
+
+## Round 7 (2026-12-30) — even row spacing, covered poles, readable back hemisphere
+
+- **Even spacing** (`layout.ts`): rows were spaced in equal steps of sin φ (screen height),
+  so latitude gaps stretched towards the poles. Now rows step **evenly in latitude**
+  (π/bands arcs along a meridian), giving identical row gaps from equator to poles and
+  placing the first/last rows half a step from the poles. `latitude01` now equals the
+  normalised latitude angle, so pulse origins and click hits stay aligned with the rows.
+- **Poles covered** (`fontSizeFor`): band height = π/bands arc; the polar capFalloff taper
+  is gone, so polar letters are the same size as equatorial ones and their height covers
+  the caps (no empty hole). App scales rebalanced: hero `glyphScale 0.62` (fontPx ≈ 28 at
+  390×844 dpr3), chat 0.52.
+- **Readable back hemisphere** (`engine.ts`): replaced the blanket 180° flip with
+  (a) east-axis negation on the far hemisphere so sprites are un-mirrored,
+  (b) a per-glyph **upright rule** chosen from the projected up-axis sign (rows past the
+  poles / after a free pitch no longer hang upside down), and
+  (c) unit selection following that rule (`fwdUnits` when flipped, `revUnits` otherwise),
+  so rows keep reading left-to-right and no per-glyph scramble appears at the seam.
+  The 180° rotation preserves the quad determinant, so mirroring is impossible.
+- Verification: `tsc` clean; `vitest` **87/87** (3 new latitude-spacing tests);
+  `orb-wave-check` ok; `orb-round6-check` ok; `orb-agent-e2e` 9/9 ok; mobile-keyboard ok;
+  screenshots `70-hero-even-spacing.png`, `71-back-hemisphere-upright.png`.

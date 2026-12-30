@@ -439,7 +439,7 @@ export const ChatPage: React.FC = () => {
               pulseSignal={orb.pulseSignal}
               pulseLatitude={orb.pulseLatitude}
               bands={11}
-              glyphScale={0.64}
+              glyphScale={0.62}
               spacing={0.82}
               letterSpacing={0.10}
               lineHeight={1}
@@ -606,7 +606,7 @@ export const ChatPage: React.FC = () => {
                 pulseSignal={orb.pulseSignal}
                 pulseLatitude={orb.pulseLatitude}
                 bands={9}
-                glyphScale={0.58}
+                glyphScale={0.52}
                 spacing={0.85}
                 letterSpacing={0.10}
                 lineHeight={1}
