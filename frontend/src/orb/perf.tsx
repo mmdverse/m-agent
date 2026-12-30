@@ -1,6 +1,6 @@
 /**
  * Single-orb perf + look harness (dev only). One globe, nothing else on the page, so fps,
- * draw time and pixels are attributable. `?size=368|184` mirrors the app's real mounts;
+ * draw time and pixels are attributable. `?box=368|184` mirrors the app's real mounts;
  * every layout knob can be overridden by query string for side-by-side look tests.
  */
 import React, { useEffect, useRef } from 'react'
@@ -26,25 +26,23 @@ const App = () => {
         text={text}
         fontFamily={qs.get('font') || undefined}
         uppercase={qs.get('upper') !== '0'}
+        fontWeight={num('fontWeight', 600)}
         layout="bands"
         state={'IDLE' as OrbitalAgentState}
-        bands={num('bands', hero ? 10 : 7)}
-        glyphScale={num('glyphScale', hero ? 1.0 : 1.0)}
-        spacing={num('spacing', 1)}
-        letterSpacing={num('letterSpacing', 0.03)}
-        colors={[qs.get('front') || '#FFFFFF', qs.get('backcol') || '#8064E8']}
+        bands={num('bands', hero ? 15 : 9)}
+        glyphScale={num('glyphScale', 0.59)}
+        spacing={num('spacing', 0.8)}
+        letterSpacing={num('letterSpacing', 0.16)}
+        colors={[qs.get('front') || '#FFFFFF', qs.get('back') || '#7C5CFF']}
         lineHeight={num('lineHeight', 1)}
-        backOpacity={num('back', 0.17)}
-        perspective={num('perspective', hero ? 0.22 : 0.24)}
-        rim={num('rim', 0)}
-        highlight={num('highlight', 0.4)}
-        tilt={num('tilt', 8)}
-        roll={num('roll', 18)}
-        condense={num('condense', 0.72)}
-        fontWeight={num('fontWeight', 700)}
-        spin={num('spin', hero ? 0.055 : 0.045)}
-        flow={num('flow', hero ? 0.34 : 0.3)}
-        size={num('size', 0.92)}
+        backOpacity={num('backOpacity', 0.34)}
+        perspective={num('perspective', 0.3)}
+        rim={num('rim', 0.71)}
+        highlight={num('highlight', 0)}
+        tilt={num('tilt', 57)}
+        spin={num('spin', hero ? 0.035 : 0.0315)}
+        flow={num('flow', -0.25)}
+        size={num('size', 0.9)}
         autoQuality={qs.get('autoQuality') !== '0'}
         quality={num('quality', 1)}
       />

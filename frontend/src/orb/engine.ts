@@ -17,6 +17,7 @@
 import { buildField, fontSizeFor, type GlyphField } from './layout'
 import {
   approach,
+  AXIS_LEAN,
   clamp,
   edgeFactor,
   latitudeFromKey,
@@ -25,6 +26,7 @@ import {
   project,
   rgba,
   transform,
+  TILT_GAIN,
   type Rgba,
 } from './math3d'
 import { PulseField } from './pulses'
@@ -38,22 +40,20 @@ import type {
 } from './types'
 
 export const DEFAULT_CONFIG: OrbitalConfig = {
-  text: 'IDEAS IN ORBIT ·',
+  text: 'IDEAS IN ORBIT · ',
   layout: 'bands',
-  colors: { front: '#FFFFFF', back: '#8064E8', highlight: '#FFFFFF' },
-  backOpacity: 0.17,
-  rim: 0,
-  highlight: 0.35,
-  bands: 10,
-  glyphScale: 1.0,
-  spacing: 1,
-  tilt: 8,
-  roll: 18,
-  condense: 0.72,
-  spin: 0.05,
-  flow: 0.3,
+  colors: { front: '#FFFFFF', back: '#7C5CFF', highlight: '#FFFFFF' },
+  backOpacity: 0.34,
+  rim: 0.71,
+  highlight: 0,
+  bands: 15,
+  glyphScale: 0.59,
+  spacing: 0.8,
+  tilt: 57,
+  spin: 0.035,
+  flow: -0.25,
   alternate: false,
-  size: 0.92,
+  size: 0.9,
   perspective: 0.3,
   interactive: true,
   brush: 1,
@@ -62,9 +62,9 @@ export const DEFAULT_CONFIG: OrbitalConfig = {
   paused: false,
   quality: 1,
   fontFamily: '',
-  fontWeight: 700,
+  fontWeight: 600,
   fontSize: null,
-  letterSpacing: 0,
+  letterSpacing: 0.16,
   uppercase: true,
   ringCopies: 0,
   ringText: [],
@@ -136,6 +136,8 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
   private visible = true
   private lastStateChange = 0
   private lastWaveAt = 0
+  /** Monotonic clock of mount — drives the bloom-in entrance. */
+  private bornAt = 0
 
   private pointer = { x: 0, y: 0, active: false }
   private drag = { x: 0, y: 0, dragging: false, moved: 0, downAt: 0, pointerId: -1 }
@@ -171,6 +173,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     }
     this.targetQuality = this.cfg.quality
     this.quality = Math.min(this.cfg.quality, this.options.autoQuality ? this.options.mobileQuality : this.cfg.quality)
+    this.bornAt = this.now()
     this.field = buildField(this.cfg, this.radius())
     this.fieldSignature = signatureOf(this.cfg) + '@' + Math.round(this.radius())
     // Stagger the rows: every ring starts at a different longitude, so the globe reads as
@@ -182,6 +185,9 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     if (this.cfg.paused || this.cfg.prefersReducedMotion) {
       this.renderOnce()
     } else {
+      // A gentle birth wave accompanies the alpha/size bloom on mount, so a newly revealed
+      // globe (e.g. after the mobile keyboard closes) comes alive instead of snapping in.
+      this.pulses.add(0, this.now(), { strength: 0.28, duration: 1300 })
       this.startLoop()
     }
   }
@@ -288,7 +294,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
         const s = this.pulses.sample(lat, lon, now, this.cfg.intensity)
         // where that spot currently sits on screen, in units of the globe radius
         const p = project(
-          transform({ x: Math.sin(lon) * rr * radius, y: yUnit * radius, z: Math.cos(lon) * rr * radius }, this.yaw, tiltRad, this.rollRad()),
+          transform({ x: Math.sin(lon) * rr * radius, y: yUnit * radius, z: Math.cos(lon) * rr * radius }, this.yaw, tiltRad),
           { radius, perspective: this.cfg.perspective, cx: radius, cy: radius },
         )
         out.push({
@@ -313,7 +319,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
   stats(): {
     glyphs: number; rings: number; quality: number; fps: number; pulses: number
     state: string; running: boolean; reduced: boolean; frames: number; sprites: number; drawMs: number
-    stepMs: number; frameMs: number; resizes: number; density: number; slow: number; slowMs: number
+    stepMs: number; frameMs: number; resizes: number; density: number; slow: number; slowMs: number; fontPx: number
   } {
     return {
       glyphs: this.field.glyphs.length,
@@ -327,6 +333,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
       slow: this.slowFrames,
       slowMs: Math.round(this.slowMs),
       frameMs: Math.round(this.frameMs * 100) / 100,
+      fontPx: Math.round(fontSizeFor(this.effCfg()) * this.radius() * 100) / 100,
       resizes: this.resizeCount,
       pulses: this.pulses.count,
       state: this.state,
@@ -360,11 +367,15 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     return typeof performance !== 'undefined' ? performance.now() : Date.now()
   }
 
-  /** Config actually laid out: a low density means fewer rows and proportionally bigger type. */
+  /**
+   * Config actually laid out on a slow device: fewer rows at the *same* type size.
+   * Scaling glyphScale up to compensate used to double the letter height when density
+   * dropped, turning the globe into a pile of overlapping words.
+   */
   private effCfg(): OrbitalConfig {
     if (this.density >= 0.995) return this.cfg
-    const bands = Math.max(4, Math.round(this.cfg.bands * this.density))
-    return { ...this.cfg, bands, glyphScale: this.cfg.glyphScale * (this.cfg.bands / bands) }
+    const bands = Math.max(6, Math.round(this.cfg.bands * this.density))
+    return { ...this.cfg, bands }
   }
 
   /** Slow-device fallback: fewer rows, same look — never a lower raster resolution. */
@@ -382,18 +393,19 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
    * Real advance width of one character in em units, measured with the same font the
    * sprites are baked from. Cached per (character, font signature).
    */
-  private emFor(ch: string): number {
-    const key = `${this.cfg.condense.toFixed(2)}|${ch}`
+  private emFor(unit: string, rtl = false): number {
+    const key = `${rtl ? 'R' : 'L'}|${unit}`
     const hit = this.emCache.get(key)
     if (hit != null) return hit
-    let em = 0.62
+    let em = rtl ? Math.max(0.4, Array.from(unit).length * 0.62) : 0.66
     try {
       if (typeof document !== 'undefined') {
         if (!this.measureCanvas) this.measureCanvas = document.createElement('canvas')
         const c = this.measureCanvas.getContext('2d')
         if (c) {
+          c.direction = rtl ? 'rtl' : 'ltr'
           c.font = `${this.cfg.fontWeight} 100px ${this.family}`
-          em = Math.max(0.05, (c.measureText(ch).width / 100) * this.cfg.condense)
+          em = Math.max(0.05, c.measureText(unit).width / 100)
         }
       }
     } catch { /* headless / no canvas: keep the fallback */ }
@@ -406,7 +418,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     const sig = signatureOf(this.cfg) + '@' + Math.round(this.radius()) + '#' + this.density.toFixed(2)
     if (!rebuild && sig === this.fieldSignature) return
     this.family = this.fontStack()
-    this.field = buildField(cfg, this.radius(), ch => this.emFor(ch))
+    this.field = buildField(cfg, this.radius(), (unit, rtl) => this.emFor(unit, rtl))
     this.fieldSignature = sig
     if (this.ringPhase.length !== this.field.rings.length) {
       this.ringPhase = this.field.rings.map((_, i) => (i * 0.78) % (Math.PI * 2))
@@ -422,8 +434,8 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     this.sprites.clear()
     this.emCache.clear()
     this.family = this.fontStack()
-    if (!this.running) this.renderOnce()
-    else this.renderOnce()
+    this.refreshField(true)
+    this.renderOnce()
   }
 
   private applyQuality(q: number): void {
@@ -595,18 +607,19 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     const viewY = ny / Math.max(1e-4, k)
     const viewZ = z
     const tiltRad = this.tiltRad()
-    // undo roll (Z), then yaw (Y), then tilt (X)
-    const cr = Math.cos(this.rollRad()), sr = Math.sin(this.rollRad())
-    const ux = viewX * cr + viewY * sr
-    const uy = -viewX * sr + viewY * cr
+    // undo screen-plane tilt (Z), then depth lean (X), then spin around the pole (Y)
+    const a = tiltRad * TILT_GAIN
+    const ca = Math.cos(a), sa = Math.sin(a)
+    const ux = viewX * ca + viewY * sa
+    const uy = -viewX * sa + viewY * ca
+    const lean = AXIS_LEAN * Math.min(1, Math.abs(tiltRad) / ((57 * Math.PI) / 180 * TILT_GAIN))
+    const cl = Math.cos(lean), sl = Math.sin(lean)
+    const y1 = uy * cl + viewZ * sl
+    const z1 = -uy * sl + viewZ * cl
     const cyaw = Math.cos(this.yaw), syaw = Math.sin(this.yaw)
-    const x1 = ux * cyaw - viewZ * syaw
-    const z1 = ux * syaw + viewZ * cyaw
-    const viewYu = uy
-    const ct = Math.cos(tiltRad), st = Math.sin(tiltRad)
-    const y0 = viewYu * ct + z1 * st
-    const z0 = -viewYu * st + z1 * ct
-    const x0 = x1
+    const x0 = ux * cyaw - z1 * syaw
+    const z0 = ux * syaw + z1 * cyaw
+    const y0 = y1
     return {
       latitude: clamp(Math.asin(clamp(y0, -1, 1)) / (Math.PI / 2), -1, 1),
       longitude: Math.atan2(x0, z0),
@@ -623,10 +636,6 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
   /** Current tilt in radians: the configured lean plus any live drag offset. */
   private tiltRad(): number {
     return ((this.cfg.tilt * Math.PI) / 180) + this.tiltOffset
-  }
-
-  private rollRad(): number {
-    return (this.cfg.roll * Math.PI) / 180
   }
 
   private radius(): number {
@@ -774,12 +783,21 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     const rings = this.field.rings
     const pointerRadius = radius * 0.55
 
+    // Stable per-ring orientation (the projected major axis of each latitude ellipse).
+    // Using the *local* projected tangent directly makes letters swing 90° and flip upside
+    // down as they cross the silhouette; anchoring to the ring's front tangent keeps every
+    // row continuous all the way round the sphere.
+    const baseAngles = this.ringBaseAngles()
+    const birth = smoothstep(0, 680, now - this.bornAt)
+    const bloom = 0.78 + 0.22 * (1 - Math.pow(1 - birth, 3))
+    if (birth <= 0.001) return
+
     // back-to-front so the near hemisphere covers the far one
     const order = this.drawOrder(glyphs.length)
 
     if (this.cfg.rim > 0.01) {
       const rimGrad = ctx.createRadialGradient(cx * s, cy * s, radius * s * 0.55, cx * s, cy * s, radius * s * 1.02)
-      const rimInk = rgba(highlightInk, this.cfg.rim * 0.16)
+      const rimInk = rgba(highlightInk, this.cfg.rim * 0.05)
       rimGrad.addColorStop(0, 'rgba(0,0,0,0)')
       rimGrad.addColorStop(1, rimInk)
       ctx.setTransform(1, 0, 0, 1, 0, 0)
@@ -799,7 +817,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
       const gx = Math.sin(theta) * ringRadius
       const gz = Math.cos(theta) * ringRadius
       // globe space is unit-length — scale to pixels before projecting
-      const rotated = transform({ x: gx * radius, y: yUnit * radius, z: gz * radius }, this.yaw, tiltRad, this.rollRad())
+      const rotated = transform({ x: gx * radius, y: yUnit * radius, z: gz * radius }, this.yaw, tiltRad)
       const p = project(rotated, {
         radius,
         perspective: this.cfg.perspective,
@@ -813,46 +831,36 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
       const gxT = Math.sin(theta + dTheta) * ringRadius
       const gzT = Math.cos(theta + dTheta) * ringRadius
       const pT = project(
-        transform({ x: gxT * radius, y: yUnit * radius, z: gzT * radius }, this.yaw, tiltRad, this.rollRad()),
+        transform({ x: gxT * radius, y: yUnit * radius, z: gzT * radius }, this.yaw, tiltRad),
         { radius, perspective: this.cfg.perspective, cx, cy },
       )
       // lighting: one soft key light from the upper left, like the reference globe.
-      // Unit direction of the surface normal in view space.
       const nx = rotated.x / radius, ny = rotated.y / radius, nz = rotated.z / radius
       const lit = clamp(nx * LIGHT.x + ny * LIGHT.y + nz * LIGHT.z, 0, 1)
 
-      // depth based ink — a small set of buckets, so sprites stay cached
       const depthT = (p.depth + 1) / 2 // 0 far … 1 near
       let ink = p.front ? front : back
-      // the far hemisphere stays readable at backOpacity (it used to vanish)
-      // Small globes favour readability over realism: the lighting contrast eases off as the
-      // render shrinks, so a 92 px hero stays bright instead of sinking into shadow.
-      // The reference globe is lit almost flat: the near hemisphere reads as one bright
-      // sheet of type, so the key light only *tints* the shading instead of carving a
-      // bright top and a grey bottom out of it.
-      const lightStrength = clamp((radius - 38) / 70, 0.25, 1) * 0.3
+      const lightStrength = clamp((radius - 38) / 70, 0.25, 1) * 0.22
       const frontLit = 1 - (1 - lit) * lightStrength
-      let alpha = p.front ? 0.98 + 0.02 * frontLit : this.cfg.backOpacity * (0.72 + 0.28 * depthT)
+      let alpha = p.front ? 0.90 + 0.10 * frontLit : this.cfg.backOpacity * (0.85 + 0.15 * depthT)
 
-      // Facing: how squarely a letter looks at the viewer. Letters at the silhouette are
-      // seen edge-on, so they dim and squeeze horizontally instead of stacking into a
-      // ladder of glyphs at the rim — that squash is what makes the sphere look round.
-      const facing = clamp(nz, 0, 1)
-      let squash = 1
-      if (p.front) {
-        squash = 0.44 + 0.56 * Math.pow(facing, 0.45)
-        // edge-on letters fade as well as squeeze, so the silhouette ends in a soft band
-        alpha *= Math.pow(facing, 0.9)
-        // a glyph that is edge-on to the point of being a hair is pure noise: drop it
-        if (facing < 0.18 || squash < 0.44) continue
-      }
+      // Facing: letters at the silhouette are seen edge-on, so they squeeze horizontally
+      // and fade gently. A soft fade across the limb also hides the front↔back hand-off.
+      // Normalise by the ring's own maximum z so polar rows aren't mistaken for edge-on glyphs
+      const facing = clamp(Math.abs(nz) / Math.max(0.2, ringRadius), 0, 1)
+      const edgeFade = smoothstep(0.04, 0.26, facing)
+      if (edgeFade <= 0.02) continue
+      const squash = 0.20 + 0.80 * Math.pow(facing, 0.45)
+      alpha *= p.front ? (0.50 + 0.50 * facing) * edgeFade : edgeFade
 
-      // silhouette rim: letters near the edge pick up tint
+      // silhouette rim: letters near the edge pick up the bright rim tint (reference rim 0.71)
       const edge = edgeFactor(gx * p.scale, yUnit * p.scale, 1)
-      const rimT = this.cfg.rim * Math.pow(edge, 6)
-      if (rimT > 0.18) {
-        ink = highlightInk
-        alpha = Math.min(1, alpha + rimT * 0.6)
+      const rimT = this.cfg.rim * Math.pow(edge, 5)
+      if (rimT > 0.01) {
+        // Only two inks (front/back + highlight): a continuous rim colour mix would create
+        // dozens of sprite buckets and reintroduce the per-frame cache churn we fixed.
+        if (rimT > 0.25) ink = highlightInk
+        alpha = Math.min(1, alpha + rimT * 0.08)
       }
 
       // pointer highlight
@@ -870,50 +878,40 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
       // pulse energy lights the rings as the wave passes
       if (pulse.energy > 0.001) {
         if (pulse.energy > 0.3) ink = highlightInk
-        alpha = Math.min(1, alpha + pulse.energy * 0.35)
+        alpha = Math.min(1, alpha + pulse.energy * 0.28)
       }
-      alpha *= this.motion.presence
+      alpha *= this.motion.presence * birth
       if (alpha <= 0.02) continue
 
       let sx = p.sx
       let sy = p.sy
       if (jitter > 0.02) {
-        // bounded, deterministic disturbance: ±1.4px, no randomness per frame
-        sx += Math.sin(now * 0.05 + k) * 1.4 * jitter
-        sy += Math.cos(now * 0.043 + k * 1.7) * 1.2 * jitter
+        // bounded, deterministic disturbance: ±0.8px (no random noise per frame)
+        sx += Math.sin(now * 0.05 + k) * 0.8 * jitter
+        sy += Math.cos(now * 0.043 + k * 1.7) * 0.7 * jitter
       }
 
-      // Glyphs facing the silhouette are seen edge-on: they lose width (squash) *and* a bit
-      // of height. Without the height term the rim turns into a fence of full-size letters
-      // stacked on top of each other — that was the "ugly" half of the old render.
-      // Mostly squeeze the width, and trim a little height too: a full-height glyph at the
-      // silhouette is rotated almost 90°, so its body pokes out past the circle and turns the
-      // rim into a fringe. A mild height taper keeps every letter inside the sphere.
-      const shrink = 0.68 + 0.32 * Math.pow(facing, 0.45)
-      // Depth grows a letter only weakly (^0.35). A linear `p.scale` blew the equator up to
-      // twice the size of the polar rows, which reads as "text floating in front of a ball"
-      // instead of "text wrapped around it" — the reference keeps one near-uniform type size.
-      // Never *grow* a letter beyond the size the layout reserved for it: a depth factor
-      // above 1 pushed the front rows wider than their advance and the phrase ran into
-      // itself ("MAMAMAMAD"). The far hemisphere still shrinks, which is all the depth cue
-      // a text globe needs.
+      const shrink = 0.80 + 0.20 * Math.pow(facing, 0.45)
+      // depthSize never exceeds 1: growing front letters past their reserved advance makes
+      // the phrase collide with itself. The far hemisphere still shrinks for depth.
       const depthSize = Math.min(1, Math.pow(clamp(p.scale, 0.4, 2.2), 0.5))
-      const drawSize = Math.max(MIN_FONT_PX, g.fontSize * radius * depthSize * (p.front ? shrink : 0.88))
-      const sprite = this.spriteFor(g.char, ink, drawSize * s)
+      // Persian has taller ascenders/descenders than Latin caps: trim its em slightly so
+      // words stay inside their band instead of colliding with neighbouring rings.
+      const drawSize = Math.max(MIN_FONT_PX, g.fontSize * radius * depthSize * shrink * bloom * (g.rtl ? 0.78 : 1))
+      // On the far hemisphere the ring's text runs right-to-left in screen space; using the
+      // reversed unit sequence there makes the purple back-face words read forward too.
+      const unit = p.front ? g.char : (ring ? ring.revUnits[g.unitIndex % ring.revUnits.length] : g.char)
+      const sprite = this.spriteFor(unit, ink, drawSize * s, g.rtl)
       if (!sprite) continue
       const kScale = drawSize / sprite.px
       const dw = sprite.w * kScale * squash
       const dh = sprite.h * kScale
-      // Tangent-angle stability: at the silhouette the projected tangent collapses to a
-      // point, so `atan2` flips wildly and produces the jagged white fringe. Clamp the
-      // deviation from the globe's roll angle to ±55° and let the edge fade finish it.
-      let ang = Math.atan2(pT.sy - p.sy, pT.sx - p.sx)
-      const roll = this.rollRad()
-      let dev = ang - roll
-      while (dev > Math.PI) dev -= Math.PI * 2
-      while (dev < -Math.PI) dev += Math.PI * 2
-      dev = clamp(dev, -0.96, 0.96)
-      ang = roll + dev
+      // Smoothly bounded tangent deviation: no 90°/180° flip at the silhouette or on the back.
+      const baseAng = ring ? baseAngles[g.ring] : 0
+      const rawAng = Math.atan2(pT.sy - p.sy, pT.sx - p.sx)
+      let dev = wrapPi(rawAng - baseAng)
+      dev = 1.15 * Math.tanh(dev / 1.15)
+      const ang = baseAng + (p.front ? dev : -dev)
       const ca = Math.cos(ang) * s
       const sa = Math.sin(ang) * s
       // translate to the glyph, rotate onto the tangent, then draw centred
@@ -935,6 +933,35 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
         ctx.globalAlpha = 1
       }
     }
+  }
+
+  /**
+   * Stable front-tangent angle of every latitude ring in screen space.
+   * Sampling the front-most point of the ring and projecting its local tangent gives the
+   * row's visual slope, independent of the text flow phase and free of any discontinuity at
+   * the silhouette (the raw per-glyph `atan2` used to flip 90°/180° there).
+   */
+  private ringBaseAngles(): number[] {
+    const rings = this.field.rings
+    const out = new Array<number>(rings.length).fill(0)
+    const tiltRad = this.tiltRad()
+    const radius = this.radius()
+    const persp = { radius, perspective: this.cfg.perspective, cx: 0, cy: 0 }
+    for (let i = 0; i < rings.length; i++) {
+      const r = rings[i].radius
+      const yUnit = rings[i].y
+      let bestZ = -Infinity, bestTh = 0
+      for (let j = 0; j < 24; j++) {
+        const th = (j * Math.PI * 2) / 24
+        const z = transform({ x: Math.sin(th) * r * radius, y: yUnit * radius, z: Math.cos(th) * r * radius }, this.yaw, tiltRad).z
+        if (z > bestZ) { bestZ = z; bestTh = th }
+      }
+      const d = 0.01
+      const at = (th: number) => project(transform({ x: Math.sin(th) * r * radius, y: yUnit * radius, z: Math.cos(th) * r * radius }, this.yaw, tiltRad), persp)
+      const p0 = at(bestTh - d), p1 = at(bestTh + d)
+      out[i] = Math.atan2(p1.sy - p0.sy, p1.sx - p0.sx)
+    }
+    return out
   }
 
   private _order: number[] = []
@@ -969,31 +996,31 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
    * globe crawl on a phone. Now a glyph is baked once per (character, ink, resolution bucket)
    * and drawn scaled; opacity is applied with `globalAlpha` at draw time, which costs nothing.
    */
-  private spriteFor(ch: string, ink: Rgba, devicePx: number): { canvas: HTMLCanvasElement; w: number; h: number; px: number } | null {
-    const BUCKETS = [24, 48, 96, 160]
+  private spriteFor(unit: string, ink: Rgba, devicePx: number, rtl = false): { canvas: HTMLCanvasElement; w: number; h: number; px: number } | null {
+    const BUCKETS = [24, 48, 96, 160, 240]
     const need = Math.max(1, devicePx) * 1.06
     const px = BUCKETS.find(b => b >= need) ?? BUCKETS[BUCKETS.length - 1]
     const inkKey = ((ink.r >> 5) << 6) | ((ink.g >> 5) << 3) | (ink.b >> 5)
-    const key = `${ch}|${inkKey}|${px}|${this.cfg.condense.toFixed(2)}`
+    const key = `${rtl ? 'R' : 'L'}|${unit}|${inkKey}|${px}`
     const hit = this.sprites.get(key)
     if (hit) return hit
     if (typeof document === 'undefined') return null
     const off = document.createElement('canvas')
     const octx = off.getContext('2d')
     if (!octx) return null
+    octx.direction = rtl ? 'rtl' : 'ltr'
     octx.font = `${this.cfg.fontWeight} ${px}px ${this.family}`
-    const width = Math.max(1, Math.ceil(octx.measureText(ch).width * this.cfg.condense))
+    const width = Math.max(1, Math.ceil(octx.measureText(unit).width))
     const height = Math.max(1, Math.ceil(px * 1.3))
-    off.width = width + 2
-    off.height = height + 2
+    off.width = width + 4
+    off.height = height + 4
+    octx.direction = rtl ? 'rtl' : 'ltr'
     octx.font = `${this.cfg.fontWeight} ${px}px ${this.family}`
     octx.textAlign = 'center'
     octx.textBaseline = 'middle'
     octx.fillStyle = rgba(ink, 1)
-    // Condensed caps: compress the letter horizontally around its own centre, so the
-    // heavy reference typeface is reproduced without bundling a display webfont.
-    octx.setTransform(this.cfg.condense, 0, 0, 1, (off.width / 2) * (1 - this.cfg.condense), 0)
-    octx.fillText(ch, off.width / 2, off.height / 2)
+    // One full RTL word is drawn as a single shaped string, so Persian joins stay intact.
+    octx.fillText(unit, off.width / 2, off.height / 2)
     const sprite = { canvas: off, w: off.width, h: off.height, px }
     this.sprites.set(key, sprite)
     if (this.sprites.size > 4000) this.sprites.clear()
@@ -1044,5 +1071,17 @@ function stripOptions(o: EngineOptions): Partial<OrbitalConfig> {
 }
 
 function signatureOf(cfg: OrbitalConfig): string {
-  return [cfg.text, cfg.layout, cfg.bands, cfg.glyphScale, cfg.spacing, cfg.letterSpacing, cfg.lineHeight, cfg.fontSize, (cfg.ringText || []).join('~'), cfg.uppercase, cfg.condense, cfg.roll].join('|')
+  return [cfg.text, cfg.layout, cfg.bands, cfg.glyphScale, cfg.spacing, cfg.letterSpacing, cfg.lineHeight, cfg.fontSize, (cfg.ringText || []).join('~'), cfg.uppercase].join('|')
+}
+
+function smoothstep(a: number, b: number, x: number): number {
+  const t = clamp((x - a) / Math.max(1e-6, b - a), 0, 1)
+  return t * t * (3 - 2 * t)
+}
+
+function wrapPi(a: number): number {
+  let d = a
+  while (d > Math.PI) d -= Math.PI * 2
+  while (d < -Math.PI) d += Math.PI * 2
+  return d
 }

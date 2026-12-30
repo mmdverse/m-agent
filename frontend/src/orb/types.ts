@@ -59,10 +59,6 @@ export interface OrbitalConfig {
   spacing: number
   /** Lean of the axis in degrees. */
   tilt: number
-  /** Clockwise roll of the whole globe in degrees — tilts every row of type. */
-  roll: number
-  /** Horizontal compression of the letterforms (0.6–1); 0.8 gives condensed caps. */
-  condense: number
   /** Globe rotation speed (rad/s). Negative reverses. */
   spin: number
   /** Text travel speed along the rings (rad/s). */

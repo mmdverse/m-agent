@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildBands, buildField, buildScatter, fontSizeFor, glyphAdvance } from './layout'
+import { buildBands, buildField, buildScatter, fontSizeFor, glyphAdvance, tokenizeStream } from './layout'
 import { DEFAULT_CONFIG } from './engine'
 import type { OrbitalConfig } from './types'
 
@@ -108,7 +108,7 @@ describe('continuous ring fill with real glyph metrics', () => {
       // consecutive centre-to-centre arc steps equal the sum of adjacent half-advances
       const size = chars[0].fontSize
       let used = 0
-      for (const g of chars) used += size * em(g.char) * 1.03
+      for (const g of chars) used += size * (em(g.char) + config.letterSpacing) * config.spacing
       const circumference = 2 * Math.PI * ring.radius
       expect(used).toBeLessThanOrEqual(circumference + 1e-6)
       expect(circumference - used).toBeLessThan(size * 1.5)
@@ -124,7 +124,33 @@ describe('continuous ring fill with real glyph metrics', () => {
   })
 
   it('caps the glyph count so a huge band count stays affordable', () => {
-    const field = buildBands(cfg({ bands: 40, glyphScale: 0.5 }), em)
-    expect(field.glyphs.length).toBeLessThanOrEqual(1100)
+    const field = buildBands(cfg({ bands: 60, glyphScale: 0.2 }), em)
+    expect(field.glyphs.length).toBeLessThanOrEqual(2200)
+  })
+})
+
+describe('RTL / Persian glyph units', () => {
+  const em = (ch: string) => (ch === 'I' ? 0.32 : 0.62)
+
+  it('keeps Persian words whole and reverses RTL word order for visual reading', () => {
+    const units = tokenizeStream('آخرین اخبار هوش مصنوعی')
+    const words = units.filter(u => u.rtl).map(u => u.text)
+    expect(words).toContain('اخبار')
+    expect(words).toContain('مصنوعی')
+    // visual left-to-right order is the reverse of RTL reading order
+    expect(words[0]).toBe('مصنوعی')
+    expect(words[words.length - 1]).toBe('آخرین')
+  })
+
+  it('does not break a Persian word into separate letters', () => {
+    const field = buildBands(cfg({ text: 'اخبار · ', bands: 6, uppercase: true }), em)
+    expect(field.glyphs.some(g => g.char === 'اخبار' && g.rtl)).toBe(true)
+    expect(field.glyphs.some(g => g.char === 'ا')).toBe(false)
+  })
+
+  it('provides forward-reading units for the far hemisphere', () => {
+    const field = buildBands(cfg({ text: 'IDEAS IN ORBIT', bands: 4 }), em)
+    expect(field.rings[0].revUnits.filter(c => c !== ' ').join('')).toBe('TIBRONISAEDI')
+    expect(field.rings[0].revUnits.join('')).not.toBe('IDEAS IN ORBIT ')
   })
 })

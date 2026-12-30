@@ -9,7 +9,7 @@ import { Card, Modal } from '../components/UI'
 import { Markdown } from '../components/Markdown'
 import { MOrbitalCore } from '../orb/MOrbitalCore'
 import { useAgentOrb } from '../orb/agentOrb'
-import { composeRingLines, composeTaskText, thinkingHeadline, useSteadyText } from '../orb/taskText'
+import { composeRichPhrases, useSteadyText } from '../orb/taskText'
 import PromptBar, { type PromptBarSource } from '../micro/PromptBar'
 import SwarmCursor from '../reactbits/SwarmCursor'
 import { ActivityPanel, TaskTimeline } from '../components/Timeline'
@@ -41,7 +41,10 @@ export const ChatPage: React.FC = () => {
   const [atBottom, setAtBottom] = useState(true)
   const [copied, setCopied] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
   const endRef = useRef<HTMLDivElement>(null)
+  const atBottomRef = useRef(true)
+  const followRaf = useRef(0)
   const fileRef = useRef<HTMLInputElement>(null)
   const uploadResolve = useRef<((files: string[]) => void) | null>(null)
   const fileMeta = useRef<Record<string, AttachmentInfo>>({})
@@ -51,21 +54,62 @@ export const ChatPage: React.FC = () => {
   const activeConvRef = useRef(activeConvId)
   activeConvRef.current = activeConvId
   const watchesRef = useRef(new Map<string, Promise<any>>())
-  // Instant scroll in rAF: smooth scroll restarted per delta is a major source of chat stutter.
+  // Smoothly chase the bottom as the live card *grows*, so the expanding message never
+  // pushes the orb out of focus with a jump. `scrollIntoView` on every token stutters;
+  // an rAF lerp on scrollTop follows the height delta continuously and stops if the user
+  // scrolls up.
+  const smoothFollow = useCallback(() => {
+    const el = scrollRef.current
+    if (!el || !atBottomRef.current) { followRaf.current = 0; return }
+    const target = el.scrollHeight - el.clientHeight
+    const diff = target - el.scrollTop
+    if (Math.abs(diff) < 1) { followRaf.current = 0; return }
+    el.scrollTop += diff * 0.24
+    followRaf.current = requestAnimationFrame(smoothFollow)
+  }, [])
   const scrollToBottom = useCallback(() => {
-    requestAnimationFrame(() => endRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' }))
+    if (followRaf.current) cancelAnimationFrame(followRaf.current)
+    requestAnimationFrame(() => {
+      const el = scrollRef.current
+      if (el) el.scrollTop = el.scrollHeight - el.clientHeight
+      else endRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' })
+    })
   }, [])
   const onScroll = () => {
     const el = scrollRef.current
     if (!el) return
-    setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 120)
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 120
+    atBottomRef.current = near
+    setAtBottom(near)
   }
   // Only chase the bottom when there is a conversation to chase: on the empty home screen
   // the hero globe must stay fully visible instead of being scrolled half out of view.
   useEffect(() => {
     if (!atBottom || !messages.length) return
-    scrollToBottom()
-  }, [messages.length, busy, streamText, reasoningText, atBottom, scrollToBottom])
+    if (busy) {
+      if (!followRaf.current) followRaf.current = requestAnimationFrame(smoothFollow)
+    } else {
+      scrollToBottom()
+    }
+  }, [messages.length, busy, streamText, reasoningText, atBottom, scrollToBottom, smoothFollow])
+  // Card height changes (streamed answer, trace rows, the orb blooming in) drive the same
+  // smooth follow, with no extra state updates or layout thrash.
+  useEffect(() => {
+    const node = contentRef.current
+    if (!node || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => {
+      const el = scrollRef.current
+      if (!el || !atBottomRef.current) return
+      if (el.scrollHeight - el.scrollTop - el.clientHeight > 260) return
+      if (!followRaf.current) followRaf.current = requestAnimationFrame(smoothFollow)
+    })
+    ro.observe(node)
+    return () => {
+      ro.disconnect()
+      if (followRaf.current) cancelAnimationFrame(followRaf.current)
+      followRaf.current = 0
+    }
+  }, [smoothFollow])
   useEffect(() => {
     if (!busy) return
     const id = window.setInterval(() => setElapsed(Math.floor((Date.now() - startedAt) / 1000)), 500)
@@ -326,30 +370,28 @@ export const ChatPage: React.FC = () => {
     : orbState === 'executing' ? tr('executing') : tr('thinking')
 
   // ---- the globe under the answer tells the story of the turn -------------------
-  // Its rings are the real step titles from this run (the same ones the trace panel
-  // lists), so the orb doubles as a status display: "3 steps · Synthesize greeting ·
-  // final answer". Updates are coalesced (useSteadyText) because every text change
-  // rebuilds the glyph field and replays the dissolve.
+  // Its rings distil everything the turn produces: the user's request, tool names, files,
+  // URLs, numbers, reasoning headlines, answer headings and status — not just step titles.
+  // Updates are coalesced (useSteadyText) because every text change rebuilds the glyph field.
   const liveActive = (busy || streamText || reasoningText || segments.length > 0) && liveConversationMatches
-  const liveTextSource = composeTaskText({
-    titles: segments.map(x => x.title),
-    headline: thinkingHeadline(reasoningText),
-    steps: segments.length,
-    tail: busy || streamText ? statusLabel : 'final answer',
-  })
-  const liveOrbText = useSteadyText(liveTextSource || orbText)
-  const liveRingSource = composeRingLines({
-    titles: segments.map(x => x.title),
-    steps: segments.length,
-    tail: busy || streamText ? statusLabel : 'final answer',
-  })
-  // stable key so the globe only re-forms when the *set* of lines changes
-  const liveRings = useSteadyText(liveRingSource.join('|'))
+  const livePhrases = useMemo(() => composeRichPhrases({
+    segments,
+    events: currentRunEvents,
+    streamText,
+    reasoningText,
+    messages,
+    status: statusLabel,
+    model,
+    lang,
+    limit: 15,
+  }), [segments, currentRunEvents, streamText, reasoningText, messages, statusLabel, model, lang])
+  const liveOrbText = useSteadyText(livePhrases.slice(0, 5).join(' · ') || orbText)
+  const liveRings = useSteadyText(livePhrases.join('|'))
   return <div className="flex h-full min-h-0">
     <div className="flex-1 flex flex-col min-w-0 min-h-0">
       {/* Messages */}
       <div ref={scrollRef} onScroll={onScroll} className="flex-1 min-h-0 overflow-y-auto px-3 md:px-8 py-5 md:py-7">
-        <div className="max-w-3xl mx-auto space-y-5">
+        <div ref={contentRef} className="max-w-3xl mx-auto space-y-5">
           {!messages.length && <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }}
             transition={{ type: 'spring', stiffness: 220, damping: 22 }}
             className="py-6 md:py-12 flex flex-col items-center gap-5 text-center">
@@ -359,26 +401,24 @@ export const ChatPage: React.FC = () => {
             <MOrbitalCore
               className="w-[min(368px,66vw)] h-[min(368px,66vw)] shrink-0"
               text="mamad , just.a.dev · "
-              colors={dark ? ['#FFFFFF', '#8064E8'] : ['#1B2140', '#8C89C8']}
+              colors={dark ? ['#FFFFFF', '#7C5CFF'] : ['#1B2140', '#8C89C8']}
               state={orb.state}
               pulseSignal={orb.pulseSignal}
               pulseLatitude={orb.pulseLatitude}
-              bands={10}
-              glyphScale={1.0}
-              spacing={1}
-              letterSpacing={0.03}
+              bands={15}
+              glyphScale={0.59}
+              spacing={0.8}
+              letterSpacing={0.16}
               lineHeight={1}
-              perspective={0.2}
-              rim={0}
-              highlight={0.4}
-              backOpacity={0.17}
-              tilt={8}
-              roll={18}
-              condense={0.72}
+              perspective={0.3}
+              rim={0.71}
+              highlight={0}
+              backOpacity={0.34}
+              tilt={57}
               uppercase
-              size={0.92}
-              spin={0.055}
-              flow={0.34}
+              size={0.9}
+              spin={0.035}
+              flow={-0.25}
               pulseStrength={0.75}
             />
             <div className="space-y-2">
@@ -460,7 +500,10 @@ export const ChatPage: React.FC = () => {
           </motion.div>)}
 
           {/* Live streaming response: real reasoning + real answer deltas */}
-          <AnimatePresence>{liveActive && <motion.div data-testid="live-answer-card" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
+          <AnimatePresence>{liveActive && <motion.div data-testid="live-answer-card"
+            initial={{ opacity: 0, y: 16, scale: 0.985 }}
+            animate={{ opacity: 1, y: 0, scale: 1, transition: { duration: 0.42, ease: [0.22, 1, 0.36, 1] } }}
+            exit={{ opacity: 0, y: -6, transition: { duration: 0.28 } }}
             className="flex flex-col gap-1.5">
             <SwarmCursor
               count={160}
@@ -512,45 +555,48 @@ export const ChatPage: React.FC = () => {
             <motion.div
               data-testid="live-orb"
               className="flex justify-center pt-1 origin-center"
-              initial={{ scale: 0.03, opacity: 0 }}
+              initial={{ scale: 0.48, opacity: 0, y: 20, rotate: -6 }}
               animate={{
                 scale: 1,
                 opacity: 1,
+                y: 0,
+                rotate: 0,
                 transition: {
-                  scale: { type: 'spring', stiffness: 150, damping: 17, mass: 0.9 },
-                  opacity: { duration: 0.45, ease: 'easeOut' },
+                  scale: { type: 'spring', stiffness: 115, damping: 14, mass: 0.9, delay: 0.1 },
+                  opacity: { duration: 0.65, ease: [0.22, 1, 0.36, 1], delay: 0.1 },
+                  y: { duration: 0.7, ease: [0.22, 1, 0.36, 1], delay: 0.1 },
+                  rotate: { duration: 0.8, ease: 'easeOut', delay: 0.1 },
                 },
               }}
               exit={{
-                scale: 0.03,
+                scale: 0.55,
                 opacity: 0,
-                transition: { duration: 0.5, ease: 'easeIn' },
+                y: -8,
+                transition: { duration: 0.34, ease: 'easeIn' },
               }}
             >
               <MOrbitalCore
                 className="w-[min(184px,46vw)] h-[min(184px,46vw)]"
                 text={liveOrbText}
                 ringText={liveRings ? liveRings.split('|').filter(Boolean) : undefined}
-                colors={dark ? ['#FFFFFF', '#8064E8'] : ['#1B2140', '#8C89C8']}
+                colors={dark ? ['#FFFFFF', '#7C5CFF'] : ['#1B2140', '#8C89C8']}
                 state={orb.state}
                 pulseSignal={orb.pulseSignal}
                 pulseLatitude={orb.pulseLatitude}
-                bands={7}
-                glyphScale={1.0}
-                spacing={1}
-                letterSpacing={0.03}
+                bands={9}
+                glyphScale={0.59}
+                spacing={0.8}
+                letterSpacing={0.16}
                 lineHeight={1}
-                perspective={0.2}
-                rim={0}
-                highlight={0.4}
-                backOpacity={0.17}
-                tilt={8}
-                roll={18}
-                condense={0.72}
+                perspective={0.3}
+                rim={0.71}
+                highlight={0}
+                backOpacity={0.34}
+                tilt={57}
                 uppercase
-                spin={0.045}
-                flow={0.3}
-                size={0.92}
+                spin={0.0315}
+                flow={-0.25}
+                size={0.9}
                 pulseStrength={0.7}
                 ariaLabel={statusLabel}
               />

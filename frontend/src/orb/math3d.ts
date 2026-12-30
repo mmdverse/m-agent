@@ -30,20 +30,30 @@ export interface Projected {
  * Rotate a globe-space point: first lean the axis (tilt, around X),
  * then spin the globe (yaw, around Y).
  */
-export function transform(p: Vec3, yawRad: number, tiltRad: number, rollRad = 0): Vec3 {
-  const cy = Math.cos(tiltRad), sy = Math.sin(tiltRad)
-  // tilt around X
-  const y1 = p.y * cy - p.z * sy
-  const z1 = p.y * sy + p.z * cy
-  // yaw around Y
-  const cyaw = Math.cos(yawRad), syaw = Math.sin(yawRad)
-  const x2 = p.x * cyaw + z1 * syaw
-  const z2 = -p.x * syaw + z1 * cyaw
-  // roll around the viewing axis (Z): tilts every row of type by the same angle,
-  // like the reference globe, without tilting the circular silhouette.
-  if (!rollRad) return { x: x2, y: y1, z: z2 }
-  const cr = Math.cos(rollRad), sr = Math.sin(rollRad)
-  return { x: x2 * cr - y1 * sr, y: x2 * sr + y1 * cr, z: z2 }
+/** Fixed depth lean (radians) of the polar axis out of the screen plane. */
+export const AXIS_LEAN = 0.40
+/** Reference `tilt` is a screen-plane lean of the rows; 57° maps to a ~23° visual slope. */
+export const TILT_GAIN = 0.34
+
+/**
+ * Rotate a globe-space point:
+ *  1. `yawRad` spins the globe around its own polar axis (Y) — text travels along the rings;
+ *  2. a small fixed lean around X gives the rings 3D elliptical curvature without ever
+ *     pointing the pole at the viewer (which would turn the globe into a bullseye hole);
+ *  3. `tiltRad` leans the whole axis in the screen plane (Z), so every row keeps a uniform
+ *     diagonal slope like the reference globe.
+ */
+export function transform(p: Vec3, yawRad: number, tiltRad: number): Vec3 {
+  const cy = Math.cos(yawRad), sy = Math.sin(yawRad)
+  const x1 = p.x * cy + p.z * sy
+  const z1 = -p.x * sy + p.z * cy
+  const lean = AXIS_LEAN * Math.min(1, Math.abs(tiltRad) / ((57 * Math.PI) / 180 * TILT_GAIN))
+  const cl = Math.cos(lean), sl = Math.sin(lean)
+  const y2 = p.y * cl - z1 * sl
+  const z2 = p.y * sl + z1 * cl
+  const a = tiltRad * TILT_GAIN
+  const ca = Math.cos(a), sa = Math.sin(a)
+  return { x: x1 * ca - y2 * sa, y: x1 * sa + y2 * ca, z: z2 }
 }
 
 /**

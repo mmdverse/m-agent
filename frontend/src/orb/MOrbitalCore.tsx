@@ -145,6 +145,9 @@ export const MOrbitalCore = forwardRef<MOrbitalCoreHandle, MOrbitalCoreProps>(fu
     })
     engine.setState(state)
     engineRef.current = engine
+    if (typeof window !== 'undefined' && (import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV) {
+      ;(window as unknown as Record<string, unknown>).__lastOrb = engine
+    }
     setReady(true)
     return () => {
       engine.dispose()

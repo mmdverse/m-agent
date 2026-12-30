@@ -20,10 +20,20 @@ describe('math3d.transform', () => {
     expect(p.z).toBeCloseTo(0.5)
   })
 
-  it('leans the axis with tilt (90° turns +y into +z)', () => {
-    const p = transform({ x: 0, y: 1, z: 0 }, 0, Math.PI / 2)
-    expect(p.y).toBeCloseTo(0, 5)
-    expect(p.z).toBeCloseTo(1, 5)
+  it('leans the rows in the screen plane without ever pointing the pole at the viewer', () => {
+    const referenceTilt = (57 * Math.PI) / 180
+    const p = transform({ x: 0, y: 1, z: 0 }, 0, referenceTilt)
+    // a bullseye happens when the pole swings into +z; here it stays mostly in the screen plane
+    expect(Math.abs(p.z)).toBeLessThan(0.5)
+    expect(Math.hypot(p.x, p.y)).toBeGreaterThan(0.85)
+  })
+
+  it('keeps the pole in the screen plane at every yaw', () => {
+    const referenceTilt = (57 * Math.PI) / 180
+    for (const yaw of [0, 0.8, 1.6, 2.4, 4.0]) {
+      const p = transform({ x: 0, y: 1, z: 0 }, yaw, referenceTilt)
+      expect(Math.abs(p.z)).toBeLessThan(0.5)
+    }
   })
 
   it('spins around the Y axis with yaw', () => {

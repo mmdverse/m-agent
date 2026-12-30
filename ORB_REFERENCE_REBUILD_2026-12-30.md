@@ -1,71 +1,71 @@
-# Orb reference rebuild — 2026-12-30 (second pass)
+# Orb — reference-angle rebuild, waves, RTL, chat content & entrance (2026-12-30, round 3)
 
-The first "matches the reference" claim was wrong and was rejected. This pass fixed the
-*structural* differences rather than sweeping knobs, and ships a side-by-side the user can
-check themselves: `ORB_REFERENCE_COMPARISON_2026-12-30.png`.
+Side-by-side (three reference angles + our hero and three rotation moments):
+`ORB_REFERENCE_COMPARISON_2026-12-30.png`.
 
-## What was actually wrong with the previous build
+## What the three new reference screenshots revealed
 
-1. **Rings were not filled.** `buildBands` laid whole copies of the phrase with a computed
-   `slot`, leaving a gap at every copy boundary — the globe read as floating words, not as a
-   wrapped line of type. Rings are now filled continuously by real character advance.
-2. **Average glyph width was guessed.** The layout assumed `0.87 em` for every capital. Wide
-   letters (`M`, `A`, `W`) ran into their neighbours, producing `MAMAMAMAD`. The engine now
-   measures each character with `measureText` in em units (cached once per character and font)
-   and hands the measurer to `buildField`; every glyph starts where the previous one ends.
-3. **Depth grew front letters past their advance.** `depthSize = p.scale^0.35` enlarged front
-   glyphs beyond the reserved slot; capped at `min(1, p.scale^0.5)`.
-4. **The rows were horizontal and lowercase.** Reference rows all slope down to the right
-   (~18°) in heavy condensed capitals. Added `roll` (view-space Z rotation in `transform()`),
-   `condense` (baked into glyph sprites and their measured advances), `uppercase`, and
-   `fontWeight 700`; `alternate` is off so every row runs the same way.
-5. **The far hemisphere was grey and the rim was a fringe.** Reference back face is dim
-   indigo (`#8064E8` at `backOpacity 0.17`), front is pure white. Tangent angle is now clamped
-   to ±55° from the roll angle near the silhouette (the projected tangent collapses to a point
-   at the edge and `atan2` used to flip wildly), and rim height/width taper together.
+The Customize panel exposed the actual reference defaults, which we adopted:
+`Bands 15 · Glyph Scale 0.59 · Spacing 0.80 · Letter Spacing 0.115em · Font Weight 600 ·
+Tilt 57 · Size 0.90 · Perspective 0.30 · Rim 0.71 · Back #7C5CFF · Back Opacity 0.34 ·
+Flow −0.25 · Spin 0.05`.
 
-## Final parameters (hero 368 px / 257 px on phone, chat 184 px)
+More importantly, the *geometry* was wrong in earlier rounds: our `tilt` leaned the polar
+axis toward the viewer (with yaw that produced a bullseye hole in the middle), and we had
+pasted a flat 18° `roll` on top. In `math3d.ts` the transform is now:
+spin around the globe's own polar axis (Y) → small fixed depth lean (X) → screen-plane tilt
+(Z, `tilt * 0.34`). The pole never points at the camera, so parallel rows fill the whole
+sphere and slope uniformly, matching every reference angle without any artificial roll.
 
-| | hero | chat |
-|---|---|---|
-| bands | 10 | 7 |
-| glyphScale | 1.0 | 1.0 |
-| tilt / roll | 8° / 18° | 8° / 18° |
-| condense / letterSpacing | 0.72 / 0.03 | 0.72 / 0.03 |
-| perspective / size | 0.20 / 0.92 | 0.20 / 0.92 |
-| front / back / backOpacity | `#FFFFFF` / `#8064E8` / 0.17 | same |
-| rim / uppercase | 0 / on | 0 / on |
+## Fixes explicitly requested
 
-Text remains the user's own `mamad , just.a.dev ·` on the hero; the chat globe keeps
-`ringText` so each band carries a task title.
+1. **No 90° flip / no reversed back words.** Removed the `roll` hack and the raw per-glyph
+   `atan2` tangent (which degenerates at the silhouette and flips 180° on the back).
+   Each ring now has an analytic, phase-independent front-tangent angle (`ringBaseAngles`);
+   per-glyph deviation is smoothly bounded with `1.15·tanh(dev/1.15)` and mirrored on the
+   far hemisphere. Back-face glyphs use `ring.revUnits` (reversed phrase units), so words
+   on the purple hemisphere read forward instead of backwards, and a soft limb fade hides
+   the front/back hand-off.
+2. **Globe rotation 30% slower.** `spin 0.05 → 0.035` on the hero, `0.045 → 0.0315` in chat.
+3. **Persian/Arabic in the chat globe.** `tokenizeStream` keeps each RTL *word* as one unit
+   and reverses contiguous RTL runs for visual left-to-right order. Sprites are baked with
+   `ctx.direction = 'rtl'` and `fillText` on the whole word, so joining/shaping is intact
+   (`اخبار` no longer falls apart into `ر ا ب خ ا`). RTL units are trimmed 0.78× so tall
+   Persian ascenders stay inside their band. New unit tests cover this.
+4. **Richer dynamic chat content.** `composeRichPhrases` harvests the user's request, segment
+   titles/tools/bodies/payloads, backend events, reasoning headline, answer headings/bullets,
+   file names, URLs/domains, numeric metrics, model and localized status; ranks and dedupes
+   them into one short phrase per ring (15 bands), debounced with `useSteadyText`.
+5. **Redesigned waves.** `pulses.ts`: a crisp Gaussian crest with a soft trailing halo,
+   continuous shear across the impact latitude (no ±1 sign jump), lower twist/swell bounds.
+   Cleaner motion targets and a gentle birth wave on mount.
+6. **Dynamic orb entrance after keyboard close.** The live card and orb enter with staggered
+   easing (card first, then orb springing from scale 0.48 / y 20 / −6° to rest) while the
+   engine adds its own alpha + size bloom and a birth wave — no abrupt pop.
+7. **Auto-scroll with card growth.** A `ResizeObserver` on the messages column drives an rAF
+   lerp on `scrollTop` while the live card grows, so the expanding answer never pushes the
+   orb out of focus with a jump. Scrolling up cancels the follow.
 
-## Measured on the phone profile (390×844 @3×, headless software Chromium — relative only)
+## Performance (unchanged guarantees)
 
-| mount | autoQuality | glyphs | rings | sprites | drawMs | fps |
-|---|---|---|---|---|---|---|
-| hero 257 @3× | on (adapted density 0.7) | 567 | 7 | 39 | 2.68 | 36 |
-| hero 257 @3× | off (full density) | 806 | 10 | 39 | 3.41 | 27 |
-| chat 184 @3× | on | 567 | 7 | 26 | 2.56 | 54 |
+Sprite buckets stay bounded (12–106 canvases, constant after warm-up), `dpr` remains at full
+device resolution, and adaptive density thins rows at *constant type size* (the old
+`effCfg` multiplied `glyphScale` inversely and doubled the letters — fixed). Headless
+software Chromium at 390×844 @3×, autoQuality on: ~424–670 glyphs, `drawMs ≈ 2.7–3.1 ms`,
+`fps 29–33` (software renderer; real phones with GPU are significantly faster).
 
-Sprite count stays flat (26–39) — the original sprite-churn lag fix still holds, and `dpr`
-remains at full device resolution (no blur traded for speed). drawMs ≈ 2.5–3.4 ms.
+## Honest remaining differences
 
-## Honest remaining differences (visible in the side-by-side)
-
-- **Phrase**: the reference says `IDEAS IN ORBIT ·`; the app uses the user's identity
-  `mamad , just.a.dev ·`, so the letter rhythm differs even with identical geometry.
-- **Typeface**: the reference is a dedicated condensed display face; the app compresses the
-  system bold face to 0.72 horizontally, which is close in proportion but not identical in
-  bowl/stroke shapes (no webfont is bundled, per the earlier Spuntino removal).
-- **Silhouette**: the reference edge is a slightly tighter circle; the app's outer rows still
-  fade a little more softly.
+The reference uses a dedicated condensed display face and its own latitude spacing; we use
+the system 600-weight face with measured advances, so letter bowls and rim curvature differ
+slightly (visible in the side-by-side). The hero keeps the user's `mamad , just.a.dev ·`
+identity rather than swapping in `IDEAS IN ORBIT ·`.
 
 ## Verification
 
-- `npx tsc -b` clean, `npx vitest run` 72/72 (new tests cover continuous ring fill with real
-  metrics, cyclic phrase wrap, uppercase stream, and the global glyph budget).
-- `npm run build` 792.34 kB / 250.69 kB gz.
-- `scripts/orb-agent-e2e.py` `ok: true` (5/5, `mobile_orb_box 257×257`,
-  `globe_implodes_when_the_turn_ends`, no console errors).
+- `npx tsc -b` clean; `npx vitest run` **79/79** (new tests: RTL word units, rich phrase
+  extraction, transform contract, continuous ring budget).
+- `npm run build` 796.54 kB / 252.37 kB gz.
+- `scripts/orb-agent-e2e.py` `ok: true` (5/5, no console errors, `mobile_orb_box 257×257`,
+  `globe_implodes_when_the_turn_ends`).
 - `scripts/mobile-keyboard-e2e.py` `ok: true`.
-- Refreshed phone shots in `frontend/orb-shots/`.

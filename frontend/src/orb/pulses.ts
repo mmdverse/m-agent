@@ -17,15 +17,15 @@ import type { OrbitalPulse, OrbitalPulseOptions } from './types'
 import { clamp } from './math3d'
 
 /** Fraction of the lifetime the wave front needs to reach the antipode. */
-export const TRAVEL_FRACTION = 0.55
+export const TRAVEL_FRACTION = 0.60
 /** Peak twist in radians for strength = 1. */
-export const TWIST_GAIN = 0.42
+export const TWIST_GAIN = 0.30
 /** Hard bound on the total twist, so stacked pulses stay graceful. */
-export const MAX_TWIST = 0.62
+export const MAX_TWIST = 0.48
 /** How far a wave can push a glyph out of its ring (globe units). */
-export const SWELL_GAIN = 0.05
+export const SWELL_GAIN = 0.035
 /** Angular width of the wavefront band, in radians. */
-export const WAVE_WIDTH = 0.62
+export const WAVE_WIDTH = 0.48
 
 export interface PulseSample {
   /** Angular offset applied to the ring's text (radians). */
@@ -114,19 +114,22 @@ export class PulseField {
       // the front sweeps the whole sphere (π) during the travel part of the lifetime
       const travel = p.duration * TRAVEL_FRACTION
       const front = Math.PI * clamp(age / travel, 0, 1)
-      // 1 while the band passes over this point, 0 elsewhere
-      const band = Math.exp(-Math.pow((d - front) / WAVE_WIDTH, 2))
+      // A crisp crest with a soft trailing halo: reads as one travelling ripple, not noise.
+      const crest = Math.exp(-Math.pow((d - front) / WAVE_WIDTH, 2))
+      const halo = 0.22 * Math.exp(-Math.pow((d - front + 0.55) / (WAVE_WIDTH * 2.1), 2))
+      const band = crest + halo
       // the wave loses energy as it expands (surface grows with distance) and ages
       const spread = 1 / (1 + d * 0.55)
-      const decay = age <= travel ? 1 : Math.pow(clamp(1 - (age - travel) / Math.max(1, p.duration - travel), 0, 1), 1.35)
+      const decay = age <= travel ? 1 : Math.pow(clamp(1 - (age - travel) / Math.max(1, p.duration - travel), 0, 1), 1.5)
       const gain = p.strength * intensity * band * spread * decay
       if (gain <= 0.0008) continue
 
-      // glyphs above the impact shear one way, below it the other: the classic twist
-      const dir = lat >= originLat ? 1 : -1
+      // Continuous shear across the impact latitude (no hard ±1 sign flip at the origin).
+      // The small positive offset keeps the impact point itself moving as a gentle twist.
+      const dir = Math.sin(clamp((lat - originLat) * 1.8 + 0.35, -Math.PI / 2, Math.PI / 2))
       twist += dir * gain * TWIST_GAIN
       swell += gain * SWELL_GAIN
-      energy = Math.max(energy, Math.min(1, gain * 1.35))
+      energy = Math.max(energy, Math.min(1, gain * 1.55))
       active++
     }
 
