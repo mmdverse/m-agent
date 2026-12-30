@@ -14,7 +14,7 @@
  * on unmount / hidden tab / off-screen, adaptive resolution, GPU-friendly (no allocations
  * per frame beyond a small glyph buffer we reuse).
  */
-import { buildField, fontSizeFor, type GlyphField } from './layout'
+import { buildField, fontSizeFor, type GlyphDef, type GlyphField, type RingDef } from './layout'
 import {
   approach,
   AXIS_LEAN,
@@ -75,6 +75,8 @@ export const DEFAULT_CONFIG: OrbitalConfig = {
 
 
 const MIN_FONT_PX = 1.6
+/** Duration of the row-swap wave that rolls new wording down the globe on a text change. */
+const SWAP_MS = 1000
 /** One soft key light from the upper left (view space) — gives the globe volume. */
 const LIGHT = { x: -0.42, y: 0.58, z: 0.7 }
 
@@ -93,14 +95,29 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
 
   private field: GlyphField
   private fieldSignature = ''
-  /** Old frame, faded out when the text changes — the globe re-forms instead of snapping. */
+  /**
+   * Row-swap transition: the previous field, kept while a vertical wave sweeps down the
+   * globe and each ring flips to the new wording as the crest passes it (instead of the
+   * whole globe snapping to new text at once).
+   */
+  private prevField: GlyphField | null = null
+  private swapAt = 0
+  /** Stash between the text change and the (possibly incompatible) field rebuild. */
+  private pendingSwapFrom: GlyphField | null = null
+  private pendingSwapAt = 0
+  /** Old frame, faded out when the text changes but the rows cannot be paired up. */
   private ghost: { snap: HTMLCanvasElement; from: number; ms: number } | null = null
   private lastText = ''
   private lastRingText = ''
   private pulses = new PulseField()
 
   private yaw = 0
-  private tiltOffset = 0
+  /** Free rotation around the view's horizontal axis (vertical drag) — never springs back. */
+  private pitch = 0
+  /** Flick momentum for the free rotation (rad/s), decays after release. */
+  private yawVel = 0
+  private pitchVel = 0
+  private lastMoveAt = 0
   private ringPhase: number[] = []
   private ringVel: number[] = []
   private state: OrbitalAgentState = 'IDLE'
@@ -211,11 +228,25 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     if (patch.text != null) this.lastText = patch.text
     if (ringJoin != null) this.lastRingText = ringJoin
     if (textChanged) {
-      // snapshot before the rebuild, so the dissolve starts from what the eye is seeing
-      this.captureGhost()
-      this.pulses.add(0, this.now(), { strength: 0.24 * this.cfg.intensity, duration: 1500 })
+      // keep the old field: a vertical wave sweeps down the globe and every ring flips to
+      // the new wording as the crest passes it (see draw())
+      this.pendingSwapFrom = this.field
+      this.pendingSwapAt = this.now()
     }
     this.refreshField(before !== signatureOf(this.cfg))
+    if (this.pendingSwapFrom) {
+      const sameRows = this.field.layout === 'bands' &&
+        this.pendingSwapFrom.layout === 'bands' &&
+        this.pendingSwapFrom.rings.length === this.field.rings.length
+      if (sameRows) {
+        this.prevField = this.pendingSwapFrom
+        this.swapAt = this.pendingSwapAt
+      } else {
+        // rows cannot be paired 1:1 (density drop, layout switch): dissolve instead
+        this.captureGhost()
+      }
+      this.pendingSwapFrom = null
+    }
     if (this.cfg.paused || this.cfg.prefersReducedMotion) this.renderOnce()
   }
 
@@ -293,8 +324,10 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
         const lon = (j / (steps - 1)) * Math.PI * 2 - Math.PI
         const s = this.pulses.sample(lat, lon, now, this.cfg.intensity)
         // where that spot currently sits on screen, in units of the globe radius
+        const pc = Math.cos(this.pitch), ps = Math.sin(this.pitch)
+        const q = transform({ x: Math.sin(lon) * rr * radius, y: yUnit * radius, z: Math.cos(lon) * rr * radius }, this.yaw, tiltRad)
         const p = project(
-          transform({ x: Math.sin(lon) * rr * radius, y: yUnit * radius, z: Math.cos(lon) * rr * radius }, this.yaw, tiltRad),
+          rotXv(q, pc, ps),
           { radius, perspective: this.cfg.perspective, cx: radius, cy: radius },
         )
         out.push({
@@ -319,7 +352,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
   stats(): {
     glyphs: number; rings: number; quality: number; fps: number; pulses: number
     state: string; running: boolean; reduced: boolean; frames: number; sprites: number; drawMs: number
-    stepMs: number; frameMs: number; resizes: number; density: number; slow: number; slowMs: number; fontPx: number
+    stepMs: number; frameMs: number; resizes: number; density: number; slow: number; slowMs: number; fontPx: number; pitch: number; swap: number; swapRows: number
   } {
     return {
       glyphs: this.field.glyphs.length,
@@ -334,6 +367,9 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
       slowMs: Math.round(this.slowMs),
       frameMs: Math.round(this.frameMs * 100) / 100,
       fontPx: Math.round(fontSizeFor(this.effCfg()) * this.radius() * 100) / 100,
+      pitch: Math.round(this.pitch * 1000) / 1000,
+      swap: this.prevField ? Math.max(0, Math.round(this.swapAt + SWAP_MS - (typeof performance !== 'undefined' ? performance.now() : 0))) : 0,
+      swapRows: this.swapRowsNow(),
       resizes: this.resizeCount,
       pulses: this.pulses.count,
       state: this.state,
@@ -544,10 +580,17 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     this.drag.x = p.x
     this.drag.y = p.y
     this.drag.moved += Math.abs(dx) + Math.abs(dy)
+    const nowMs = this.now()
+    const dtMove = Math.max(8, nowMs - this.lastMoveAt) / 1000
+    this.lastMoveAt = nowMs
+    // free rotation: horizontal drag spins the globe, vertical drag rolls it over its
+    // poles — any direction, no spring-back, with flick momentum on release
     this.yaw += dx * 0.0062
-    this.tiltOffset = clamp(this.tiltOffset + dy * 0.0042, -0.65, 0.65)
+    this.pitch += dy * 0.0050
+    this.yawVel = clamp((dx * 0.0062) / dtMove, -7, 7)
+    this.pitchVel = clamp((dy * 0.0050) / dtMove, -7, 7)
     // a sweep spins the ring under the pointer and its neighbours
-    const pointerLat = this.latitudeAt(p.y)
+    const pointerLat = this.pointOnGlobe(p.x, p.y).latitude
     const rings = this.field.rings
     for (let i = 0; i < rings.length; i++) {
       const proximity = 1 - Math.min(1, Math.abs(rings[i].latitude01 - pointerLat) / 0.55)
@@ -606,36 +649,34 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     const viewX = nx / Math.max(1e-4, k)
     const viewY = ny / Math.max(1e-4, k)
     const viewZ = z
+    // undo the free pitch first — it is applied outermost (view space), so a vertical
+    // drag always rolls the globe around the *screen* horizontal axis, whatever the yaw
+    const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch)
+    const pitX = viewX
+    const pitY = viewY * cp + viewZ * sp
+    const pitZ = -viewY * sp + viewZ * cp
     const tiltRad = this.tiltRad()
     // undo screen-plane tilt (Z), then depth lean (X), then spin around the pole (Y)
     const a = tiltRad * TILT_GAIN
     const ca = Math.cos(a), sa = Math.sin(a)
-    const ux = viewX * ca + viewY * sa
-    const uy = -viewX * sa + viewY * ca
+    const ux = pitX * ca + pitY * sa
+    const uy = -pitX * sa + pitY * ca
     const lean = AXIS_LEAN * Math.min(1, Math.abs(tiltRad) / ((57 * Math.PI) / 180 * TILT_GAIN))
     const cl = Math.cos(lean), sl = Math.sin(lean)
-    const y1 = uy * cl + viewZ * sl
-    const z1 = -uy * sl + viewZ * cl
+    const y1 = uy * cl + pitZ * sl
+    const z1 = -uy * sl + pitZ * cl
     const cyaw = Math.cos(this.yaw), syaw = Math.sin(this.yaw)
     const x0 = ux * cyaw - z1 * syaw
     const z0 = ux * syaw + z1 * cyaw
-    const y0 = y1
     return {
-      latitude: clamp(Math.asin(clamp(y0, -1, 1)) / (Math.PI / 2), -1, 1),
+      latitude: clamp(Math.asin(clamp(y1, -1, 1)) / (Math.PI / 2), -1, 1),
       longitude: Math.atan2(x0, z0),
     }
   }
 
-  /** Convert a screen y to a latitude on the near hemisphere (−1 bottom … +1 top). */
-  latitudeAt(screenY: number): number {
-    const radius = this.radius()
-    const cy = this.height / 2
-    return clamp((cy - screenY) / Math.max(1, radius), -1, 1)
-  }
-
-  /** Current tilt in radians: the configured lean plus any live drag offset. */
+  /** Current tilt in radians: the configured screen-plane lean of the latitude rows. */
   private tiltRad(): number {
-    return ((this.cfg.tilt * Math.PI) / 180) + this.tiltOffset
+    return (this.cfg.tilt * Math.PI) / 180
   }
 
   private radius(): number {
@@ -737,7 +778,22 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
       if (this.ringPhase[i] > Math.PI * 2) this.ringPhase[i] -= Math.PI * 2
       if (this.ringPhase[i] < -Math.PI * 2) this.ringPhase[i] += Math.PI * 2
     }
-    this.tiltOffset *= Math.exp(-dt / 1.2)
+    // free-rotation momentum: while the pointer is down it is refreshed by every move
+    // event and bleeds away fast (a held-still finger must not flick on release);
+    // after release it decays gently, like a spun globe in the hand
+    if (this.drag.dragging) {
+      const bleed = Math.exp(-dt / 0.06)
+      this.yawVel *= bleed
+      this.pitchVel *= bleed
+    } else {
+      this.yaw += this.yawVel * dt
+      this.pitch += this.pitchVel * dt
+      const glide = Math.exp(-dt / 1.1)
+      this.yawVel *= glide
+      this.pitchVel *= glide
+    }
+    if (this.pitch > Math.PI * 2) this.pitch -= Math.PI * 2
+    if (this.pitch < -Math.PI * 2) this.pitch += Math.PI * 2
     this.pulses.tick(now)
   }
 
@@ -790,106 +846,33 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     if (birth <= 0.001) return
 
     // back-to-front so the near hemisphere covers the far one
-    const order = this.drawOrder(glyphs.length)
     const projOpts = { radius, perspective: this.cfg.perspective, cx, cy }
     const SURFACE_EPS = 0.003 // constant, tiny offset along the radial normal (globe units)
-
-    for (let k = 0; k < order.length; k++) {
-      const g = glyphs[order[k]]
-      const ring = g.ring >= 0 ? rings[g.ring] : null
-      const pulse = this.pulses.sample(g.latitude01, g.theta + (ring ? this.ringPhase[g.ring] : 0), now, this.cfg.intensity)
-      const phase = ring ? this.ringPhase[g.ring] + (ring.dir < 0 ? -pulse.twist : pulse.twist) : pulse.twist * 0.5
-      const theta = g.theta + phase
-      // ---- exact orthonormal tangent frame on the sphere at this glyph ----------------
-      const frame = tangentFrame(theta, g.latitude)
-      const { normal: N, east: E, north: L } = frame
-      // Glyphs sit at a constant tiny offset above the true sphere: waves travel in
-      // texture/phase space (twist + energy), never lifting letters off the coating.
-      const rPx = radius * (1 + SURFACE_EPS)
-      const pos = transform(
-        { x: N.x * rPx, y: N.y * rPx, z: N.z * rPx }, this.yaw, tiltRad)
-      const p = project(pos, projOpts)
-      if (p.sx < -radius || p.sx > w + radius || p.sy < -radius || p.sy > h + radius) continue
-
-      const front = p.front
-      const depthT = (p.depth + 1) / 2 // 0 far … 1 near
-      let ink = front ? frontInk : backInk
-      const lit = clamp((pos.x * LIGHT.x + pos.y * LIGHT.y + pos.z * LIGHT.z) / Math.max(1, radius), 0, 1)
-      const frontLit = 1 - (1 - lit) * clamp((radius - 38) / 70, 0.25, 1) * 0.22
-      let alpha = front ? 0.90 + 0.10 * frontLit : this.cfg.backOpacity * (0.82 + 0.18 * depthT)
-
-      // Surface facing = |N_rot · view| = |pos.z| / rPx: 1 head-on, 0 at the limb.
-      // The affine tangent quad shrinks to a sliver there, so fade it out just like a
-      // mipmapped texture does — no hairs poking off the silhouette.
-      const facing = clamp(Math.abs(pos.z) / Math.max(1e-3, rPx), 0, 1)
-      const edgeFade = smoothstep(0.22, 0.55, facing)
-      if (edgeFade <= 0.02) continue
-      alpha *= (front ? 0.60 + 0.40 * facing : 1) * edgeFade
-
-      // Rim tint follows the *view-space* silhouette, not the globe's polar equator:
-      // compressed letters near the limb take the back/highlight ink like the reference.
-      const viewEdge = clamp(Math.hypot(pos.x, pos.y) / Math.max(1e-3, rPx), 0, 1)
-      const rimT = this.cfg.rim * Math.pow(viewEdge, 4)
-      if (rimT > 0.18) ink = highlightInk
-      if (rimT > 0.01) alpha = Math.min(1, alpha + rimT * 0.08)
-
-      if (this.cfg.highlight > 0 && this.pointer.active) {
-        const dx = p.sx - this.pointer.x, dy = p.sy - this.pointer.y
-        const d = Math.hypot(dx, dy)
-        if (d < pointerRadius) {
-          const t = Math.pow(1 - d / pointerRadius, 2.2) * this.cfg.highlight
-          if (t > 0.25) ink = highlightInk
-          alpha = Math.min(1, alpha + t * 0.5)
-        }
-      }
-      if (pulse.energy > 0.001) {
-        if (pulse.energy > 0.3) ink = highlightInk
-        alpha = Math.min(1, alpha + pulse.energy * 0.28)
-      }
-      alpha *= this.motion.presence * birth
-      if (alpha <= 0.02) continue
-
-      // Constant physical size on the surface — matches the layout's measured arc-length
-      // spacing exactly, so a band never overlaps or gaps regardless of depth. Perspective
-      // foreshortening of the tangent quad supplies the depth cue.
-      const drawSize = Math.max(MIN_FONT_PX, g.fontSize * radius * bloom * (g.rtl ? 0.78 : 1))
-      const unit = front ? g.char : (ring ? ring.revUnits[g.unitIndex % ring.revUnits.length] : g.char)
-      const sprite = this.spriteFor(unit, ink, drawSize * s, g.rtl)
-      if (!sprite) continue
-      const kScale = drawSize / sprite.px
-      const halfW = sprite.w * kScale * 0.5
-      const halfH = sprite.h * kScale * 0.5
-
-      // On the far hemisphere rotate the local frame 180° around the radial normal
-      // (−E, −L) so back words stay upright and read forward; the limb fade hides the
-      // hand-off where the tangent plane turns edge-on.
-      const flip = front ? 1 : -1
-      const ePx = { x: E.x * halfW * flip, y: E.y * halfW * flip, z: E.z * halfW * flip }
-      const lPx = { x: L.x * halfH * flip, y: L.y * halfH * flip, z: L.z * halfH * flip }
-      const eV = transform(ePx, this.yaw, tiltRad)
-      const lV = transform(lPx, this.yaw, tiltRad)
-      // Exact projected half-axes (analytic difference of perspective projection):
-      // proj(P+v) − proj(P−v) = 2·(k·v.x + α·P.x, −(k·v.y + α·P.y)), α = persp·v.z/radius.
-      // This is the *exact* tangent quad, with zero extra allocations per glyph.
-      const perspScale = p.scale
-      const perspK = this.cfg.perspective / radius
-      const ex = perspScale * eV.x + perspK * eV.z * pos.x
-      const ey = perspScale * eV.y + perspK * eV.z * pos.y
-      const vx = perspScale * lV.x + perspK * lV.z * pos.x
-      const vy = perspScale * lV.y + perspK * lV.z * pos.y
-
-      // Affine map from sprite pixels onto the projected tangent quad. Both axes follow the
-      // true surface curvature continuously — no artificial rotation, squash or stand-up.
-      // project() flips y (screen down), so the screen axes are E=(ex,−ey) and −L=(−vx,+vy).
-      const a = (2 * ex / sprite.w) * s
-      const b = (-2 * ey / sprite.w) * s
-      const c = (-2 * vx / sprite.h) * s
-      const d = (2 * vy / sprite.h) * s
-      if (Math.abs(a * d - b * c) < 1e-6) continue
-      ctx.globalAlpha = alpha
-      ctx.setTransform(a, b, c, d, p.sx * s, p.sy * s)
-      ctx.drawImage(sprite.canvas, -sprite.w / 2, -sprite.h / 2)
+    const pc = Math.cos(this.pitch), ps = Math.sin(this.pitch)
+    const env: PaintEnv = {
+      ctx, s, w, h, radius, projOpts, tiltRad, pc, ps,
+      frontInk, backInk, highlightInk, pointerRadius, birth, bloom,
     }
+
+    // Row-swap transition: rings the crest has already passed draw the new field, the rest
+    // still draw the previous one — the new wording rolls down the globe with the wave.
+    const swapping = this.prevField !== null && now - this.swapAt < SWAP_MS &&
+      this.prevField.rings.length === rings.length
+    if (swapping && this.prevField) {
+      const front01 = 1.06 - 2.12 * clamp((now - this.swapAt) / SWAP_MS, 0, 1)
+      const items = this.swapItems(front01)
+      for (let k = 0; k < items.length; k++) {
+        this.paintGlyph(env, items[k].g, items[k].ring, items[k].boost, now)
+      }
+    } else {
+      const order = this.drawOrder(glyphs.length)
+      for (let k = 0; k < order.length; k++) {
+        const g = glyphs[order[k]]
+        const ring = g.ring >= 0 ? rings[g.ring] : null
+        this.paintGlyph(env, g, ring, 0, now)
+      }
+    }
+    if (this.prevField && now - this.swapAt >= SWAP_MS) this.prevField = null
     ctx.setTransform(1, 0, 0, 1, 0, 0)
     ctx.globalAlpha = 1
 
@@ -904,6 +887,151 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
         ctx.globalAlpha = 1
       }
     }
+  }
+
+  /**
+   * Paint one glyph: sample the pulse field at its (rotated) position, build the exact
+   * projected tangent quad and blit its sprite. `boost` (0…1) is the row-swap crest — it
+   * lifts and lights the row that is currently flipping to the new wording.
+   */
+  private paintGlyph(env: PaintEnv, g: GlyphDef, ring: RingDef | null, boost: number, now: number): void {
+    const { ctx, s, radius, tiltRad } = env
+    const pulse = this.pulses.sample(g.latitude01, g.theta + (ring ? this.ringPhase[g.ring] : 0), now, this.cfg.intensity)
+    const phase = ring ? this.ringPhase[g.ring] + (ring.dir < 0 ? -pulse.twist : pulse.twist) : pulse.twist * 0.5
+    const theta = g.theta + phase
+    // ---- exact orthonormal tangent frame on the sphere at this glyph ----------------
+    const frame = tangentFrame(theta, g.latitude)
+    const { normal: N, east: E, north: L } = frame
+    // Glyphs sit at a tiny offset above the true sphere. The vertical wave lifts the row
+    // it passes (pulse.swell), as does the crest of a text swap (boost).
+    const rPx = radius * (1 + 0.003 + pulse.swell + boost * 0.085)
+    const pos = rotXv(
+      transform({ x: N.x * rPx, y: N.y * rPx, z: N.z * rPx }, this.yaw, tiltRad),
+      env.pc, env.ps)
+    const p = project(pos, env.projOpts)
+    if (p.sx < -radius || p.sx > env.w + radius || p.sy < -radius || p.sy > env.h + radius) return
+
+    const front = p.front
+    const depthT = (p.depth + 1) / 2 // 0 far … 1 near
+    let ink = front ? env.frontInk : env.backInk
+    const lit = clamp((pos.x * LIGHT.x + pos.y * LIGHT.y + pos.z * LIGHT.z) / Math.max(1, radius), 0, 1)
+    const frontLit = 1 - (1 - lit) * clamp((radius - 38) / 70, 0.25, 1) * 0.22
+    let alpha = front ? 0.90 + 0.10 * frontLit : this.cfg.backOpacity * (0.82 + 0.18 * depthT)
+
+    // Surface facing = |N_rot · view| = |pos.z| / rPx: 1 head-on, 0 at the limb.
+    // The affine tangent quad shrinks to a sliver there, so fade it out just like a
+    // mipmapped texture does — no hairs poking off the silhouette.
+    const facing = clamp(Math.abs(pos.z) / Math.max(1e-3, rPx), 0, 1)
+    const edgeFade = smoothstep(0.22, 0.55, facing)
+    if (edgeFade <= 0.02) return
+    alpha *= (front ? 0.60 + 0.40 * facing : 1) * edgeFade
+
+    // Rim tint follows the *view-space* silhouette, not the globe's polar equator:
+    // compressed letters near the limb take the back/highlight ink like the reference.
+    const viewEdge = clamp(Math.hypot(pos.x, pos.y) / Math.max(1e-3, rPx), 0, 1)
+    const rimT = this.cfg.rim * Math.pow(viewEdge, 4)
+    if (rimT > 0.18) ink = env.highlightInk
+    if (rimT > 0.01) alpha = Math.min(1, alpha + rimT * 0.08)
+
+    if (this.cfg.highlight > 0 && this.pointer.active) {
+      const dx = p.sx - this.pointer.x, dy = p.sy - this.pointer.y
+      const d = Math.hypot(dx, dy)
+      if (d < env.pointerRadius) {
+        const t = Math.pow(1 - d / env.pointerRadius, 2.2) * this.cfg.highlight
+        if (t > 0.25) ink = env.highlightInk
+        alpha = Math.min(1, alpha + t * 0.5)
+      }
+    }
+    const energy = Math.max(pulse.energy, boost * 0.9)
+    if (energy > 0.001) {
+      if (energy > 0.3) ink = env.highlightInk
+      alpha = Math.min(1, alpha + energy * 0.28)
+    }
+    alpha *= this.motion.presence * env.birth
+    if (alpha <= 0.02) return
+
+    // Constant physical size on the surface — matches the layout's measured arc-length
+    // spacing exactly, so a band never overlaps or gaps regardless of depth. Perspective
+    // foreshortening of the tangent quad supplies the depth cue; the swap crest pops the
+    // row slightly larger as it flips.
+    const drawSize = Math.max(MIN_FONT_PX, g.fontSize * radius * env.bloom * (1 + 0.10 * boost) * (g.rtl ? 0.78 : 1))
+    const unit = front ? g.char : (ring ? ring.revUnits[g.unitIndex % ring.revUnits.length] : g.char)
+    const sprite = this.spriteFor(unit, ink, drawSize * s, g.rtl)
+    if (!sprite) return
+    const kScale = drawSize / sprite.px
+    const halfW = sprite.w * kScale * 0.5
+    const halfH = sprite.h * kScale * 0.5
+
+    // On the far hemisphere rotate the local frame 180° around the radial normal
+    // (−E, −L) so back words stay upright and read forward; the limb fade hides the
+    // hand-off where the tangent plane turns edge-on.
+    const flip = front ? 1 : -1
+    const ePx = { x: E.x * halfW * flip, y: E.y * halfW * flip, z: E.z * halfW * flip }
+    const lPx = { x: L.x * halfH * flip, y: L.y * halfH * flip, z: L.z * halfH * flip }
+    const eV = rotXv(transform(ePx, this.yaw, tiltRad), env.pc, env.ps)
+    const lV = rotXv(transform(lPx, this.yaw, tiltRad), env.pc, env.ps)
+    // Exact projected half-axes (analytic difference of perspective projection):
+    // proj(P+v) − proj(P−v) = 2·(k·v.x + α·P.x, −(k·v.y + α·P.y)), α = persp·v.z/radius.
+    // This is the *exact* tangent quad, with zero extra allocations per glyph.
+    const perspScale = p.scale
+    const perspK = this.cfg.perspective / radius
+    const ex = perspScale * eV.x + perspK * eV.z * pos.x
+    const ey = perspScale * eV.y + perspK * eV.z * pos.y
+    const vx = perspScale * lV.x + perspK * lV.z * pos.x
+    const vy = perspScale * lV.y + perspK * lV.z * pos.y
+
+    // Affine map from sprite pixels onto the projected tangent quad. Both axes follow the
+    // true surface curvature continuously — no artificial rotation, squash or stand-up.
+    // project() flips y (screen down), so the screen axes are E=(ex,−ey) and −L=(−vx,+vy).
+    const a = (2 * ex / sprite.w) * s
+    const b = (-2 * ey / sprite.w) * s
+    const c = (-2 * vx / sprite.h) * s
+    const d = (2 * vy / sprite.h) * s
+    if (Math.abs(a * d - b * c) < 1e-6) return
+    ctx.globalAlpha = alpha
+    ctx.setTransform(a, b, c, d, p.sx * s, p.sy * s)
+    ctx.drawImage(sprite.canvas, -sprite.w / 2, -sprite.h / 2)
+  }
+
+  /** QA: how many rings the in-flight row-swap wave has already flipped (0 when idle). */
+  private swapRowsNow(): number {
+    if (!this.prevField) return this.field.rings.length
+    const front01 = 1.06 - 2.12 * clamp(((typeof performance !== 'undefined' ? performance.now() : 0) - this.swapAt) / SWAP_MS, 0, 1)
+    let n = 0
+    for (const r of this.field.rings) if (r.latitude01 > front01) n++
+    return n
+  }
+
+  private _swapBuf: Array<{ g: GlyphDef; ring: RingDef; boost: number; z: number }> = []
+  /**
+   * Merged draw list for the row-swap transition: rings above the crest come from the new
+   * field, rings below it from the previous one, and the crest row carries a boost that
+   * lifts and lights it. Depth-sorted like the regular path.
+   */
+  private swapItems(front01: number): Array<{ g: GlyphDef; ring: RingDef; boost: number; z: number }> {
+    const buf = this._swapBuf
+    buf.length = 0
+    const of = this.prevField
+    if (!of) return buf
+    const rings = this.field.rings
+    for (let i = 0; i < rings.length; i++) {
+      const rn = rings[i]
+      const ro = of.rings[i]
+      const swapped = rn.latitude01 > front01
+      const src = swapped ? this.field : of
+      const ring = swapped ? rn : ro
+      const d = rn.latitude01 - front01
+      const boost = Math.exp(-(d * d) / (2 * 0.14 * 0.14))
+      const phase = this.ringPhase[i]
+      const glyphs = src.glyphs
+      for (let j = 0; j < glyphs.length; j++) {
+        const g = glyphs[j]
+        if (g.ring !== i) continue
+        buf.push({ g, ring, boost, z: Math.cos(g.theta + phase) * ring.radius })
+      }
+    }
+    buf.sort((a, b) => a.z - b.z)
+    return buf
   }
 
   private _order: number[] = []
@@ -1014,6 +1142,35 @@ function stripOptions(o: EngineOptions): Partial<OrbitalConfig> {
 
 function signatureOf(cfg: OrbitalConfig): string {
   return [cfg.text, cfg.layout, cfg.bands, cfg.glyphScale, cfg.spacing, cfg.letterSpacing, cfg.lineHeight, cfg.fontSize, (cfg.ringText || []).join('~'), cfg.uppercase].join('|')
+}
+
+/** Precomputed per-frame state handed to `paintGlyph` (avoids re-reading cfg per glyph). */
+interface PaintEnv {
+  ctx: CanvasRenderingContext2D
+  /** Device-pixel scale (dpr × quality). */
+  s: number
+  w: number
+  h: number
+  radius: number
+  projOpts: { radius: number; perspective: number; cx: number; cy: number }
+  tiltRad: number
+  /** cos/sin of the free pitch rotation (view-space X). */
+  pc: number
+  ps: number
+  frontInk: Rgba
+  backInk: Rgba
+  highlightInk: Rgba
+  pointerRadius: number
+  birth: number
+  bloom: number
+}
+
+/**
+ * Rotate a view-space vector around the view's horizontal (X) axis — the free vertical
+ * rotation the pointer drag accumulates. `c`/`s` are cos/sin of the pitch angle.
+ */
+function rotXv(v: { x: number; y: number; z: number }, c: number, s: number): { x: number; y: number; z: number } {
+  return { x: v.x, y: v.y * c - v.z * s, z: v.y * s + v.z * c }
 }
 
 function smoothstep(a: number, b: number, x: number): number {

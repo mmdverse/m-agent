@@ -1,30 +1,36 @@
 /**
- * Pulse field — twisting waves that travel across the sphere from a real impact point.
+ * Pulse field — vertical waves that travel across the rows of the sphere.
  *
- * A pulse is not an animation of the whole globe. It is born at one point (latitude +
- * longitude) and its wavefront expands along the surface in every direction, so:
+ * A pulse is not an animation of the whole globe. It is born at one row (latitude) and its
+ * wavefront sweeps *vertically* over the rings, so:
  *
- *  · a click in the middle sends the wave out to both sides and around the back,
- *  · a click at the bottom sends it up and over the top.
+ *  · a tap on the top row sends the wave straight down the sphere, row by row;
+ *  · a tap on a middle row sends it both up and down at the same time;
+ *  · a whole ring reacts together — the wave lives in latitude, not longitude.
  *
- * Each glyph reacts when the front reaches it (`|d − r|` small) and then decays. Independent
- * pulses simply add up, so several can run at once without breaking the natural rotation,
- * and the summed twist is clamped so the globe never looks broken.
+ * Each row reacts when the front reaches it (`|lat − front|` small): the row **lifts** off
+ * the surface (`swell`), brightens (`energy`) and picks up a light residual shear (`twist`),
+ * then all three decay. Independent pulses simply add up, so several can run at once without
+ * breaking the natural rotation, and the summed lift/twist is clamped so the globe never
+ * looks broken.
  *
  * Pure and unit-tested; the renderer samples it once per glyph per frame.
  */
 import type { OrbitalPulse, OrbitalPulseOptions } from './types'
 import { clamp } from './math3d'
 
-/** Fraction of the lifetime the wave front needs to reach the antipode. */
+/** Fraction of the lifetime the wave front needs to reach both poles. */
 export const TRAVEL_FRACTION = 0.60
-/** Peak twist in radians for strength = 1. */
-export const TWIST_GAIN = 0.30
+/**
+ * Residual shear in radians for strength = 1. The wave is vertical (lift + brightness);
+ * this keeps only a whisper of the old horizontal slide so rows still breathe.
+ */
+export const TWIST_GAIN = 0.08
 /** Hard bound on the total twist, so stacked pulses stay graceful. */
 export const MAX_TWIST = 0.48
-/** How far a wave can push a glyph out of its ring (globe units). */
-export const SWELL_GAIN = 0.035
-/** Angular width of the wavefront band, in radians. */
+/** How far a wave lifts a row off the surface (globe units) at its crest. */
+export const SWELL_GAIN = 0.055
+/** Angular width of the wavefront band, in radians of latitude. */
 export const WAVE_WIDTH = 0.48
 
 export interface PulseSample {
@@ -95,7 +101,8 @@ export class PulseField {
   /**
    * Sample the field at one point of the sphere.
    *
-   * `latitude01` is −1…+1, `longitude` is radians (−π…+π, 0 = front).
+   * `latitude01` is −1…+1, `longitude` is radians (−π…+π, 0 = front — accepted for API
+   * compatibility; the vertical wave reacts by row, so longitude does not attenuate it).
    * `intensity` scales every pulse (agent driven).
    */
   sample(latitude01: number, longitude: number, now: number, intensity = 1): PulseSample {
@@ -109,33 +116,36 @@ export class PulseField {
       const age = now - p.born
       if (age < 0 || age > p.duration) continue
       const originLat = p.latitude * (Math.PI / 2)
-      const d = angularDistance(lat, longitude, originLat, p.longitude)
+      // Vertical travel: the front sweeps from the origin row towards BOTH poles at once,
+      // covering the full meridian (π) during the travel part of the lifetime. Every
+      // longitude of a row reacts together — the wave is a latitudinal band.
+      const d = Math.abs(lat - originLat)
 
-      // the front sweeps the whole sphere (π) during the travel part of the lifetime
       const travel = p.duration * TRAVEL_FRACTION
       const front = Math.PI * clamp(age / travel, 0, 1)
       // A crisp crest with a soft trailing halo: reads as one travelling ripple, not noise.
       const crest = Math.exp(-Math.pow((d - front) / WAVE_WIDTH, 2))
       const halo = 0.22 * Math.exp(-Math.pow((d - front + 0.55) / (WAVE_WIDTH * 2.1), 2))
       const band = crest + halo
-      // the wave loses energy as it expands (surface grows with distance) and ages
+      // the wave loses energy as it spreads over more rows and ages
       const spread = 1 / (1 + d * 0.55)
       const decay = age <= travel ? 1 : Math.pow(clamp(1 - (age - travel) / Math.max(1, p.duration - travel), 0, 1), 1.5)
       const gain = p.strength * intensity * band * spread * decay
       if (gain <= 0.0008) continue
 
-      // Continuous shear across the impact latitude (no hard ±1 sign flip at the origin).
-      // The small positive offset keeps the impact point itself moving as a gentle twist.
-      const dir = Math.sin(clamp((lat - originLat) * 1.8 + 0.35, -Math.PI / 2, Math.PI / 2))
-      twist += dir * gain * TWIST_GAIN
+      // Rows are lifted off the coating as the crest passes under them — the vertical
+      // "heave" that replaces the old horizontal slide as the wave's main act.
       swell += gain * SWELL_GAIN
+      // A light residual shear, opposite sign above and below the origin row.
+      const shear = Math.tanh((lat - originLat) * 2.2)
+      twist += shear * gain * TWIST_GAIN
       energy = Math.max(energy, Math.min(1, gain * 1.55))
       active++
     }
 
     return {
       twist: clamp(twist, -MAX_TWIST, MAX_TWIST),
-      swell: clamp(swell, 0, SWELL_GAIN * 6),
+      swell: clamp(swell, 0, SWELL_GAIN * 3),
       energy,
       active,
     }

@@ -64,3 +64,31 @@ Removed the three suggestion cards (`Check system health`, `Search latest AI new
 - `scripts/mobile-keyboard-e2e.py` `ok: true`.
 - Hero (390×844 dpr3): `glyphs 974 · rings 13 · quality 1 · density 1 · fps 36 ·
   drawMs 3.37 · fontPx 13.26` — full device resolution retained (no blur traded for speed).
+
+## Round 6 (2026-12-30) — bigger hero letters, free rotation, vertical waves, row-swap
+
+Four user-directed changes on top of the round-5 look:
+
+1. **Hero type size**: homepage globe `bands 13 → 11`, `glyphScale 0.54 → 0.64` — two rows
+   removed, remaining letters visibly larger (`fontPx 13.26 → 18.57` at 390×844 dpr3).
+2. **Free rotation**: vertical drag now pitches the globe over its poles (any direction),
+   with flick momentum and gentle decay; the old tilt spring-back is gone. `pointOnGlobe`
+   inverts the pitch first, so hits stay truthful at any orientation.
+3. **Vertical waves**: `PulseField` redesigned — the wavefront sweeps in *latitude* from the
+   impact row towards **both poles at once** (a middle tap travels up and down
+   simultaneously), lifting whole rows (`swell`, rows rise off the coating) and lighting
+   them; the old horizontal twist is reduced to a light shear. Longitude no longer matters:
+   a full ring reacts together.
+4. **Row-swap on text change** (chat + all globes): instead of a global dissolve, the engine
+   keeps the previous field and rolls a crest down the rings — rows above the crest already
+   show the new wording, rows below still show the old one, and the crest row lifts and
+   lights as it flips (`SWAP_MS 1000`, pairs 1:1 with `latitude01`; falls back to the
+   dissolve when row counts differ, e.g. adaptive density drop).
+
+Verification: `tsc -b` clean; `vitest` **84/84** (rewritten vertical pulse suite + geometry);
+`scripts/orb-wave-check.py` `ok: true` — wave fires, whole rows move together
+(`lit_row_spread 0.0`), travels down the rows, decays to rest;
+`scripts/orb-round6-check.py` `ok: true` — hero 11 bands, pitch 1.43 rad **stays** (no
+spring-back), counter-drag returns, swap crest sweeps 0→15 rows monotonically;
+`scripts/orb-agent-e2e.py` `ok: true` (9/9, 4 live text changes through the new swap path,
+no console errors); `scripts/mobile-keyboard-e2e.py` `ok: true`.

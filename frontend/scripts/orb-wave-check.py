@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Prove the click wave on the live canvas — wiring, direction, spread, decay.
+"""Prove the click wave on the live canvas — wiring, vertical direction, decay.
 
 What is checked here is the part that only a browser can tell us: that a real pointer click
-lands on the right point of the globe and starts a wave there. The shape of the wave itself
-(front radius, both-side symmetry, decay curve) is unit-tested deterministically in
-`src/orb/pulses.test.ts`.
+lands on the right row of the globe and starts a wave there. The wave itself is vertical
+(it sweeps the rows from the impact latitude towards both poles, lifting them), so the
+profile is watched per *latitude* over time, not per longitude:
 
   · clicking the middle fires at the front of the sphere;
-  · clicking lower and lower walks the impact southwards (finishing in the south);
-  · the wave is alive after the click and expands laterally over time;
+  · clicking lower and lower walks the impact southwards (finning in the south);
+  · the wave is alive after the click and travels DOWN over the rows over time;
+  · the wave lights whole rows (every longitude of a row moves together);
   · it decays back to rest.
 
 Usage: python3 scripts/orb-wave-check.py [--base http://127.0.0.1:5177]
@@ -25,20 +26,30 @@ from playwright.sync_api import sync_playwright
 OUT = pathlib.Path(__file__).resolve().parents[1] / "orb-shots"
 
 
-def profile(page) -> dict:
-    raw = page.evaluate("() => window.__orb.bands.pulseProfile(19)")
+def profile(page) -> list[dict]:
+    raw = page.evaluate("() => window.__orb.bands.pulseProfile(11)")
     if not raw:
-        return {"total": 0, "width": 0}
-    lit = [r for r in raw if abs(r["twist"]) > 0.02]
-    total = sum(abs(r["twist"]) for r in raw)
-    best = max(raw, key=lambda r: abs(r["twist"]))
-    return {
-        "total": round(total, 3),
-        "width": round((max(r["x"] for r in lit) - min(r["x"] for r in lit)) if lit else 0, 3),
-        "peak_x": round(best["x"], 2),
-        "peak_y": round(best["y"], 2),
-        "peak_twist": round(best["twist"], 3),
-    }
+        return []
+    return raw
+
+
+def rows_energy(raw: list[dict]) -> dict[float, float]:
+    """Mean energy per latitude bucket (the wave is a row band: longitude is irrelevant)."""
+    rows: dict[float, list[float]] = {}
+    for r in raw:
+        rows.setdefault(round(r["lat"], 2), []).append(r["energy"])
+    return {k: sum(v) / len(v) for k, v in sorted(rows.items())}
+
+
+def lit_row_spread(raw: list[dict]) -> float:
+    """Max energy spread *inside* any lit row — ~0 when the whole row moves together."""
+    rows: dict[float, list[float]] = {}
+    for r in raw:
+        rows.setdefault(round(r["lat"], 2), []).append(r["energy"])
+    lit = [v for v in rows.values() if max(v) > 0.05]
+    if not lit:
+        return 0.0
+    return max(max(v) - min(v) for v in lit)
 
 
 def main() -> int:
@@ -65,30 +76,39 @@ def main() -> int:
             page.wait_for_timeout(2200)  # let it die before the next click
         out["landings"] = landings
 
-        # one clean click in the middle, then watch the wave grow and die
+        # one clean click in the middle, then watch the wave travel down the rows
         page.mouse.click(cx, box["y"] + box["height"] * 0.5)
         out["centre_origin"] = page.evaluate("() => window.__orb.bands.lastPulse()")
-        early = profile(page)
-        page.wait_for_timeout(320)
-        late = profile(page)
+        early_raw = profile(page)
+        early_rows = rows_energy(early_raw)
+        page.wait_for_timeout(420)
+        late_raw = profile(page)
+        late_rows = rows_energy(late_raw)
         page.wait_for_timeout(2600)
-        rest = profile(page)
-        out["wave"] = {"early": early, "late": late, "rest": rest}
+        rest_raw = profile(page)
+        rest_rows = rows_energy(rest_raw)
+        out["wave"] = {
+            "early": early_rows, "late": late_rows, "rest": rest_rows,
+            "lit_row_spread": round(lit_row_spread(late_raw), 3),
+        }
         page.screenshot(path=str(OUT / "40-wave-still.png"), clip=box)
         browser.close()
 
     land = out["landings"]
     lat = [land["top"]["latitude"], land["middle"]["latitude"], land["bottom"]["latitude"]]
+    peak_early = max(early_rows, key=lambda k: early_rows[k])
+    peak_late = max(late_rows, key=lambda k: late_rows[k])
     checks = {
         "click_middle_hits_the_front": abs(land["middle"]["longitude"]) < 0.6,
         "click_walks_southwards": lat[0] > lat[1] > lat[2],
         "click_bottom_is_the_south": lat[2] < -0.15,
-        "wave_fires": max(early["total"], late["total"]) > 0.5,
-        "wave_spreads_laterally": late["width"] > early["width"] + 0.05,
-        "wave_decays_to_rest": rest["total"] < 0.2,
+        "wave_fires": max(early_rows.values()) > 0.15,
+        "row_band_whole_rows_react": out["wave"]["lit_row_spread"] < 0.08,
+        "wave_travels_down_the_rows": peak_late < peak_early - 0.05,
+        "wave_decays_to_rest": max(rest_rows.values()) < 0.05,
     }
     out["checks"] = checks
-    out["ok"] = all(checks.values())
+    out["ok"] = all(v for k, v in checks.items() if isinstance(v, bool))
     print(json.dumps(out, indent=2, ensure_ascii=False))
     return 0 if out["ok"] else 1
 

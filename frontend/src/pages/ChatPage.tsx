@@ -438,8 +438,8 @@ export const ChatPage: React.FC = () => {
               state={orb.state}
               pulseSignal={orb.pulseSignal}
               pulseLatitude={orb.pulseLatitude}
-              bands={13}
-              glyphScale={0.54}
+              bands={11}
+              glyphScale={0.64}
               spacing={0.82}
               letterSpacing={0.10}
               lineHeight={1}
