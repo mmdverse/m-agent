@@ -111,6 +111,8 @@ export interface MOrbitalCoreHandle {
   pulseCount(): number
   /** QA hook: the pulse field on a lat/lon grid (see engine.pulseProfile). */
   pulseProfile(steps?: number): { lat: number; lon: number; twist: number; energy: number; x: number; y: number; front: boolean }[]
+  /** QA: unit/hemisphere/orientation state of the first glyphs of one ring. */
+  glyphTrace(ringIndex: number, n?: number): Array<{ i: number; ch: string; front: boolean; flipped: boolean; yaw: number; pitch: number }>
   /** QA hook: where the newest pulse started (globe coordinates). */
   lastPulse(): { latitude: number; longitude: number; at: number } | null
   /** Layout probe: renderer box vs element box (diagnostics). */

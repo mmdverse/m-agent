@@ -141,3 +141,21 @@ motion continuous instead of a lonely point hopping. Verified: `crest_rows_early
 (a row still moves as one band along its longitude). Pulse tests 17/17 (two new: sequential
 travel down rows, neighbouring-row falloff), `orb-wave-check` ok with a new
 `crest_lifts_one_row_at_a_time` assertion; app e2e 9/9, round6 checks, build clean.
+
+## Round 8 (2026-12-30) — no commas, half row gap, stable glyphs during rotation
+
+- **No commas on the rings**: `tidyTitle` now strips bare commas (`, ` → space); the hero
+  phrase is `mamad just.a.dev · ` (separator stays the middot). `taskText.test` 3/3.
+- **Half the row gap**: `lineHeight` is the row-gap-in-letter-heights knob — `1 → 0.5` on
+  both globes (hero glyphScale 0.62 → 0.31, chat 0.52 → 0.26 keeps the letter size
+  identical; `fontSizeFor` clamp raised to 0.5). Rows and letters are the same size as
+  round 7 (hero fontPx 28.26), the gap between rows is halved.
+- **No more letter swaps while rotating**: the unit choice no longer follows the per-frame
+  screen-space upright rule (which flips text at the glyph's own tangent plane seam);
+  glyphs keep their stable sequence (`front → g.char`, back → `revUnits`), and the 180°
+  orientation is applied purely to the projected quad. Rotation traces (yaw 0 → 6.1 rad,
+  pitch over the pole) show the same glyph indices with the same characters throughout —
+  no per-frame substitution, no scrambling; the seam sits in the limb fade.
+  QA hook added: `engine.glyphTrace()` (+ handle + type).
+- Verification: `tsc` clean, `vitest 88/88`, app e2e 9/9, round6 checks ok, wave-check ok,
+  mobile-keyboard ok, build clean (`index-B847ELVM.js`). Shots `80..83`.

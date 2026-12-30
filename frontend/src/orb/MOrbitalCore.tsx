@@ -216,6 +216,7 @@ export const MOrbitalCore = forwardRef<MOrbitalCoreHandle, MOrbitalCoreProps>(fu
       getState: () => engineRef.current?.getState() ?? state,
       pulseCount: () => engineRef.current?.pulseCount() ?? 0,
       pulseProfile: (steps?: number) => engineRef.current?.pulseProfile(steps) ?? [],
+      glyphTrace: (ringIndex: number, n?: number) => engineRef.current?.glyphTrace(ringIndex, n) ?? [],
       lastPulse: () => engineRef.current?.lastPulseAt ?? null,
       stats: () => engineRef.current?.stats() ?? null,
       debugSamples: (n?: number) => engineRef.current?.debugSamples(n) ?? [],

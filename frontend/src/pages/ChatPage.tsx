@@ -433,16 +433,16 @@ export const ChatPage: React.FC = () => {
                 letters that fill their row, a near-uniform type size, and no fringe. */}
             <MOrbitalCore
               className="w-[min(368px,66vw)] h-[min(368px,66vw)] shrink-0"
-              text="mamad , just.a.dev · "
+              text="mamad just.a.dev · "
               colors={dark ? ['#FFFFFF', '#7C5CFF'] : ['#1B2140', '#8C89C8']}
               state={orb.state}
               pulseSignal={orb.pulseSignal}
               pulseLatitude={orb.pulseLatitude}
               bands={11}
-              glyphScale={0.62}
+              glyphScale={0.31}
               spacing={0.82}
               letterSpacing={0.10}
-              lineHeight={1}
+              lineHeight={0.5}
               perspective={0.3}
               rim={0.35}
               highlight={0}
@@ -606,10 +606,10 @@ export const ChatPage: React.FC = () => {
                 pulseSignal={orb.pulseSignal}
                 pulseLatitude={orb.pulseLatitude}
                 bands={9}
-                glyphScale={0.52}
+                glyphScale={0.26}
                 spacing={0.85}
                 letterSpacing={0.10}
-                lineHeight={1}
+                lineHeight={0.5}
                 perspective={0.3}
                 rim={0.35}
                 highlight={0}

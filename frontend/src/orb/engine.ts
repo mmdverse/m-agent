@@ -965,13 +965,14 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     const vy0 = perspScale * lV0.y + perspK * lV0.z * pos.y
     const flipped = vy0 < 0
 
-    // Text unit follows the orientation: the baseline mapping (front → stream order,
-    // back → reversed sequence) keeps rows reading left-to-right; a glyph the upright
-    // rule has rotated by 180° runs the other way on screen, so it takes the opposite
-    // sequence. The hand-off sits in the limb fade, so no seam is visible.
-    let unit: string
-    if (flipped) unit = front ? (ring ? ring.fwdUnits[g.unitIndex % ring.fwdUnits.length] : g.char) : g.char
-    else unit = front ? g.char : (ring ? ring.revUnits[g.unitIndex % ring.revUnits.length] : g.char)
+    // Text unit follows the orientation, but ONLY through stable, rotation-locked
+    // inputs (hemisphere + own stream index). `flipped` is however a *smooth* view
+    // function: it passes through 0 exactly at the glyph's own tangent plane, so the
+    // unit must NOT switch there (that is what made letters swap mid-rotation). The
+    // drawSize→sprite mapping is orientation-safe for a rotated quad (the upright rule
+    // below re-rotates the frame), so the sprite stays on the baseline sequence and
+    // only the quad flips — no per-glyph text substitution at the seam.
+    const unit = front ? g.char : (ring ? ring.revUnits[g.unitIndex % ring.revUnits.length] : g.char)
     const sprite = this.spriteFor(unit, ink, drawSize * s, g.rtl)
     if (!sprite) return
     const kScale = drawSize / sprite.px
@@ -1147,6 +1148,33 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
   /** Type size the renderer will use for the current config (for tests/debug). */
   fontSizeUnits(): number {
     return fontSizeFor(this.cfg)
+  }
+
+  /**
+   * QA: for the first `n` glyphs of one ring, the unit each frame would draw plus the
+   * hemisphere and orientation state — used to prove glyphs never swap during rotation.
+   */
+  glyphTrace(ringIndex: number, n = 16): Array<{ i: number; ch: string; front: boolean; flipped: boolean; yaw: number; pitch: number }> {
+    const ring = this.field.rings[ringIndex]
+    if (!ring) return []
+    const out: Array<{ i: number; ch: string; front: boolean; flipped: boolean; yaw: number; pitch: number }> = []
+    const tiltRad = this.tiltRad()
+    const pc = Math.cos(this.pitch), ps = Math.sin(this.pitch)
+    const perspScale = 1, perspK = this.cfg.perspective
+    let k = 0
+    for (const g of this.field.glyphs) {
+      if (g.ring !== ringIndex || g.char === ' ') continue
+      if (k >= n) break
+      k++
+      const frame = tangentFrame(g.theta, g.latitude)
+      const pos = transform(
+        { x: frame.normal.x, y: frame.normal.y, z: frame.normal.z }, this.yaw, tiltRad)
+      const lV0 = rotXv(frame.north, pc, ps)
+      const vy0 = perspScale * lV0.y + perspK * lV0.z * pos.y
+      const front = pos.z > 0
+      out.push({ i: g.unitIndex, ch: g.char, front, flipped: vy0 < 0, yaw: +this.yaw.toFixed(3), pitch: +this.pitch.toFixed(3) })
+    }
+    return out
   }
 }
 

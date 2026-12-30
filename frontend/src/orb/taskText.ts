@@ -24,6 +24,10 @@ export function tidyTitle(raw: string | undefined | null, max = 24): string {
     .replace(/^[-–—•\d.)\s]+/, '')
     .replace(/\s+/g, ' ')
     .trim()
+    // bare commas read as noise on the rings (separators are the middot)
+    .replace(/\s*,\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
   if (NOISE.test(t)) return ''
   t = clipWords(t, max)
   return t

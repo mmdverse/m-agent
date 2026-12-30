@@ -126,7 +126,7 @@ export function fontSizeFor(cfg: OrbitalConfig): number {
   // Rows are spaced evenly in latitude, so one band is an arc of π/bands on the unit
   // sphere — the same physical height at the equator and at the poles.
   const bandHeight = Math.PI / Math.max(1, cfg.bands)
-  return clamp((bandHeight * cfg.glyphScale * 1.35) / Math.max(0.2, cfg.lineHeight), 0.012, 0.36)
+  return clamp((bandHeight * cfg.glyphScale * 1.35) / Math.max(0.2, cfg.lineHeight), 0.012, 0.5)
 }
 
 /** Average advance of one glyph in globe units (Latin-ish approximation, used without a measurer). */
