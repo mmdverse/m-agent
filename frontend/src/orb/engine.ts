@@ -229,9 +229,18 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     if (ringJoin != null) this.lastRingText = ringJoin
     if (textChanged) {
       // keep the old field: a vertical wave sweeps down the globe and every ring flips to
-      // the new wording as the crest passes it (see draw())
-      this.pendingSwapFrom = this.field
-      this.pendingSwapAt = this.now()
+      // the new wording as the crest passes it (see draw()).
+      // If a wave is still travelling, DO NOT restart it: restarting re-flips rows that
+      // already flipped, which under streaming (text settles every ~520 ms, wave takes
+      // 1300 ms) made the globe look stuck and then suddenly re-run. The rows above the
+      // crest already draw the newest field, so finishing the current wave is enough.
+      const waveActive = this.prevField !== null &&
+        this.now() - this.swapAt < SWAP_MS &&
+        this.prevField.rings.length === this.field.rings.length
+      if (!waveActive) {
+        this.pendingSwapFrom = this.field
+        this.pendingSwapAt = this.now()
+      }
     }
     this.refreshField(before !== signatureOf(this.cfg))
     if (this.pendingSwapFrom) {
@@ -368,7 +377,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
       frameMs: Math.round(this.frameMs * 100) / 100,
       fontPx: Math.round(fontSizeFor(this.effCfg()) * this.radius() * 100) / 100,
       pitch: Math.round(this.pitch * 1000) / 1000,
-      swap: this.prevField ? Math.max(0, Math.round(this.swapAt + SWAP_MS - (typeof performance !== 'undefined' ? performance.now() : 0))) : 0,
+      swap: this.prevField ? Math.max(0, Math.round(this.swapAt + SWAP_MS - this.now())) : 0,
       swapRows: this.swapRowsNow(),
       resizes: this.resizeCount,
       pulses: this.pulses.count,
@@ -399,8 +408,15 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
   }
 
   // ---------------------------------------------------------------- internals
+  /**
+   * Animation clock. It advances ONLY by the clamped frame delta, so a main-thread stall
+   * (streaming JSON, markdown re-parse on a phone) pauses the motion instead of letting
+   * wall-clock time teleport every wave and swap to its end state. Paused/tab-hidden
+   * freezes therefore resume exactly where they stopped — no "suddenly it re-runs".
+   */
+  private simTime = 0
   private now(): number {
-    return typeof performance !== 'undefined' ? performance.now() : Date.now()
+    return this.simTime
   }
 
   /**
@@ -440,7 +456,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
         const c = this.measureCanvas.getContext('2d')
         if (c) {
           c.direction = rtl ? 'rtl' : 'ltr'
-          c.font = `${this.cfg.fontWeight} 100px ${this.family}`
+          c.font = `${this.spriteWeight(rtl)} 100px ${this.family}`
           em = Math.max(0.05, c.measureText(unit).width / 100)
         }
       }
@@ -519,7 +535,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
         this.visible = Boolean(e?.isIntersecting)
         if (this.visible) this.startLoop()
         else this.stopLoop()
-      }, { threshold: 0.01 })
+      }, { threshold: 0.01, rootMargin: '96px 0px 96px 0px' })
       this.intersectionObserver.observe(this.canvas)
     }
     if (typeof document !== 'undefined') {
@@ -706,18 +722,26 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     this.lastTs = ts
     const dt = clamp(dtRaw, 0, 0.05)
     this.frameMs = this.frameMs * 0.9 + dtRaw * 1000 * 0.1
+    this.simTime += dt * 1000
     this.adaptQuality()
     const tS = typeof performance !== 'undefined' ? performance.now() : 0
-    this.step(dt, ts)
+    this.step(dt, this.simTime)
     if (tS) this.stepMs = this.stepMs * 0.9 + (performance.now() - tS) * 0.1
     const t0 = typeof performance !== 'undefined' ? performance.now() : 0
-    this.draw(ts)
+    this.draw(this.simTime)
     if (t0) this.drawMs = this.drawMs * 0.9 + (performance.now() - t0) * 0.1
     this.raf = requestAnimationFrame(this.frame)
   }
 
   private adaptQuality(): void {
     if (!this.options.autoQuality) return
+    // Never re-layout DURING a row-swap wave or right after one: a density change rebuilds
+    // the field and dissolves the globe, which reads as the globe "suddenly re-running" —
+    // the exact artefact mid-stream devices saw when they hovered at the fps threshold.
+    if (this.prevField || this.now() - this.swapAt < SWAP_MS + 400) {
+      this.slowMs = 0
+      return
+    }
     // Time-based, not frame-based: on a device that is already at 6 fps a "40 slow frames"
     // rule takes seven seconds to react — by which point the user has given up.
     if (this.frameMs > 26) {
@@ -725,7 +749,9 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
       this.fastMs = 0
       // Thin the glyphs, never the resolution: a blurred globe reads as "broken", a slightly
       // sparser one reads as intentional. Density is what a slow phone can afford to lose.
-      if (this.slowMs > 700) {
+      // 1200 ms of sustained slowness (not 700): a brief compositor stall must not re-layout
+      // the globe — with hysteresis the density only steps on genuinely slow devices.
+      if (this.slowMs > 1200) {
         this.slowMs = 0
         // 1st: fewer rows (cheap, invisible). Only when that is exhausted: a slightly
         // coarser raster, which is the last thing a text globe wants to give away.
@@ -735,7 +761,9 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     } else if (this.frameMs < 20) {
       this.fastMs += 16
       this.slowMs = 0
-      if (this.fastMs > 2500) {
+      // 4 s of genuinely fast frames before stepping back: drop→recover→drop cycles
+      // made the globe visibly re-layout over and over on threshold devices.
+      if (this.fastMs > 4000) {
         this.fastMs = 0
         if (this.quality < this.targetQuality) this.applyQuality(Math.min(this.targetQuality, this.quality + 0.15))
         else if (this.density < 1) this.setDensity(Math.min(1, this.density + 0.08))
@@ -1002,6 +1030,46 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     // Affine map from sprite pixels onto the projected tangent quad. Both axes follow the
     // true surface curvature continuously — no artificial rotation, squash or stand-up.
     // project() flips y (screen down), so the screen axes are E=(ex,−ey) and −L=(−vx,+vy).
+    // A whole RTL word is several times wider than a Latin character, so a flat tangent
+    // quad lifts its ends ~3-5 px off the sphere — Persian read as "embossed" floating
+    // text. Wide word sprites are therefore laid strip-by-strip along the true arc: every
+    // strip gets its own tangent frame, depth and limb fade, while the sprite itself is
+    // shaped once (joins never break). Narrow units and letters stay on the flat path.
+    const wordArc = (sprite.w * kScale) / Math.max(1, rPx)
+    const curving = g.rtl && wordArc > 0.18
+    if (curving) {
+      const nStrips = Math.min(8, Math.max(2, Math.ceil(wordArc / 0.13)))
+      const sw = sprite.w / nStrips
+      const dir = readFlip * (flipped ? -1 : 1)
+      for (let i = 0; i < nStrips; i++) {
+        const cx0 = i * sw
+        const dPx = (cx0 + sw / 2 - sprite.w / 2) * kScale
+        const q = this.surfaceQuad(theta + (dir * dPx) / Math.max(1, rPx), g.latitude,
+                                   rPx, env, perspScale, perspK)
+        const eVi = rotXv(transform({ x: q.E.x * sw * kScale * 0.5 * readFlip,
+          y: q.E.y * sw * kScale * 0.5 * readFlip, z: q.E.z * sw * kScale * 0.5 * readFlip },
+          this.yaw, tiltRad), env.pc, env.ps)
+        const lVi = rotXv(transform({ x: q.L.x * halfH, y: q.L.y * halfH, z: q.L.z * halfH },
+          this.yaw, tiltRad), env.pc, env.ps)
+        let sex = perspScale * eVi.x + perspK * eVi.z * q.pos.x
+        let sey = perspScale * eVi.y + perspK * eVi.z * q.pos.y
+        let svx = perspScale * lVi.x + perspK * lVi.z * q.pos.x
+        let svy = perspScale * lVi.y + perspK * lVi.z * q.pos.y
+        if (q.flipped) { sex = -sex; sey = -sey; svx = -svx; svy = -svy }
+        const facingS = clamp(Math.abs(q.pos.z) / Math.max(1e-3, rPx), 0, 1)
+        const fadeS = smoothstep(0.22, 0.55, facingS) * (front ? 0.60 + 0.40 * facingS : 1)
+        if (fadeS <= 0.02) continue
+        const sa = (2 * sex / sw) * s
+        const sb = (-2 * sey / sw) * s
+        const sc = (-2 * svx / sprite.h) * s
+        const sd = (2 * svy / sprite.h) * s
+        if (Math.abs(sa * sd - sb * sc) < 1e-6) continue
+        ctx.globalAlpha = alpha * fadeS
+        ctx.setTransform(sa, sb, sc, sd, q.p.sx * s, q.p.sy * s)
+        ctx.drawImage(sprite.canvas, cx0, 0, sw, sprite.h, -sw / 2, -sprite.h / 2, sw, sprite.h)
+      }
+      return
+    }
     const a = (2 * ex / sprite.w) * s
     const b = (-2 * ey / sprite.w) * s
     const c = (-2 * vx / sprite.h) * s
@@ -1015,7 +1083,7 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
   /** QA: how many rings the in-flight row-swap wave has already flipped (0 when idle). */
   private swapRowsNow(): number {
     if (!this.prevField) return this.field.rings.length
-    const front01 = 1.06 - 2.12 * clamp(((typeof performance !== 'undefined' ? performance.now() : 0) - this.swapAt) / SWAP_MS, 0, 1)
+    const front01 = 1.06 - 2.12 * clamp((this.now() - this.swapAt) / SWAP_MS, 0, 1)
     let n = 0
     for (const r of this.field.rings) if (r.latitude01 > front01) n++
     return n
@@ -1085,6 +1153,23 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
    * globe crawl on a phone. Now a glyph is baked once per (character, ink, resolution bucket)
    * and drawn scaled; opacity is applied with `globalAlpha` at draw time, which costs nothing.
    */
+  /**
+   * Projected tangent-frame data at ONE surface point (used by the curved-RTL path so a
+   * whole Persian word can be laid strip-by-strip along the sphere instead of floating on
+   * a flat plane above it).
+   */
+  private surfaceQuad(theta: number, latitude: number, rPx: number, env: PaintEnv,
+                      perspScale: number, perspK: number) {
+    const { normal: N, east: E, north: L } = tangentFrame(theta, latitude)
+    const pos = rotXv(
+      transform({ x: N.x * rPx, y: N.y * rPx, z: N.z * rPx }, this.yaw, env.tiltRad),
+      env.pc, env.ps)
+    const p = project(pos, env.projOpts)
+    const lV0 = rotXv(transform(L, this.yaw, env.tiltRad), env.pc, env.ps)
+    const vy0 = perspScale * lV0.y + perspK * lV0.z * pos.y
+    return { E, L, pos, p, flipped: vy0 < 0 }
+  }
+
   private spriteFor(unit: string, ink: Rgba, devicePx: number, rtl = false): { canvas: HTMLCanvasElement; w: number; h: number; px: number } | null {
     const BUCKETS = [24, 48, 96, 160, 240]
     const need = Math.max(1, devicePx) * 1.06
@@ -1098,13 +1183,13 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     const octx = off.getContext('2d')
     if (!octx) return null
     octx.direction = rtl ? 'rtl' : 'ltr'
-    octx.font = `${this.cfg.fontWeight} ${px}px ${this.family}`
+    octx.font = `${this.spriteWeight(rtl)} ${px}px ${this.family}`
     const width = Math.max(1, Math.ceil(octx.measureText(unit).width))
     const height = Math.max(1, Math.ceil(px * 1.3))
     off.width = width + 4
     off.height = height + 4
     octx.direction = rtl ? 'rtl' : 'ltr'
-    octx.font = `${this.cfg.fontWeight} ${px}px ${this.family}`
+    octx.font = `${this.spriteWeight(rtl)} ${px}px ${this.family}`
     octx.textAlign = 'center'
     octx.textBaseline = 'middle'
     octx.fillStyle = rgba(ink, 1)
@@ -1116,6 +1201,12 @@ export class OrbitalEngine implements MOrbitalCoreHandle {
     return sprite
   }
 
+
+  /** Connected Arabic-script strokes read heavier than Latin at the same weight — bake
+   *  RTL word sprites a step lighter so both scripts carry the same visual weight. */
+  private spriteWeight(rtl: boolean): number {
+    return rtl ? Math.min(500, this.cfg.fontWeight) : this.cfg.fontWeight
+  }
 
   private fontStack(): string {
     const family = this.cfg.fontFamily?.trim()

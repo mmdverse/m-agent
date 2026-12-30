@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Copy, Clock, Sparkles, Check, Paperclip,
-  ChevronDown, ArrowDown, Brain, Zap, FileText } from 'lucide-react'
+  ChevronDown, ArrowDown, Brain, Zap, FileText, OctagonX} from 'lucide-react'
 import { get, post } from '../services/api'
 import { errorText, watchTaskUntilDone, withFallbackMessage } from '../services/taskLifecycle'
 import { useApp, useLive } from '../stores/AppContext'
@@ -510,6 +510,8 @@ export const ChatPage: React.FC = () => {
                   <Paperclip size={11}/>{a.split('/').pop()}</a>)}
               </div>}
               <div className="mt-2.5 flex items-center gap-2 text-[10px] opacity-65 flex-wrap">
+                {m.metadata?.cancelled && <span className="flex items-center gap-1 accent-text">
+                  <OctagonX size={10}/>{lang === 'fa' ? 'توقف داده شد — همین‌جا حفظ شد' : 'stopped — kept as-is'}</span>}
                 <span>{new Date(m.created_at).toLocaleTimeString(lang === 'fa' ? 'fa-IR' : 'en-US', { hour: '2-digit', minute: '2-digit' })}</span>
                 {m.model_id && <span className="truncate max-w-[100px]">· {m.model_id.slice(0, 14)}</span>}
                 {m.run_id && <button onClick={() => setTimeline({ id: m.run_id, status: 'inspect' })}

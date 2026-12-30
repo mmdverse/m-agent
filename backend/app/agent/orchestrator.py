@@ -179,6 +179,10 @@ class Orchestrator:
         # Owned before the try: the failure handler needs to know whether this turn had
         # already produced a real answer (see the except-branch below).
         final_content = ""
+        # Streaming accumulates in ctx["_counters"]["streamed"] (executor emit_delta).
+        # Owned before the try so cancellation can persist whatever was already shown.
+        ctx: dict | None = None
+        reasoning_text = ""
         try:
             await events.emit("task_started", f"Run {run_id} started", run_id=run_id,
                               status="running", component="orchestrator")
@@ -355,7 +359,7 @@ class Orchestrator:
 
             results: dict[str, dict] = {}
             cred_bundle = credentials.get(run_id, req.conversation_id)
-            ctx: dict = {"_counters": {"model_calls": 0, "recovery_calls": 0, "streamed": ""},
+            ctx = {"_counters": {"model_calls": 0, "recovery_calls": 0, "streamed": ""},
                          "project_id": req.project_id, "conversation_id": req.conversation_id,
                          "compiled_request": _precompiled, "turn_budget": budget,
                          "auto_model": bool(req.auto_model), "pinned_model": selection.model.id if (not req.auto_model and selection.model) else None,
@@ -627,18 +631,40 @@ class Orchestrator:
                 except Exception:
                     logger.exception("nextgen_post_turn_failed run_id=%s", run_id)
         except asyncio.CancelledError:
+            # Stopping a run must never erase what the user already saw: everything that
+            # streamed into the chat stays as a real, persisted assistant message.
+            partial = ""
+            if ctx:
+                try:
+                    partial = str((ctx.get("_counters") or {}).get("streamed") or "").strip()
+                except Exception:
+                    partial = ""
             with SessionLocal() as db:
                 t = db.get(Task, run_id)
                 if t:
                     t.status = "cancelled"
                     t.error = "Task stopped by user; completed steps preserved"
+                    if partial:
+                        t.result = partial
                     t.finished_at = utcnow()
                     for s in t.steps:
                         if s.status == "running":
                             s.status = "cancelled"
+                    if partial and t.conversation_id:
+                        db.add(Message(id=uuid.uuid4().hex[:16],
+                                       conversation_id=t.conversation_id, role="assistant",
+                                       content=partial, run_id=run_id,
+                                       model_id=t.selected_model,
+                                       metadata_json={"cancelled": True, "partial": True,
+                                                      "reasoning": reasoning_text or ""}))
                     db.commit()
-            await events.emit("task_done", f"Run {run_id} cancelled", run_id=run_id,
-                              status="cancelled", component="orchestrator")
+            if partial:
+                await events.emit("task_done", f"Run {run_id} stopped — partial answer kept",
+                                  run_id=run_id, status="cancelled", component="orchestrator",
+                                  data={"partial": True})
+            else:
+                await events.emit("task_done", f"Run {run_id} cancelled", run_id=run_id,
+                                  status="cancelled", component="orchestrator")
         except Exception as e:
             err = str(e)
             # A turn-level failure used to be stored as bare text with no traceback:

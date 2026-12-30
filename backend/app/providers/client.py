@@ -118,8 +118,14 @@ class OpenAICompatibleClient:
         for attempt in range(self.retries + 1):
             client = self._client()
             try:
-                resp = await client.post(url, headers=self.headers, json=body)
+                # stream=True on the REQUEST: the body is consumed incrementally, so the
+                # first token is emitted the moment it arrives. A plain `client.post`
+                # downloads the entire SSE body before returning, which turned "streaming"
+                # into one big dump at the end and left nothing to preserve on cancel.
+                resp = await client.send(client.build_request(
+                    "POST", url, headers=self.headers, json=body), stream=True)
                 if resp.status_code >= 400:
+                    await resp.aread()  # error bodies need the content for the message
                     err = self._err(resp)
                     await client.aclose()
                     if err.retryable and attempt < self.retries:
@@ -132,6 +138,7 @@ class OpenAICompatibleClient:
                         yield chunk
                     return
                 # Provider ignored streaming flag: emit its full response as one chunk
+                await resp.aread()
                 data = resp.json()
                 await client.aclose()
                 yield {"type": "delta", "content": self._extract_content(data),

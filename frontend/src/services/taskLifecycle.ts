@@ -42,7 +42,11 @@ export function withFallbackMessage(messages: Message[], task: TaskSnapshot, run
   const hasError = !taskError || runMessages.some(message =>
     message.content?.includes(taskError) || /^task (failed|cancelled|canceled|error|timeout)/i.test(message.content || ''))
   const hasContent = runMessages.some(message => message.content?.trim())
-  if (hasContent && (!failed || hasError)) return messages
+  // A persisted partial (stop mid-stream) is authoritative: the backend saved exactly
+  // what the user saw, so never bury it under a synthetic "Task cancelled" row.
+  const hasKeptPartial = runMessages.some(message =>
+    (message.metadata as { partial?: boolean } | undefined)?.partial === true)
+  if (hasContent && (hasKeptPartial || !failed || hasError)) return messages
   const fallback = fallbackTaskMessage(task, runId, reloadError)
   const emptyIndex = messages.findIndex(message => message.run_id === runId && message.role === 'assistant' && !message.content?.trim())
   if (emptyIndex >= 0) {
