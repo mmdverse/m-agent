@@ -16,6 +16,7 @@ thrown away (a key that turns but opens no door). This module IS the door:
 """
 from __future__ import annotations
 
+import calendar
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -93,7 +94,9 @@ def due(db_path: str, *, every_s: float = 24 * 3600) -> bool:
         if not row:
             return True
         try:
-            then = time.mktime(time.strptime(row["updated_at"], "%Y-%m-%dT%H:%M:%SZ"))
+            # store.now() is UTC — parse with timegm, NOT mktime (a local-TZ
+            # machine, e.g. Tehran, would skew the daily slot by hours).
+            then = calendar.timegm(time.strptime(row["updated_at"], "%Y-%m-%dT%H:%M:%SZ"))
         except Exception:
             return True
         return (time.time() - then) >= every_s

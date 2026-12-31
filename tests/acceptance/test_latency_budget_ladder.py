@@ -298,11 +298,13 @@ def test_token_ladder_and_artifact_token_budgets():
 
 
 def test_stage_p50_p95_and_hard_budget():
-    for s in ("resolve", "compile", "plan", "probe", "first_token", "total"):
+    for s in ("resolve", "compile", "plan", "probe", "first_token", "checkpoint_gap", "total"):
         uer_metrics.record_stage(s, 12.0)
         uer_metrics.record_stage(s, 48.0)
     lat = uer_metrics.latency()
-    assert set(lat) == {"resolve", "compile", "plan", "probe", "first_token", "total"}
+    # checkpoint_gap = silence BETWEEN completed steps (A1'''): a warning-only
+    # liveness metric — never a kill.
+    assert set(lat) == {"resolve", "compile", "plan", "probe", "first_token", "checkpoint_gap", "total"}
     assert lat["total"]["p50_ms"] <= lat["total"]["p95_ms"]
     # Default runtime budget is unlimited (no artificial cutoff on real providers).
     assert uer_metrics.report()["turn_budget_s"] == 0.0

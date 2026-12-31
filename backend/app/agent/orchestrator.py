@@ -366,6 +366,7 @@ class Orchestrator:
                          "project_id": req.project_id, "conversation_id": req.conversation_id,
                          "compiled_request": _precompiled, "turn_budget": budget,
                          "auto_model": bool(req.auto_model), "pinned_model": selection.model.id if (not req.auto_model and selection.model) else None,
+                         "_main_task": asyncio.current_task(),
                          "artifacts": [], "brain": brain,
                          "policy_turn": policy_turn,
                          "authorized_destructive": False,
@@ -759,8 +760,18 @@ class Orchestrator:
             # Pinned provider exhausted its quota/limit: end the whole run exactly
             # like a user stop — cancelled, streamed text kept, completed steps
             # preserved. No replan, no further knocking on the closed door.
+            # CANCEL THE MAIN TASK (not a bare raise): a bare CancelledError from
+            # one gather child lets the SIBLING steps keep running in the
+            # background (verified empirically); cancelling the parent task
+            # propagates through gather and stops every concurrent step, exactly
+            # like the user-stop path.
             self._stop_reasons[run_id] = str(outcome.get("error") or "Provider quota/limit; task stopped")
-            raise asyncio.CancelledError()
+            self._cancel_flags.add(run_id)
+            main_task = ctx.get("_main_task")
+            if main_task is not None and not main_task.done():
+                main_task.cancel()
+            else:
+                raise asyncio.CancelledError()
         if outcome.get("status") != "completed" and _NG_ON():
             # Evidence-driven replan (audit F9): no blind re-execution of a step that
             # already produced side effects. Diagnose from the real output, persist a
