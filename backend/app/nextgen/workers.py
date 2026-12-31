@@ -193,6 +193,7 @@ class WorkerManager:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._last_run: dict[str, Any] = {}
+        self._last_retention: dict[str, Any] = {}
         # injectable for tests/eval harness; production uses the configured provider
         self.model_caller: Any = None
 
@@ -423,7 +424,34 @@ class WorkerManager:
                     self.run_once(limit=3)
             except Exception as e:  # never kill the thread
                 self._last_run = {"at": store.now(), "error": f"{type(e).__name__}: {e}"}
+            try:
+                self._maybe_run_retention()
+            except Exception as e:  # never kill the thread
+                self._last_retention = {"at": store.now(), "error": f"{type(e).__name__}: {e}"}
             self._stop.wait(WORKER_INTERVAL)
+
+    def _maybe_run_retention(self) -> None:
+        """The nightly sweeper: honours memory_retention_days; bounded pass, never
+        a mass deletion, never kills anything in flight (summary/plan/memory kept)."""
+        from app.nextgen import retention
+        if not retention.due(self.db_path):
+            return
+        result = retention.run_once(self.db_path)
+        self._last_retention = result
+        try:
+            import asyncio
+            from app.core.events import events as _events
+            if result.get("ran"):
+                _events.emit_threadsafe(
+                    "retention_done",
+                    f"Nightly retention: pruned {result.get('events', 0)} events, "
+                    f"{result.get('turn_traces', 0)} traces (older than {result.get('days')} days)",
+                    component="retention", status="completed", data=result)
+            else:
+                _events.emit_threadsafe("retention_skipped", str(result.get("reason")),
+                                        component="retention", status="info", data=result)
+        except Exception:
+            pass  # observability only — the sweep itself already completed
 
     def start(self) -> dict[str, Any]:
         if os.environ.get("M_AGENT_WORKERS", "1").strip().lower() in ("0", "false", "off"):
@@ -441,6 +469,7 @@ class WorkerManager:
     def status(self) -> dict[str, Any]:
         return {"running": bool(self._thread and self._thread.is_alive()),
                 "queue": self.queue.stats(), "last_run": self._last_run,
+                "last_retention": self._last_retention,
                 "min_events": MIN_EVENTS_FOR_SUMMARY, "interval": WORKER_INTERVAL,
                 "summary_input_tokens": SUMMARY_INPUT_TOKENS}
 
