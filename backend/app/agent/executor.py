@@ -540,6 +540,7 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
     max_calls = int((agent.get("resource_budget") or {}).get("max_tool_calls", 6))
     selection_reason = selection.reason
     fallback_reason = ""
+    stopped_on_limit = False  # pinned mode hit a quota/limit → the run stops where it is
     pinned = ctx.get("pinned_model") or (None if ctx.get("auto_model", True) else (selection.model.id if selection.model else None))
     candidates = ([selection.model] if selection.model else []) if pinned else fallback_order(SessionLocal(), selection)
     adv = selection.provider.advanced or {}
@@ -821,6 +822,29 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
                                   run_id=run_id, agent=agent_id, status="warning", component="router")
                 continue  # retry the SAME candidate text-only
             if pinned:
+                if isinstance(e, _PLE):
+                    # Pinned mode + quota/limit: STOP the run HERE (user decision).
+                    # No knocking again, no repair steps. The orchestrator turns this
+                    # into the same "stopped, partial preserved" path as a user stop:
+                    # completed steps stay, streamed text stays, and the task ends
+                    # cancelled with a transparent reason. The next message the user
+                    # sends (after switching provider or switching to Auto) continues
+                    # from the summary + recent tail that were just force-refreshed.
+                    stop_reason = (f"Provider hit its quota/limit ({err[:160]}). "
+                                   "Task stopped here — completed steps are kept. "
+                                   "Switch the provider or switch to Auto and send a message to continue from this point.")
+                    try:
+                        await events.emit("task_stopped_provider_limit", stop_reason,
+                                          run_id=run_id, agent=agent_id, status="warning",
+                                          component="router",
+                                          data={"provider_id": str(getattr(model_candidate, "provider_id", "")),
+                                                "model_id": str(model_candidate.model_id)})
+                    except Exception:
+                        logger.exception("provider_limit_stop_event_failed run_id=%s", run_id)
+                    fallback_reason = (fallback_reason + " | " + stop_reason).strip(" |")
+                    last_error = stop_reason
+                    stopped_on_limit = True
+                    break
                 # Auto is OFF: never switch provider; surface the exact upstream error.
                 await events.emit("model_fallback", f"Pinned model {model_candidate.model_id} failed: {err[:220]}",
                                   run_id=run_id, agent=agent_id, status="error", component="router")
@@ -843,6 +867,14 @@ async def execute_step(step: dict, selection, *, ctx: dict, run_id: str,
             fallback_reason = (fallback_reason + " | " + reason).strip(" |")
             last_error = err
             cand_idx += 1
+    if stopped_on_limit:
+        # Distinct status so the orchestrator ends the run like a user stop
+        # (cancelled + preserved) instead of failing/replanning.
+        return {"status": "stopped", "output": "", "content": "",
+                "error": last_error or "Provider quota/limit; task stopped",
+                "model_used": None, "selection_reason": selection_reason,
+                "fallback_reason": fallback_reason,
+                "duration_ms": round((time.perf_counter() - started) * 1000, 1)}
     return {"status": "failed", "output": "", "content": "", "error": last_error if 'last_error' in locals() else "All models failed",
             "model_used": None, "selection_reason": selection_reason,
             "fallback_reason": fallback_reason,

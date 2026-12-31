@@ -15,7 +15,7 @@ import platform
 from typing import Any, AsyncIterator
 import httpx
 
-from app.providers.client import OpenAICompatibleClient, ProviderError
+from app.providers.client import CONNECT_TIMEOUT_S, OpenAICompatibleClient, ProviderError
 
 AGENTROUTER_HOST = "agentrouter.org"
 CLAUDE_CLI_VERSION = "2.1.158"
@@ -110,11 +110,16 @@ class AgentRouterClient(OpenAICompatibleClient):
                 await resp.aread()
                 raise self._err(resp)
 
-        return httpx.AsyncClient(timeout=self._step_timeout, follow_redirects=True,
-                                 headers={**self.headers,
-                                          "x-stainless-timeout": str(int(self._step_timeout))
-                                          if self._step_timeout else "0"},
-                                 event_hooks={"response": [guard]})
+        # Same liveness philosophy as the base client: the DIAL gets a bounded
+        # 30s; the read side keeps the provider's own semantics (None = unlimited).
+        return httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=CONNECT_TIMEOUT_S, read=self._step_timeout,
+                                  write=None, pool=None),
+            follow_redirects=True,
+            headers={**self.headers,
+                     "x-stainless-timeout": str(int(self._step_timeout))
+                     if self._step_timeout else "0"},
+            event_hooks={"response": [guard]})
 
     async def list_models(self) -> tuple[bool, list[str], str]:
         try:

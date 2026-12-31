@@ -405,7 +405,7 @@ async def create_plan(request: str, *, selection, task_type: str = "",
                         if _t:
                             _t.fallback_reason = (
                                 (_t.fallback_reason + " | " if _t.fallback_reason else "") +
-                                f"Quota/limit exhausted on {model.model_id} — continuing on the next live provider"
+                                f"Quota/limit exhausted on {model.model_id} — planning fell back to the deterministic planner"
                             ).strip(" |")[:2000]
                             _db.commit()
                 except Exception:

@@ -18,7 +18,11 @@ from typing import Any
 from app.core import config
 
 _LOCK = threading.Lock()
-DEFAULT_COOLDOWN_S = 3600  # 1 hour; a later success clears it early
+# User decision: most providers here have PER-MINUTE request limits, not daily
+# totals — never hold a provider hostage longer than that ourselves. 5 minutes,
+# then we try again; if the service still rejects, that is the service's call
+# (and any real success clears the entry even earlier).
+DEFAULT_COOLDOWN_S = 300
 
 
 def _file() -> Path:

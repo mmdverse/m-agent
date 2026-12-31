@@ -17,9 +17,11 @@ _POOLS: dict[tuple[str, str], tuple[asyncio.AbstractEventLoop, httpx.AsyncClient
 _POOL_LOCK = threading.Lock()
 
 # --- Liveness timeouts (A1'') ----------------------------------------------
-# connect: only the moment of dialing — 5s. A dead provider fails FAST and the
-# retry/fallback machinery takes over.
-CONNECT_TIMEOUT_S = 5.0
+# connect: only the moment of dialing. User decision: 30s — some providers sit
+# behind slow proxies/Tor exits where the handshake itself is genuinely slow,
+# and dialing is NOT productivity, so it must never be the thing that kills a
+# working call.
+CONNECT_TIMEOUT_S = 30.0
 # stream read: the MAXIMUM GAP BETWEEN TWO CHUNKS, not a total-duration cap.
 # A half-hour answer that keeps streaming tokens is never interrupted; only
 # absolute silence (no byte for 90s) is treated as a dead stream.

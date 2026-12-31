@@ -40,6 +40,9 @@ class Orchestrator:
     def __init__(self) -> None:
         self._running: dict[str, asyncio.Task] = {}
         self._cancel_flags: set[str] = set()
+        # Why a run was stopped from the inside (pinned provider hit a quota/limit):
+        # the cancel handler uses it instead of the generic "stopped by user" text.
+        self._stop_reasons: dict[str, str] = {}
 
     async def start(self, req: ChatRequest) -> dict:
         run_id = "run-" + uuid.uuid4().hex[:16]
@@ -653,7 +656,7 @@ class Orchestrator:
                 t = db.get(Task, run_id)
                 if t:
                     t.status = "cancelled"
-                    t.error = "Task stopped by user; completed steps preserved"
+                    t.error = self._stop_reasons.pop(run_id, None) or "Task stopped by user; completed steps preserved"
                     if partial:
                         t.result = partial
                     t.finished_at = utcnow()
@@ -733,6 +736,7 @@ class Orchestrator:
                 credentials.purge(run_id=run_id)
             self._running.pop(run_id, None)
             self._cancel_flags.discard(run_id)
+            self._stop_reasons.pop(run_id, None)
 
     async def _execute_and_persist(self, s: dict, selection, *, run_id: str, req: ChatRequest,
                                    results: dict, ctx: dict) -> None:
@@ -751,6 +755,12 @@ class Orchestrator:
         outcome = await execute_step(s, selection, ctx=ctx, run_id=run_id,
                                      agent_id=s["agent_id"], request=req.message,
                                      prior_results=prior)
+        if outcome.get("status") == "stopped":
+            # Pinned provider exhausted its quota/limit: end the whole run exactly
+            # like a user stop — cancelled, streamed text kept, completed steps
+            # preserved. No replan, no further knocking on the closed door.
+            self._stop_reasons[run_id] = str(outcome.get("error") or "Provider quota/limit; task stopped")
+            raise asyncio.CancelledError()
         if outcome.get("status") != "completed" and _NG_ON():
             # Evidence-driven replan (audit F9): no blind re-execution of a step that
             # already produced side effects. Diagnose from the real output, persist a

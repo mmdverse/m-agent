@@ -224,3 +224,78 @@ def _run_scenario(client, exhausted_provider, alive_provider):
     assert RECENT_MARKER in joined, "recent tail missing from the new provider's context"
     assert "پیام شماره 400" not in joined, "verbatim old history was dumped to the new provider"
     assert total_bytes < 60_000 and total_bytes > 0
+
+
+def test_pinned_limit_stops_the_run_then_next_message_continues(client, exhausted_provider, alive_provider):
+    """PINNED mode + quota/limit (user decision, 2026-12-31):
+
+      * the task STOPS where it progressed (cancelled, completed steps kept,
+        streamed text kept) — no knocking again, no repair storm
+      * the ledger marks the closed provider (5-minute cooldown — per-minute
+        limits are the norm; a real success clears it earlier)
+      * the NEXT message (Auto) continues from that point: bounded
+        summary + recent tail, never the verbatim history
+    """
+    from app.nextgen.eventlog import EventLog
+    from app.nextgen.workers import get_workers
+    _workers = get_workers(str(config.DB_PATH))
+    _workers.stop()
+    try:
+        _pinned_stop_scenario(client, exhausted_provider, alive_provider)
+    finally:
+        _workers.start()
+
+
+def _pinned_stop_scenario(client, exhausted_provider, alive_provider):
+    from app.providers import limits
+    from app.nextgen.eventlog import EventLog
+    log = EventLog(str(config.DB_PATH))
+    conv_id = "pstop" + uuid.uuid4().hex[:12]
+    for i in range(300):
+        deep = (DEEP_MARKER if i == 3 else (RECENT_MARKER if i == 298 else f"پیام شماره {i}"))
+        log.append(conversation_id=conv_id, event_type="user_message", role="user", content=deep)
+        log.append(conversation_id=conv_id, event_type="assistant_message", role="assistant",
+                   content=f"پاسخ {i}")
+
+    mid_a = _register(client, exhausted_provider, "PinnedStop A", "mock-pinned-a")
+    mid_b = _register(client, alive_provider, "PinnedStop B", "mock-pinned-b")
+    for m in client.get("/api/models").json()["models"]:
+        if m["id"] not in (mid_a, mid_b):
+            client.patch(f"/api/models/{m['id']}", json={"enabled": False})
+
+    # ---- phase 1: pinned on A → the run must STOP cleanly -------------------
+    run = client.post("/api/conversations/chat", json={
+        "message": "ادامه بده؛ وضعیت را از تاریخ بگیر", "stream": False,
+        "model_id": mid_a, "auto_model": False, "conversation_id": conv_id})
+    assert run.status_code == 200, run.text
+    task = _wait(client, run.json()["run_id"])
+
+    assert task["status"] == "cancelled", \
+        f"pinned limit must stop the run, got {task['status']} ({task.get('error')})"
+    assert "uota" in (task.get("error") or "") or "imit" in (task.get("error") or ""), task.get("error")
+    assert "Switch the provider" in (task.get("error") or ""), task.get("error")
+    assert "uota" in (task.get("fallback_reason") or "") or "imit" in (task.get("fallback_reason") or ""), \
+        task.get("fallback_reason")
+    provs = {p["name"]: p["id"] for p in client.get("/api/providers").json()["providers"]}
+    assert limits.is_limited(provs["PinnedStop A"]), "exhausted pinned provider was not ledgered"
+    assert _AliveHandler.bodies == [], "live provider must NOT be called in pinned mode"
+
+    # ---- phase 2: the user switches to Auto and sends the next message ------
+    _AliveHandler.bodies = []
+    run2 = client.post("/api/conversations/chat", json={
+        "message": "خیلی خب، ادامه بده", "stream": False,
+        "model_id": "auto", "auto_model": True, "conversation_id": conv_id})
+    assert run2.status_code == 200, run2.text
+    task2 = _wait(client, run2.json()["run_id"])
+
+    assert task2["status"] == "completed", task2.get("error")
+    assert str(task2.get("selected_model") or "") not in ("", mid_a), task2.get("selected_model")
+    # A is ledgered (5-minute window) → the router routes around it to B
+    total_bytes = sum(len(json.dumps(b, ensure_ascii=False).encode()) for b in _AliveHandler.bodies)
+    assert total_bytes > 0, "the continuation turn never reached the live provider"
+    assert total_bytes < 60_000, f"unbounded continuation payload: {total_bytes} bytes"
+    joined = json.dumps(_AliveHandler.bodies, ensure_ascii=False)
+    assert RECENT_MARKER in joined, "continuation lost the recent tail"
+    assert "پیام شماره 150" not in joined, "continuation dumped verbatim old history"
+
+    limits.clear(provs["PinnedStop A"])  # test hygiene
