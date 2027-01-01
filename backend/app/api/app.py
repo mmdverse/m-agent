@@ -15,6 +15,7 @@ from app.api import (agents, browser, conversations, expansion, files, mcp, memo
                      providers, search, settings, skills, system, tasks, terminal, tools, websocket, logs as logs_api)
 from app.api import runtime as runtime_api
 from app.api import nextgen as nextgen_api
+from app.multimodal import dictate as dictate_api
 
 
 @asynccontextmanager
@@ -111,6 +112,7 @@ async def _auth_and_limits(request: Request, call_next):
 for mod in (conversations, providers, agents, tasks, tools, browser, search,
             terminal, mcp, skills, memory, files, projects, settings, system, websocket, expansion, brain_api, internet_api, runtime_api, logs_api, nextgen_api):
     app.include_router(mod.router)
+app.include_router(dictate_api.router)
 app.include_router(runtime_api.jobs_router)
 
 
