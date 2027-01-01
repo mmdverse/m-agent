@@ -81,16 +81,21 @@ fetch "$VAD_URL" "$MODELS_DIR/silero_vad.onnx"
 echo "[setup] smoke test: 1s of silence through transcribe-stream"
 head -c 32000 /dev/zero > "$WORK/silence.pcm"
 python3 - "$BIN_DIR/transcribe-stream" "$MODELS_DIR" "$WORK" <<'PY'
-import struct, subprocess, sys, os
+import struct, subprocess, sys, os, json
 bin_, models, work = sys.argv[1], sys.argv[2], sys.argv[3]
 pcm = open(os.path.join(work, 'silence.pcm'), 'rb').read()
 p = subprocess.Popen([bin_, f"{models}/fa.tzf", f"{models}/silero_vad.onnx", "fa"],
                      stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 p.stdin.write(struct.pack('<I', len(pcm))); p.stdin.write(pcm)
 p.stdin.close()
-line = p.stdout.readline()
-assert b'"final":true' in line, line
-print("[setup] OK —", line.decode().strip()[:100])
+final = None
+for _ in range(1000):                       # one line per message; wait for the final one
+    line = p.stdout.readline()
+    if not line: break
+    if b'"final":true' in line: final = line
+p.wait(timeout=10)
+assert final, "no final line from transcribe-stream"
+print("[setup] OK —", final.decode().strip()[:100])
 PY
 
 echo "[setup] done:"
