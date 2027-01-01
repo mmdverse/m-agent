@@ -2,6 +2,9 @@
 //!
 //! stdin protocol (all little-endian):
 //!   [u32 n][n bytes i16le PCM @16 kHz mono]  — feed audio; `n == 0` means flush
+//!   [u32 0xFFFFFFFE]                          — reset: drop the session, start a fresh one
+//!                                               (models stay loaded; the next press of a
+//!                                               hold-to-talk button begins clean)
 //! EOF (input closed) — end of audio, final decode.
 //!
 //! After every fed message and flush, exactly ONE JSON line is printed:
@@ -59,17 +62,20 @@ fn main() {
         Err(e) => { eprintln!("error: load models: {e}"); std::process::exit(1); }
     };
     models.set_threads(threads);
-    let opt = tinyasr::Options { beam, ..Default::default() };
-    let mut session = match tinyasr::Session::new(&models, &lang, opt) {
-        Ok(s) => s,
-        Err(e) => { eprintln!("error: session: {e}"); std::process::exit(1); }
-    };
 
     let mut committed: Vec<tinyasr::Word> = Vec::new();
     let mut partial: Vec<tinyasr::Word> = Vec::new();   // open sentence, grows live
     let mut final_words: Vec<tinyasr::Word> = Vec::new();
     let t0 = std::time::Instant::now();
     let mut fed_samples: usize = 0;
+
+    // (re)create the recognizer session; `reset` keeps the models resident so the
+    // next hold-to-talk press starts decoding instantly.
+    let mk_opts = || tinyasr::Options { beam, ..Default::default() };
+    let mut session = match tinyasr::Session::new(&models, &lang, mk_opts()) {
+        Ok(s) => s,
+        Err(e) => { eprintln!("error: session: {e}"); std::process::exit(1); }
+    };
 
     let emit = |committed: &[tinyasr::Word], partial: &[tinyasr::Word], extra: &str| {
         let line = format!(
@@ -94,6 +100,19 @@ fn main() {
         if n == 0 {
             // flush: report current state without new audio
             emit(&committed, &partial, ",\"final\":false");
+            continue;
+        }
+        if n == 0xFFFF_FFFE {
+            // reset: fresh session, models stay loaded — a new dictation press begins
+            session = match tinyasr::Session::new(&models, &lang, mk_opts()) {
+                Ok(s) => s,
+                Err(e) => { eprintln!("error: session: {e}"); std::process::exit(1); }
+            };
+            committed.clear();
+            partial.clear();
+            let line = format!("{{\"committed\":\"\",\"partial\":\"\",\"final\":false,\"reset\":true}}\n");
+            let _ = std::io::stdout().write_all(line.as_bytes());
+            let _ = std::io::stdout().flush();
             continue;
         }
         pcm.clear();
