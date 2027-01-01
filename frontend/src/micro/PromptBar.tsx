@@ -344,6 +344,40 @@ const PromptBar: React.FC<PromptBarProps> = ({
   }, [illuminated, maxed, reduce]);
 
   const focusInput = () => inputRef.current?.focus({ preventScroll: true });
+
+  // On-screen keyboard: keep the bar above it. Android WebView/Chrome ≥108 honors
+  // `interactive-widget=resizes-content` (layout viewport shrinks → normal flow
+  // lifts the bar); this visualViewport fallback lifts it for engines that don't.
+  const keyboardLift = useRef(0);
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const apply = () => {
+      const root = rootRef.current;
+      if (!root) return;
+      const kb = Math.round(Math.max(0, window.innerHeight - vv.height - vv.offsetTop));
+      const focused = document.activeElement instanceof Element && root.contains(document.activeElement);
+      const lift = kb > 100 && focused ? kb : 0;
+      if (lift !== keyboardLift.current) {
+        keyboardLift.current = lift;
+        root.style.transition = 'transform 160ms cubic-bezier(0.23, 1, 0.32, 1)';
+        root.style.transform = lift ? `translateY(-${lift}px)` : '';
+      }
+    };
+    vv.addEventListener('resize', apply);
+    vv.addEventListener('scroll', apply);
+    document.addEventListener('focusin', apply);
+    document.addEventListener('focusout', apply);
+    apply();
+    return () => {
+      vv.removeEventListener('resize', apply);
+      vv.removeEventListener('scroll', apply);
+      document.removeEventListener('focusin', apply);
+      document.removeEventListener('focusout', apply);
+      keyboardLift.current = 0;
+      if (rootRef.current) rootRef.current.style.transform = '';
+    };
+  }, []);
   const closeMenus = useCallback(() => {
     setPlusOpen(false);
     setModelOpen(false);
@@ -896,7 +930,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
           <VoicePill
             mode="hold"
             reactive="mic"
-            size={28}
+            size={36}
             accentColor={color}
             iconColor={color}
             background="color-mix(in srgb, var(--pb-ink) 10%, var(--pb-bg))"
