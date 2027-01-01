@@ -50,3 +50,7 @@ frontend/dist/fonts/spuntino-preview.png
 data/*.pid
 data/provider_limits.json
 data/provider_limits.json.tmp
+
+# tinyasr dictation engine (built artifacts + downloaded model packs)
+integrations/tinyasr/bin/
+data/models/tinyasr/
