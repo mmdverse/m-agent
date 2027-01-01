@@ -482,7 +482,10 @@ const VoicePill: React.FC<VoicePillProps> = ({
   const timeSize = Math.max(10, Math.round(size * 0.36));
   const clockW = showTime ? Math.round(timeSize * 2.5) + 4 : 0;
   const waveW = waveform ? Math.round(size * 1.9) : 0;
-  const extra = clockW + waveW;
+  // Hold hint ("‹ لغو") sits in its own slot left of the waveform while
+  // recording; it never renders idle and yields to the cancel label on slide.
+  const hintW = slideToCancel ? Math.round(timeSize * 3.8) : 0;
+  const extra = clockW + waveW + hintW;
 
   return (
     <button
@@ -490,7 +493,7 @@ const VoicePill: React.FC<VoicePillProps> = ({
       disabled={disabled}
       aria-label={ariaLabel}
       aria-pressed={listening}
-      className={`group relative isolate m-0 inline-grid cursor-pointer touch-none place-items-center border-0 bg-transparent p-0 outline-none select-none [width:var(--vp-size)] [height:var(--vp-size)] [border-radius:var(--vp-radius)] [color:var(--vp-icon)] [font-family:inherit] [-webkit-tap-highlight-color:transparent] [-webkit-touch-callout:none] [transition:transform_160ms_cubic-bezier(0.23,1,0.32,1),color_150ms_ease] before:absolute before:[inset:calc(-1*var(--vp-hit))] before:content-[''] data-[state=listening]:z-[1] data-[state=listening]:[color:var(--vp-accent)] data-[pressed]:[transform:scale(var(--vp-press))] disabled:pointer-events-none disabled:cursor-default disabled:opacity-55 motion-reduce:[transform:none]! motion-reduce:[transition:color_150ms_ease] ${className}`}
+      className={`group relative isolate m-0 inline-grid cursor-pointer touch-none place-items-center border-0 bg-transparent p-0 outline-none select-none [width:var(--vp-size)] [height:var(--vp-size)] [border-radius:var(--vp-radius)] [color:var(--vp-icon)] [font-family:inherit] [-webkit-tap-highlight-color:transparent] [-webkit-touch-callout:none] [transition:transform_160ms_cubic-bezier(0.23,1,0.32,1),color_150ms_ease] before:absolute before:[inset:calc(-1*var(--vp-hit))] before:content-[''] data-[state=listening]:z-[1] data-[state=listening]:[color:var(--vp-accent)] data-[state=idle]:data-[pressed]:[transform:scale(var(--vp-press))] data-[state=listening]:data-[input=pointer]:[transform:translateY(var(--vp-lift))] disabled:pointer-events-none disabled:cursor-default disabled:opacity-55 motion-reduce:[transform:none]! motion-reduce:[transition:color_150ms_ease] ${className}`}
       data-state={listening ? 'listening' : 'idle'}
       data-pressed={pressed ? '' : undefined}
       data-input={input}
@@ -518,6 +521,12 @@ const VoicePill: React.FC<VoicePillProps> = ({
           '--vp-stop': `${Math.round(size * 0.32)}px`,
           '--vp-icon-size': `${Math.round(size * 0.54)}px`,
           '--vp-time-size': `${timeSize}px`,
+          '--vp-hint-w': `${hintW}px`,
+          // unset --vp-cancel must mean "hidden": otherwise `opacity:var(--vp-cancel)`
+          // is guaranteed-invalid and computes to 1 (label visible while idle)
+          '--vp-cancel': '0',
+          // hold: lift the whole assembly above the finger, Telegram-style
+          '--vp-lift': `${-Math.round(size * 1.45)}px`,
           '--vp-open': `${openDuration}ms`,
           '--vp-press': pressScale,
           '--vp-hit': `${hit}px`
@@ -536,13 +545,24 @@ const VoicePill: React.FC<VoicePillProps> = ({
         />
       ) : null}
       {slideToCancel ? (
-        <span
-          className="pointer-events-none absolute inset-y-0 right-full inline-flex items-center justify-center gap-[3px] leading-none font-medium [width:var(--vp-extra)] [color:var(--vp-accent)] [font-size:var(--vp-time-size)] [opacity:var(--vp-cancel)]"
-          aria-hidden="true"
-        >
-          <HugeiconsIcon icon={ArrowLeft01Icon} size={12} strokeWidth={2.2} />
-          <span>Cancel</span>
-        </span>
+        <>
+          {/* hold hint: own slot left of the waveform; visible only while recording */}
+          <span
+            className="pointer-events-none absolute inset-y-0 inline-flex items-center justify-center gap-[3px] whitespace-nowrap leading-none font-medium [right:calc(100%+var(--vp-clock-w)+var(--vp-wave-w))] [width:var(--vp-hint-w)] [color:var(--vp-accent)] [font-size:var(--vp-time-size)] [opacity:0] group-data-[state=listening]:[opacity:calc(1-var(--vp-cancel))]"
+            aria-hidden="true"
+          >
+            <HugeiconsIcon icon={ArrowLeft01Icon} size={12} strokeWidth={2.2} />
+            <span>لغو</span>
+          </span>
+          {/* slide progress: fades in over the strip as the finger pulls left */}
+          <span
+            className="pointer-events-none absolute inset-y-0 right-full inline-flex items-center justify-center gap-[3px] leading-none font-medium [width:var(--vp-extra)] [color:var(--vp-accent)] [font-size:var(--vp-time-size)] [opacity:var(--vp-cancel)]"
+            aria-hidden="true"
+          >
+            <HugeiconsIcon icon={ArrowLeft01Icon} size={12} strokeWidth={2.2} />
+            <span>لغو</span>
+          </span>
+        </>
       ) : null}
       {showTime ? (
         <span
