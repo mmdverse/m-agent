@@ -70,4 +70,17 @@ fi
 # Global `agent` command (idempotent; never fatal during setup)
 "$ROOT/scripts/install-agent.sh" || echo "  (skipped: could not install agent command)"
 
+# Live dictation engine (TinyASR, fa) — optional feature, never fatal here.
+# x86_64 Linux: uses the prebuilt binary from the repo (~37 MB models only).
+# Other platforms (incl. Termux): fetches sources (~7 MB) and builds (needs rust,
+# installed above in the Termux branch).
+if [[ -f "$ROOT/integrations/tinyasr/setup.sh" ]]; then
+  echo "  Dictation engine (tinyasr) ..."
+  if bash "$ROOT/integrations/tinyasr/setup.sh"; then
+    echo "  ✓ Dictation ready (fa) — hold the mic button in the prompt box"
+  else
+    echo "  (dictation skipped: setup failed — the button will show 'دیکته در دسترس نیست')"
+  fi
+fi
+
 echo "◆ Setup complete. Run: ./scripts/start.sh   —   or simply:  agent"

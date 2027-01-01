@@ -54,3 +54,9 @@ data/provider_limits.json.tmp
 # tinyasr dictation engine (built artifacts + downloaded model packs)
 integrations/tinyasr/bin/
 data/models/tinyasr/
+
+# session artifacts live outside the repo (../m-agent-reports-archive/)
+eval_report.json
+frontend/orb-shots/
+data/benchmarks/
+*.pid
