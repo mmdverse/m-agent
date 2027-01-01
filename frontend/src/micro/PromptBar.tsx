@@ -28,6 +28,8 @@ import {
   PlusSignIcon,
   Tick02Icon
 } from '@hugeicons/core-free-icons';
+import VoicePill from './VoicePill';
+import { composeDictated, useDictation } from './useDictation';
 export interface PromptBarSource {
   key: string;
   name: string;
@@ -298,6 +300,17 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const [active, setActive] = useState(0);
   const [pressed, setPressed] = useState(false);
 
+  // Hold-to-talk dictation (VoicePill → /ws/dictate → transcribe-stream).
+  // The draft anchor is captured at press start: dictated words are inserted
+  // at the cursor, Telegram-style, while `liveText` grows from the backend.
+  const dictation = useDictation('fa');
+  const dictAnchor = useRef<{ before: string; after: string } | null>(null);
+  useEffect(() => {
+    const anchor = dictAnchor.current;
+    if (!anchor || !dictation.liveText) return;
+    setDraft(composeDictated(anchor.before, anchor.after, dictation.liveText));
+  }, [dictation.liveText]);
+
   const model = models.find(m => m.key === modelKey) ?? models[0];
   const menuId = useId();
   const token = dismissed || modelOpen || effortOpen ? null : parseToken(draft);
@@ -540,6 +553,31 @@ const PromptBar: React.FC<PromptBarProps> = ({
     // Drop focus so the on-screen keyboard folds away the moment the message is sent —
     // it is called synchronously inside the tap handler, which is what iOS requires.
     inputRef.current?.blur();
+  };
+
+  const startDictation = () => {
+    const el = inputRef.current;
+    const pos = el ? (el.selectionStart ?? draft.length) : draft.length;
+    dictAnchor.current = { before: draft.slice(0, pos), after: draft.slice(pos) };
+    dictation.begin().catch(() => { dictAnchor.current = null; });   // pill ends with 'mic-denied'
+  };
+
+  const stopDictation = (info: { reason: string; duration: number }) => {
+    const anchor = dictAnchor.current;
+    dictAnchor.current = null;
+    if (!anchor) return;
+    const discard = info.reason === 'cancel' || info.reason === 'escape'
+      || info.reason === 'unmount' || info.reason === 'disabled';
+    if (discard || info.reason === 'mic-denied') {
+      void dictation.abort();
+      setDraft(composeDictated(anchor.before, anchor.after, ''));    // pre-press draft
+      return;
+    }
+    // release / tap / key / blur — freeze what arrived (flush ack settles the tail)
+    void dictation.onStop(info).then(text => {
+      if (text) setDraft(composeDictated(anchor.before, anchor.after, text));
+      focusInput();
+    });
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -847,6 +885,26 @@ const PromptBar: React.FC<PromptBarProps> = ({
             </button>
           ) : null}
           <span className="flex-auto" />
+          {dictation.phase === 'error' && dictation.error ? (
+            <span
+              className="max-w-[40%] truncate text-[12px] [color:color-mix(in_srgb,#ef4444_65%,var(--pb-ink))]"
+              title={dictation.error}
+            >
+              دیکته در دسترس نیست
+            </span>
+          ) : null}
+          <VoicePill
+            mode="hold"
+            reactive="mic"
+            size={28}
+            accentColor={color}
+            iconColor={color}
+            background="color-mix(in srgb, var(--pb-ink) 10%, var(--pb-bg))"
+            getMediaStream={() => dictation.begin()}
+            onStart={startDictation}
+            onStop={stopDictation}
+            ariaLabel="دیکته — نگه دارید و حرف بزنید"
+          />
           <button
             type="button"
             className="relative inline-grid size-9 flex-none @max-[328px]/prompt:size-[34px] focus-visible:[outline:1px_solid_color-mix(in_srgb,var(--pb-ink)_40%,transparent)] focus-visible:[outline-offset:1px] cursor-pointer touch-manipulation place-items-center rounded-[var(--pb-inner)] border-0 p-0 outline-none select-none [background:color-mix(in_srgb,var(--pb-ink)_10%,var(--pb-bg))] [color:color-mix(in_srgb,var(--pb-ink)_54%,var(--pb-bg))] [font:inherit] [-webkit-tap-highlight-color:transparent] motion-safe:[transition:background-color_200ms_ease,color_200ms_ease,transform_160ms_cubic-bezier(0.23,1,0.32,1)] disabled:cursor-default data-[armed]:[background:color-mix(in_srgb,var(--pb-ink)_18%,var(--pb-bg))] data-[armed]:[color:var(--pb-ink)] data-[pressed]:[transform:scale(var(--pb-press))] motion-reduce:data-[pressed]:[transform:none]"
