@@ -2,12 +2,12 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Primary UI font — Black Manta Brush (Creaditive, personal use).
-   A-Z a-z 0-9; punctuation and Persian fall back per glyph to the rest of
-   the stack (Vazirmatn/system). See public/fonts/. */
+/* Primary UI font — Novablanc (Alexatype, personal-use demo).
+   Full latin + digits + punctuation; Persian falls back per glyph to
+   Vazirmatn/system. See public/fonts/. */
 @font-face {
-  font-family: 'Black Manta Brush';
-  src: url('/fonts/BlackMantaBrush-PersonalUse.ttf') format('truetype');
+  font-family: 'Novablanc';
+  src: url('/fonts/Novablanc.ttf') format('truetype');
   font-display: block;
 }
 

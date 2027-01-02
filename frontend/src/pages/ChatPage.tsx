@@ -611,7 +611,7 @@ export const ChatPage: React.FC = () => {
               <MOrbitalCore
                 className="w-[min(184px,46vw)] h-[min(184px,46vw)]"
                 text={liveOrbText}
-                fontFamily="'Black Manta Brush', system-ui, sans-serif"
+                fontFamily="'Novablanc', system-ui, sans-serif"
                 ringText={liveRings ? liveRings.split('|').filter(Boolean) : undefined}
                 colors={dark ? ['#FFFFFF', '#7C5CFF'] : ['#1B2140', '#8C89C8']}
                 state={orb.state}
