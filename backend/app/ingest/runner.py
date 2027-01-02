@@ -18,7 +18,21 @@ logger = logging.getLogger("magent.ingest.runner")
 
 LARGE_MESSAGE_CHARS = 6000
 LARGE_MESSAGE_LINES = 150
-LARGE_ATTACHMENT_BYTES = 30000
+LARGE_ATTACHMENT_BYTES = 1_000_000
+
+# UTICE ingests verbatim TEXT only (mirrors files.manager.TEXT_EXT minus .svg).
+# Images/audio/video/archives/binaries are exempt: they have native multimodal
+# paths, and slicing raw bytes into "chunks" for requirement extraction only
+# wastes a blocking pass before the real turn (a 405 KB screenshot used to
+# become ~56 fake-text chunks and ~56 sequential LLM calls).
+_INGEST_TEXT_SUFFIXES = {
+    ".txt", ".md", ".markdown", ".rst", ".json", ".jsonl", ".ndjson", ".xml",
+    ".html", ".htm", ".css", ".scss", ".less", ".js", ".jsx", ".ts", ".tsx",
+    ".mjs", ".cjs", ".py", ".sh", ".bash", ".zsh", ".csv", ".tsv", ".yaml",
+    ".yml", ".toml", ".ini", ".conf", ".sql", ".log", ".tex", ".java", ".c",
+    ".h", ".cpp", ".hpp", ".cs", ".go", ".rs", ".rb", ".php", ".swift", ".kt",
+    ".r", ".vue", ".svelte", ".graphql", ".proto", ".tf", ".nix", ".ipynb",
+}
 LARGE_ATTACHMENT_LINES = 150
 
 
@@ -35,12 +49,13 @@ def is_large_task(message: str, attachments: list[str] | None = None,
             resolved = files.resolve(p, must_exist=True)
             if not resolved.is_file():
                 continue
+            if resolved.suffix.lower() not in _INGEST_TEXT_SUFFIXES:
+                continue  # binary/media attachment: native tools handle it
             if resolved.stat().st_size >= LARGE_ATTACHMENT_BYTES:
                 return True
-            if resolved.suffix.lower() in {".md", ".txt", ".py", ".js", ".ts", ".json", ".yaml", ".yml", ".csv"}:
-                txt = resolved.read_text(encoding="utf-8", errors="replace")
-                if len(txt.splitlines()) >= LARGE_ATTACHMENT_LINES:
-                    return True
+            txt = resolved.read_text(encoding="utf-8", errors="replace")
+            if len(txt.splitlines()) >= LARGE_ATTACHMENT_LINES:
+                return True
         except Exception:
             continue
     return False
@@ -97,6 +112,8 @@ class LargeTaskRunner:
                 resolved = files.resolve(p, must_exist=True)
                 if not resolved.is_file():
                     continue
+                if resolved.suffix.lower() not in _INGEST_TEXT_SUFFIXES:
+                    continue  # binary/media: never chunk raw bytes as text
                 text = resolved.read_text(encoding="utf-8", errors="replace")
                 sid = "att-" + sha256_text(str(p))[:12]
                 self._register_source(sid, text, name=resolved.name, kind="attachment",

@@ -284,6 +284,35 @@ def test_large_task_detection_and_plan_parallelism(ingest_dir):
     assert "40" in report and "plan-parallel" in report
 
 
+def test_large_task_exempts_binary_attachments(ingest_dir, monkeypatch):
+    """Regression: a 405 KB screenshot used to trigger UTICE (old 30 KB
+    threshold) and burn ~56 sequential LLM calls chunking JPEG bytes as text.
+    Binary/media attachments are exempt at any size; the text trigger is 1 MB."""
+    from app.files.manager import files
+    from app.ingest.runner import LARGE_ATTACHMENT_BYTES
+
+    img = ingest_dir / "shot.jpg"
+    img.write_bytes(b"\xff\xd8" + b"\x00" * (2 * 1024 * 1024))  # 2 MB "photo"
+    monkeypatch.setattr(files, "resolve", lambda path, must_exist=False: img)
+    assert is_large_task("سلام", ["shot.jpg"]) is False
+
+    runner = LargeTaskRunner("binary-exempt")
+    res = _run(runner.ingest("سلام", ["shot.jpg"], client=_MockClient(), model_id="m",
+                             capacity=ModelCapacity(32000, 4096, "test")))
+    assert runner.store.coverage() == {}          # nothing registered, zero chunks
+    assert res["requirements"] == 0   # void of extraction calls on the image bytes
+
+    big_txt = ingest_dir / "spec.txt"
+    big_txt.write_text("x" * LARGE_ATTACHMENT_BYTES + "\n", encoding="utf-8")
+    monkeypatch.setattr(files, "resolve", lambda path, must_exist=False: big_txt)
+    assert is_large_task("سلام", ["spec.txt"]) is True   # >= 1 MB text triggers
+
+    small_txt = ingest_dir / "note.txt"
+    small_txt.write_text("short\n", encoding="utf-8")
+    monkeypatch.setattr(files, "resolve", lambda path, must_exist=False: small_txt)
+    assert is_large_task("سلام", ["note.txt"]) is False
+
+
 def test_runner_ingest_resumes_after_mid_processing_error(ingest_dir):
     raw = "".join(f"Line {i}: must work\n" for i in range(1, 180))
     st = IngestionStore("runner-resume")
