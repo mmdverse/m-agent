@@ -16,7 +16,7 @@ export default {
         rose: '#B44E5E',
       },
       fontFamily: {
-        sans: ['Thick Sticker', 'Inter', 'Vazirmatn', 'Noto Sans Arabic', 'system-ui', 'Tahoma', 'sans-serif'],
+        sans: ['AppDisplay', 'Inter', 'Vazirmatn', 'Noto Sans Arabic', 'system-ui', 'Tahoma', 'sans-serif'],
         mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
       },
       boxShadow: {

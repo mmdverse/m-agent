@@ -442,7 +442,7 @@ export const ChatPage: React.FC = () => {
             <MOrbitalCore
               className="w-[min(368px,66vw)] h-[min(368px,66vw)] shrink-0"
               text="MAMAD.IEZAD.AGENT.XYZ.MMDVERSE.GODDEV "
-              fontFamily="'Gravebloom', system-ui, sans-serif"
+              fontFamily="'AppDisplay', system-ui, sans-serif"
               colors={dark ? ['#FFFFFF', '#7C5CFF'] : ['#1B2140', '#8C89C8']}
               state={orb.state}
               pulseSignal={orb.pulseSignal}
@@ -611,7 +611,7 @@ export const ChatPage: React.FC = () => {
               <MOrbitalCore
                 className="w-[min(184px,46vw)] h-[min(184px,46vw)]"
                 text={liveOrbText}
-                fontFamily="'Thick Sticker', system-ui, sans-serif"
+                fontFamily="'AppDisplay', system-ui, sans-serif"
                 ringText={liveRings ? liveRings.split('|').filter(Boolean) : undefined}
                 colors={dark ? ['#FFFFFF', '#7C5CFF'] : ['#1B2140', '#8C89C8']}
                 state={orb.state}
