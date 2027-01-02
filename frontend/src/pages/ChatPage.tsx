@@ -442,6 +442,7 @@ export const ChatPage: React.FC = () => {
             <MOrbitalCore
               className="w-[min(368px,66vw)] h-[min(368px,66vw)] shrink-0"
               text="mamad just.a.dev · "
+              fontFamily="'Gravecrown Demo', system-ui, sans-serif"
               colors={dark ? ['#FFFFFF', '#7C5CFF'] : ['#1B2140', '#8C89C8']}
               state={orb.state}
               pulseSignal={orb.pulseSignal}

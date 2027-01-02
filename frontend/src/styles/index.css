@@ -2,6 +2,15 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Orb display font — Gravecrown (blackletter, Letterara Studio).
+   Demo release: A-Z/a-z only, personal use (see public/fonts/). Persian text
+   and digits fall back to the system stack per glyph, by design. */
+@font-face {
+  font-family: 'Gravecrown Demo';
+  src: url('/fonts/Gravecrown-Demo.ttf') format('truetype');
+  font-display: block;
+}
+
 
 :root {
   --bg: #E7E9ED; --surface: #DDE0E6; --surface-2: #F5F6F8;
