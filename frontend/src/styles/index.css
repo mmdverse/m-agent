@@ -2,12 +2,12 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Primary UI font — Space Grotesk (OFL, variable 300-700). Persian falls
-   back per glyph to Vazirmatn/system. See public/fonts/. */
+/* Primary UI font — Clash Display (Fontshare/ITF, variable 200-700). Persian
+   falls back per glyph to Vazirmatn/system. See public/fonts/. */
 @font-face {
   font-family: 'AppDisplay';
   src: url('/fonts/AppDisplay.ttf') format('truetype');
-  font-weight: 300 700;
+  font-weight: 200 700;
   font-display: block;
 }
 
