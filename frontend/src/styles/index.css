@@ -2,12 +2,12 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Primary UI font — Novablanc (Alexatype, personal-use demo).
-   Full latin + digits + punctuation; Persian falls back per glyph to
-   Vazirmatn/system. See public/fonts/. */
+/* Primary UI font — Thick Sticker (Fatih Laksman, personal use).
+   Handwriting display; latin + digits + punctuation; Persian falls back per
+   glyph to Vazirmatn/system. See public/fonts/. */
 @font-face {
-  font-family: 'Novablanc';
-  src: url('/fonts/Novablanc.ttf') format('truetype');
+  font-family: 'Thick Sticker';
+  src: url('/fonts/ThickSticker.ttf') format('truetype');
   font-display: block;
 }
 
