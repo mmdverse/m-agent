@@ -2,12 +2,12 @@
 @tailwind components;
 @tailwind utilities;
 
-/* App display font — Black Manta Brush (Creaditive).
-   Personal-use release: A-Z a-z 0-9 only; punctuation and Persian fall back
-   per glyph to the rest of the stack (Vazirmatn/system). See public/fonts/. */
+/* App display font — Gravebloom (xType, v2.008).
+   Free for personal AND commercial use. Full latin + digits + punctuation;
+   Persian falls back per glyph to Vazirmatn/system. See public/fonts/. */
 @font-face {
-  font-family: 'Black Manta Brush';
-  src: url('/fonts/BlackMantaBrush-PersonalUse.ttf') format('truetype');
+  font-family: 'Gravebloom';
+  src: url('/fonts/Gravebloom-Regular.ttf') format('truetype');
   font-display: block;
 }
 

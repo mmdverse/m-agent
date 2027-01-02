@@ -441,8 +441,8 @@ export const ChatPage: React.FC = () => {
                 letters that fill their row, a near-uniform type size, and no fringe. */}
             <MOrbitalCore
               className="w-[min(368px,66vw)] h-[min(368px,66vw)] shrink-0"
-              text="mamad just.a.dev · "
-              fontFamily="'Black Manta Brush', system-ui, sans-serif"
+              text="MAMAD.IEZAD.AGENT.XYZ.MMDVERSE.GODDEV "
+              fontFamily="'Gravebloom', system-ui, sans-serif"
               colors={dark ? ['#FFFFFF', '#7C5CFF'] : ['#1B2140', '#8C89C8']}
               state={orb.state}
               pulseSignal={orb.pulseSignal}
