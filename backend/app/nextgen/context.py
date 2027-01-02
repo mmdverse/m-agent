@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 
 import math
+import json
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -101,19 +102,50 @@ class ContextEngine:
         try:
             top = before_seq if before_seq is not None else 10 ** 12
             rows = con.execute(
-                "SELECT event_id, seq, event_type, role, content, payload, metadata, created_at"
+                "SELECT event_id, seq, event_type, role, content, payload, metadata, created_at, source_message_id"
                 " FROM events WHERE conversation_id=? AND seq<? AND event_type IN"
                 " ('user_message','assistant_message','tool_result')"
                 " ORDER BY seq DESC LIMIT ?", (str(conversation_id), int(top), int(limit_events))).fetchall()
         finally:
             con.close()
         rows = list(reversed([dict(r) for r in rows]))
+        # Attachment continuity: user_message events carry only the text, but
+        # the originating Message row persists files/attachments metadata.
+        # Surface those paths on the turn so follow-ups («این اکسل», «فرمولاش»)
+        # resolve directly instead of memory/file-list archaeology.
+        att_map: dict[str, list[str]] = {}
+        msg_ids = [r.get("source_message_id") for r in rows
+                   if r["event_type"] == "user_message" and r.get("source_message_id")]
+        if msg_ids:
+            try:
+                con = store.connect(self.db_path)
+                try:
+                    qmarks = ",".join("?" * len(msg_ids))
+                    mrows = con.execute(
+                        f"SELECT id, metadata FROM messages WHERE id IN ({qmarks})",
+                        msg_ids).fetchall()
+                finally:
+                    con.close()
+                for mr in mrows:
+                    try:
+                        meta = json.loads(mr["metadata"] or "{}")
+                    except Exception:
+                        continue
+                    paths = [str(f.get("path")) for f in (meta.get("files") or [])
+                             if isinstance(f, dict) and f.get("path")]
+                    if not paths:
+                        paths = [str(x) for x in (meta.get("attachments") or [])]
+                    if paths:
+                        att_map[mr["id"]] = paths
+            except Exception:
+                att_map = {}
         turns: list[dict[str, Any]] = []
         cur: dict[str, Any] | None = None
         for r in rows:
             if r["event_type"] == "user_message" or cur is None:
                 cur = {"seq_start": r["seq"], "seq_end": r["seq"], "ts": r["created_at"],
-                       "request": r["content"] or "", "parts": []}
+                       "request": r["content"] or "", "parts": [],
+                       "attachments": att_map.get(r.get("source_message_id") or "", [])}
                 turns.append(cur)
                 continue
             cur["parts"].append({"role": r["role"], "event_type": r["event_type"],
@@ -125,6 +157,9 @@ class ContextEngine:
     def _render_turn(t: dict[str, Any]) -> str:
         lines = [f"[turn @{t['seq_start']}-{t['seq_end']} · {_fmt_ts(t['ts'])}]",
                  f"USER: {t['request']}"]
+        if t.get("attachments"):
+            lines.append("ATTACHED FILES (paths still valid — resolve follow-up "
+                         "references to them): " + ", ".join(str(x) for x in t["attachments"]))
         for p in t["parts"]:
             label = "ASSISTANT" if p["role"] == "assistant" else "TOOL"
             body = (p["content"] or "").strip()

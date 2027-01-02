@@ -87,3 +87,36 @@ def test_memory_block_included_when_relevant(db, log):
                                     system_text="s", input_tokens=8192, output_tokens=1024,
                                     max_context=8192)
     assert "SQLite" in built["text"]
+
+
+def test_attachment_paths_render_into_recent_turns(db, log):
+    # Follow-up resolution: the file attached two turns ago must be named in
+    # the rendered recent-turns block, or the planner burns steps rediscovering it.
+    from app.nextgen import store
+    from app.nextgen.context import ContextEngine
+    con = store.connect(db)
+    try:
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY,"
+            " conversation_id TEXT, role TEXT, content TEXT, run_id TEXT,"
+            " metadata TEXT, created_at TEXT)")
+        con.execute(
+            "INSERT INTO messages (id, conversation_id, role, content, run_id,"
+            " metadata, created_at) VALUES (?, 'c1', 'user', ?, 'r1', ?, ?)",
+            ("m-att", "این اکسل و بررسی کن",
+             '{"files": [{"path": "attachments/uuid-1/Invoice 124.xlsx"}]}',
+             "2026-01-01T00:00:00Z"))
+        con.commit()
+    finally:
+        con.close()
+    log.message(conversation_id="c1", role="user", content="این اکسل و بررسی کن",
+                run_id="r1", message_id="m-att")
+    log.message(conversation_id="c1", role="assistant", content="فرم قیمت آسانسور است",
+                run_id="r1")
+    eng = ContextEngine(db)
+    built = eng.build(conversation_id="c1", request="چندتا فرمول داره؟",
+                      system_text="S", input_tokens=8192, output_tokens=1024,
+                      tool_tokens=500, max_context=8192)
+    joined = "\n".join(m.get("content", "") for m in built["messages"]
+                        if isinstance(m.get("content"), str))
+    assert "Invoice 124.xlsx" in joined

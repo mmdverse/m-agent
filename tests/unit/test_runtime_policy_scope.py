@@ -27,6 +27,63 @@ def workspace(monkeypatch, tmp_path):
 
 # --- Clause 1: two independent modules --------------------------------------
 
+# --- Approval wait: a gated call must wait for the user's decision ---------
+# Excel-follow-up failure, 2026-08-10: a read-only openpyxl heredoc was gated,
+# _ask returned pending instantly, the agent gave up and never answered.
+# A tap on the approval card now resolves the in-flight call.)
+
+def test_approval_call_holds_open_until_decided(tmp_path, monkeypatch):
+    import asyncio
+    from app.runtime import permissions
+    monkeypatch.setenv("M_AGENT_POLICY_MODE", "strict")
+    monkeypatch.setattr(permissions, "APPROVAL_WAIT_S", 5.0)
+    monkeypatch.setattr(permissions, "APPROVAL_FILE", tmp_path / "approvals.json")
+    mgr = permissions.ApprovalManager()
+
+    async def scenario():
+        async def call():
+            return await mgr.authorize(
+                "rm -rf /", tool="terminal_execute",
+                args={"command": "rm -rf /"},
+                conversation_id="c1")
+
+        task = asyncio.create_task(call())
+        approval_id = ""
+        for _ in range(100):
+            await asyncio.sleep(0.01)
+            async with mgr._lock:
+                if mgr._pending:
+                    approval_id = next(iter(mgr._pending))
+                    break
+        assert approval_id, "approval was never registered"
+        decided = mgr.decide(approval_id, approved=True, duration="session")
+        result = await asyncio.wait_for(task, timeout=3)
+        assert decided["approved"] is True
+        assert result["allowed"] is True, result
+        assert result["decision"] == "grant"
+
+    asyncio.run(scenario())
+
+
+def test_approval_timeout_stays_pending_and_safe(tmp_path, monkeypatch):
+    import asyncio
+    from app.runtime import permissions
+    monkeypatch.setattr(permissions, "APPROVAL_WAIT_S", 0.2)
+    monkeypatch.setattr(permissions, "APPROVAL_FILE", tmp_path / "approvals.json")
+    mgr = permissions.ApprovalManager()
+
+    async def scenario():
+        result = await mgr.authorize(
+            "rm -rf /", tool="terminal_execute",
+            args={"command": "rm -rf /"},
+            conversation_id="c1")
+        assert result["allowed"] is False
+        assert result["decision"] == "pending"
+        assert result["approval_id"] in mgr._pending
+
+    asyncio.run(scenario())
+
+
 def test_permissions_and_scope_are_separate_modules():
     from app.runtime import permissions
     from app.workspace import scope

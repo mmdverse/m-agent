@@ -48,6 +48,12 @@ T3_PATTERNS = [
 
 APPROVAL_FILE = config.DATA_DIR / "runtime_approvals.json"
 
+# How long an approval-gated tool call holds open for the user to decide.
+# Without the wait the call fails instantly ("Runtime confirmation required")
+# and the model answers with a dead-end non-answer if the user never saw the
+# card (common on mobile). 0 disables waiting (legacy fire-and-forget).
+APPROVAL_WAIT_S = float(os.environ.get("M_AGENT_APPROVAL_WAIT_S") or 120)
+
 
 def policy_mode() -> str:
     """Return 'autonomous' (default) or 'strict'."""
@@ -174,6 +180,7 @@ class ApprovalManager:
         self._workspace_grants: set[str] = set()
         self._session_grants: dict[str, set[str]] = {}
         self._pending: dict[str, dict[str, Any]] = {}
+        self._waiters: dict[str, dict[str, Any]] = {}
         self._lock = asyncio.Lock()
         self._load()
 
@@ -278,6 +285,28 @@ class ApprovalManager:
                 "options": ["once", "session", "workspace"],
                 "status": "pending",
             }
+        # Hold the tool call open for the user's decision instead of failing it
+        # instantly: the approval card is already on screen, a tap resolves this
+        # very call; on timeout the batch stays pending and the legacy
+        # "approval_required" result goes back to the model. The waiter is
+        # registered BEFORE the emit so a fast tap can never slip into the gap
+        # (decide() sets batch status even with no waiter, re-checked below).
+        waiter: dict[str, Any] | None = None
+        if APPROVAL_WAIT_S > 0:
+            try:
+                waiter = {"event": asyncio.Event(), "loop": asyncio.get_running_loop(),
+                          "approved": None}
+            except RuntimeError:
+                waiter = None
+        if waiter is not None:
+            self._waiters[batch_id] = waiter
+            decided_status = self._pending.get(batch_id, {}).get("status")
+            if decided_status == "approved":
+                waiter["approved"] = True
+                waiter["event"].set()
+            elif decided_status == "denied":
+                waiter["approved"] = False
+                waiter["event"].set()
         try:
             from app.core.events import events
             await events.emit(
@@ -288,6 +317,21 @@ class ApprovalManager:
             )
         except Exception:
             pass
+        if waiter is not None:
+            try:
+                await asyncio.wait_for(waiter["event"].wait(), timeout=APPROVAL_WAIT_S)
+            except asyncio.TimeoutError:
+                pass
+            finally:
+                self._waiters.pop(batch_id, None)
+            if waiter["approved"] is True:
+                return {"allowed": True, "tier": items[0]["tier"], "rule": items[0]["rule"],
+                        "decision": "grant", "approval_id": batch_id,
+                        "items": items, "options": ["once", "session", "workspace"]}
+            if waiter["approved"] is False:
+                return {"allowed": False, "tier": items[0]["tier"], "rule": items[0]["rule"],
+                        "decision": "denied", "approval_id": batch_id,
+                        "items": items, "options": ["once", "session", "workspace"]}
         return {
             "allowed": False, "tier": items[0]["tier"], "rule": items[0]["rule"],
             "decision": "pending", "approval_id": batch_id,
@@ -310,6 +354,13 @@ class ApprovalManager:
                            run_id=batch["run_id"], conversation_id=batch["conversation_id"])
         batch["status"] = "approved" if approved else "denied"
         batch["duration"] = duration if approved else ""
+        waiter = self._waiters.get(approval_id)
+        if waiter is not None:
+            waiter["approved"] = bool(approved)
+            try:
+                waiter["loop"].call_soon_threadsafe(waiter["event"].set)
+            except Exception:
+                pass
         return {"approval_id": approval_id, "approved": approved,
                 "duration": duration if approved else "", "rules": [i["rule"] for i in batch["items"]]}
 

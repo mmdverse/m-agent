@@ -31,6 +31,14 @@ def conversation_messages(
         text = str(m.content or "")
         if not text.strip():
             continue
+        if m.role == "user":
+            meta = m.metadata_json or {}
+            paths = [str(f.get("path")) for f in (meta.get("files") or [])
+                     if isinstance(f, dict) and f.get("path")]
+            if not paths:
+                paths = [str(x) for x in (meta.get("attachments") or [])]
+            if paths:
+                text += "\n[Attached files (paths still valid): " + ", ".join(paths) + "]"
         if kept and max_chars > 0 and chars + len(text) > max_chars:
             break
         kept.append({"role": m.role, "content": text})

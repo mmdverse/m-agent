@@ -49,3 +49,21 @@ def test_new_chat_recalls_recent_chats(db):
     assert "First chat" in block
     assert "my name is Ali" in block
     assert "Second chat" not in block
+
+
+def test_prior_user_attachment_paths_ride_in_history(db):
+    # A short follow-up ("how many formulas does it have?") must be able to
+    # resolve "it" from history alone — no memory/file-list archaeology.
+    Session = db
+    from app.database.models import Message
+    with Session() as s:
+        s.add_all([
+            Message(id="m6", conversation_id="c1", role="user",
+                    content="review this excel",
+                    metadata_json={"files": [{"path": "attachments/uuid-1/Invoice 124.xlsx"}]},
+                    run_id="r4", created_at=utcnow()),
+        ])
+        s.commit()
+    rows = hist_mod.conversation_messages("c1", exclude_run_id="r5")
+    joined = "\n".join(r["content"] for r in rows if r["role"] == "user")
+    assert "Invoice 124.xlsx" in joined
