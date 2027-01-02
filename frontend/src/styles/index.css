@@ -2,12 +2,12 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Primary UI font — Thick Sticker (Fatih Laksman, personal use).
-   Handwriting display; latin + digits + punctuation; Persian falls back per
-   glyph to Vazirmatn/system. See public/fonts/. */
+/* Primary UI font — Space Grotesk (OFL, variable 300-700). Persian falls
+   back per glyph to Vazirmatn/system. See public/fonts/. */
 @font-face {
-  font-family: 'Thick Sticker';
-  src: url('/fonts/ThickSticker.ttf') format('truetype');
+  font-family: 'AppDisplay';
+  src: url('/fonts/AppDisplay.ttf') format('truetype');
+  font-weight: 300 700;
   font-display: block;
 }
 
